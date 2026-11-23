@@ -1740,14 +1740,25 @@ void gsWriteParaview(gsFunction<T> const& func, gsMatrix<T> const& supp, std::st
     //
     file <<"<Points>\n";
     file <<"<DataArray type=\"Float32\" NumberOfComponents=\""<<3<<"\">\n";
-    if (graph)
+    if (graph && d < 3)
     {
+        // Graph (x, f(x)) or (x, y, f(x,y)), padded to 3 components
         for ( index_t j=0; j<ev.cols(); ++j)
         {
             for ( int i=0; i< d; ++i)
                 file<< pts(i,j) <<" ";
             file<< ev(0,j) <<" ";
+            for ( int i=d+1; i<3; ++i)
+                file<<"0 ";
         }
+    }
+    else if (graph)
+    {
+        // The graph of a function on a 3D domain would need 4 components:
+        // write the sampling grid itself; the values are in SolutionField
+        for ( index_t j=0; j<ev.cols(); ++j)
+            for ( int i=0; i<3; ++i)
+                file<< pts(i,j) <<" ";
     }
     else
     {

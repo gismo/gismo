@@ -276,6 +276,10 @@ void gsWriteParaview(gsFunctionSet<T> const& func,
 /// the function, after sampling
 /// \param fn filename where paraview file is written
 /// \param npts number of points used for sampling the domain
+/// \param graph if true, plot the graph of the (first component of the)
+/// function over a 1D or 2D domain; for a 3D domain the sampling grid
+/// is written instead. If false, the function values are the points.
+/// In all cases the first component is also written as point data.
 template<class T>
 void gsWriteParaview(gsFunction<T> const& func,
                      gsMatrix<T> const& supp,
