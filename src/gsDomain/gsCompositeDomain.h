@@ -33,7 +33,10 @@ template<class T> class gsCompositeDomain;
    subdomainIndex() : The index of the subdomain where we are at
    id(): The global element index of the current element
    localId(): The index of the current element in its containing subdomain
-   
+
+   Subdomains without elements are stepped over: except at the end position,
+   the iterator only ever rests on an element of a non-empty subdomain.
+
    
    side(): The index of side where this element lies (if applicable)
  */
@@ -65,7 +68,14 @@ public:
         {
             m_numElOffset.push_back(m_numElOffset.back()+sd->numElements());
         }
-        m_cur = m_domains.front()->beginAll();
+        // Start on the first piece that has elements; an all-empty composite
+        // stays on the first piece and is never dereferenced.
+        size_t first = 0;
+        while (first < m_domains.size() && m_numElOffset[first+1] == m_numElOffset[first])
+            ++first;
+        if (first < m_domains.size())
+            m_sid = first;
+        m_cur = m_domains[m_sid]->beginAll();
     }
 
     gsCompositeDomainIterator(const gsCompositeDomainIterator & other) = default;
@@ -91,6 +101,9 @@ private:
         if ( this->id() + 1 == m_numElOffset[m_sid+1])
         {
             ++m_sid;
+            // pieces without elements have equal consecutive offsets
+            while ((size_t)m_sid<m_domains.size() && m_numElOffset[m_sid+1] == m_numElOffset[m_sid])
+                ++m_sid;
             if ((size_t)m_sid<m_domains.size())
             {
                 m_cur = m_domains[m_sid]->beginAll();
@@ -114,8 +127,14 @@ private:
         }
 
         //note: could end at min( --m_numElOffset.end(), m_numElOffset.begin() + increment)
+        // With equal consecutive offsets (empty pieces), upper_bound - 1 is the
+        // last piece starting at or before pos, i.e. the non-empty one containing
+        // pos when pos < numElements(); at the end position it may be a trailing
+        // empty piece, which is not entered.
         auto it = --std::upper_bound(m_numElOffset.begin()+m_sid, --m_numElOffset.end(), pos);
         m_sid = it - m_numElOffset.begin();
+        if (m_numElOffset[m_sid+1] == m_numElOffset[m_sid])
+            return;
         m_cur  = m_domains[m_sid]->beginAll();
         m_cur +=  pos - m_numElOffset[m_sid];
         return;
@@ -175,10 +194,14 @@ public:
         }
     }
 
-    // Caller is responsible for tagging patch indices on the supplied domains
-    // via setPatchIndex(); untagged domains default to patchIndex()==0.
+    /** @brief Constructor from a list of domains.
+     *
+     * The caller is responsible for tagging patch indices on the supplied
+     * domains via setPatchIndex(); untagged domains default to patchIndex()==0.
+     * The composite has no topology: topology() throws.
+     */
     gsCompositeDomain(domainContainer domains)
-    : Base(), m_domains(give(domains)) { }
+    : Base(), m_domains(give(domains)), m_topology(nullptr) { }
 
     // void insert(Ptr other);
 
@@ -240,7 +263,14 @@ public:
         return os;
     }
 
-    const gsBoxTopology & topology() const { return *m_topology; }
+    /// Topology of the multipatch the composite was built from; not available
+    /// for a composite built from a list of domains.
+    const gsBoxTopology & topology() const
+    {
+        GISMO_ENSURE(nullptr != m_topology,
+                     "A gsCompositeDomain built from a list of domains has no topology.");
+        return *m_topology;
+    }
 
 }; // class gsCompositeDomain
 
