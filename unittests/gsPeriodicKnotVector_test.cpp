@@ -311,41 +311,7 @@ int runAll(const std::vector<Scen> & v)
     return accepted;
 }
 
-/// Prints what the flag-off twin (same stretched knots) does with op.
-void printKvTwin(const std::string & name, const PeriodDesc & d, const KOp & op)
-{
-    try
-    {
-        KV kv = stretchedKV(d);
-        bool threw = false;
-        std::string what;
-        try { op(kv); }
-        catch (std::exception & e) { threw = true; what = e.what(); }
-        gsInfo << "info_twin of " << name << " on " << d.tag << ": threw=" << (threw ? 1 : 0);
-        if (threw)
-            gsInfo << " (" << what << ")";
-        gsInfo << " size=" << kv.size() << " knots=" << vecStr(kvKnots(kv)) << "\n";
-    }
-    catch (std::exception & e)
-    {
-        gsInfo << "info_twin of " << name << ": exception: " << e.what() << "\n";
-    }
-}
-
-void twinAll(const char * name, const std::vector<Scen> & v)
-{
-    try
-    {
-        for (size_t i = 0; i != v.size(); ++i)
-            printKvTwin(std::string(name) + " " + v[i].label, v[i].d, v[i].op);
-    }
-    catch (std::exception & e)
-    {
-        gsInfo << "info_twin of " << name << ": exception: " << e.what() << "\n";
-    }
-}
-
-// --- scenario lists (shared by the tests and their twins) ----------------
+// --- scenario lists ------------------------------------------------------
 
 struct TagX { const char * tag; real_t x; };
 
@@ -1478,33 +1444,5 @@ TEST(space_NEW_kvEqualityFlag_C3n)
     unwrapped.setPeriodic(false);
     CHECK(fzB(unwrapped == raw));
 }
-
-// ===========================================================================
-// Non-periodic twins: what the same operation does on the flag-off vector
-// ===========================================================================
-
-TEST(info_twin_kvInsertInside_Four)    { twinAll("kvInsertInside", scInsertInside()); }
-TEST(info_twin_kvInsertMult_Four)      { twinAll("kvInsertMult", scInsertMult()); }
-TEST(info_twin_kvInsertWrap_Four)      { twinAll("kvInsertWrap", scInsertWrap()); }
-TEST(info_twin_kvInsertRange_Four)     { twinAll("kvInsertRange", scInsertRange()); }
-TEST(info_twin_kvInsertVec_Four)       { twinAll("kvInsertVec", scInsertVec()); }
-TEST(info_twin_kvRemoveValue_Four)     { twinAll("kvRemoveValue", scRemoveValue()); }
-TEST(info_twin_kvRemoveWrap_C3n)       { twinAll("kvRemoveWrap", scRemoveWrap()); }
-TEST(info_twin_kvRemoveIter_Four)      { twinAll("kvRemoveIter", scRemoveIter()); }
-TEST(info_twin_kvUniformRefine_Four)   { twinAll("kvUniformRefine", scUniformRefine(1)); }
-TEST(info_twin_kvUniformRefineMul2_Four) { twinAll("kvUniformRefineMul2", scUniformRefine(2)); }
-TEST(info_twin_kvRefineSpansMult_Four) { twinAll("kvRefineSpansMult", scRefineSpansMult()); }
-TEST(info_twin_kvRefineSpansUnsigned_Four) { twinAll("kvRefineSpansUnsigned", scRefineSpansUnsigned()); }
-TEST(info_twin_kvRefineSpansIter_C3n)  { twinAll("kvRefineSpansIter", scRefineSpansIter()); }
-TEST(info_twin_kvDegreeElevate_Four)   { twinAll("kvDegreeElevate", scDegreeElevate()); }
-TEST(info_twin_kvDegreeIncrease_Four)  { twinAll("kvDegreeIncrease", scDegreeIncrease()); }
-TEST(info_twin_kvDegreeReduce_Five)    { twinAll("kvDegreeReduce", scDegreeReduce()); }
-TEST(info_twin_kvDegreeDecrease_Four)  { twinAll("kvDegreeDecrease", scDegreeDecrease()); }
-TEST(info_twin_kvDegreeDecInterior_Four) { twinAll("kvDegreeDecInterior", scDegreeDecInterior()); }
-TEST(info_twin_kvIncMult_Four)         { twinAll("kvIncMult", scIncMult()); }
-TEST(info_twin_kvRedMult_Five)         { twinAll("kvRedMult", scRedMult()); }
-TEST(info_twin_kvCoarsen_Four)         { twinAll("kvCoarsen", scCoarsen(fourCases())); }
-TEST(info_twin_kvCoarsen_C2uP2N8)      { twinAll("kvCoarsen", scCoarsen(std::vector<PeriodDesc>(1, caseC2u(2, 8)))); }
-TEST(info_twin_kvSetDegree_Four)       { twinAll("kvSetDegree", scSetDegree()); }
 
 } // SUITE

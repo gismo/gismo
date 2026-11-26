@@ -959,28 +959,5 @@ inline std::string whyOf(const Verdict & v)
     return v.ok ? std::string() : (v.why.empty() ? std::string("failed") : v.why);
 }
 
-/// Prints what the non-periodic twin of a periodic refinement test does:
-/// R1 (same stretched knots, flag off) with the same operation applied.
-inline void printTwin(const char * name, const PeriodDesc & d,
-                      std::function<void(gsBSplineBasis<real_t> &)> op)
-{
-    try
-    {
-        gsBSplineBasis<real_t> b = makeR1(d);
-        bool threw = false;
-        std::string what;
-        try { op(b); }
-        catch (std::exception & e) { threw = true; what = e.what(); }
-        gsInfo << "info_twin of " << name << " on " << d.tag << ": threw=" << (threw ? 1 : 0);
-        if (threw)
-            gsInfo << " (" << what << ")";
-        gsInfo << " size=" << b.size() << " knots=" << vecStr(knotsOf(b)) << "\n";
-    }
-    catch (std::exception & e)
-    {
-        gsInfo << "info_twin of " << name << ": exception: " << e.what() << "\n";
-    }
-}
-
 } // namespace periodic_test
 } // namespace gismo

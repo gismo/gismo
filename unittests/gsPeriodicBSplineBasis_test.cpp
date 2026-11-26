@@ -81,7 +81,6 @@ Op dDec()                 { return [](Basis & b) { b.degreeDecrease((short_t)1);
 Op elevCont()             { return [](Basis & b) { b.elevateContinuity(1); }; }
 Op redCont()              { return [](Basis & b) { b.reduceContinuity(1); }; }
 Op coarsen1()             { return [](Basis & b) { b.uniformCoarsen(1); }; }
-Op rev()                  { return [](Basis & b) { b.reverse(); }; }
 
 Op insKnotsVec(real_t x, real_t y)
 {
@@ -216,26 +215,6 @@ void reverseValues(const PeriodDesc & d)
     CHECK_EQUAL(fzB(true), constructible(dr));
     const gsMatrix<real_t> refRev = r1Dense(dr, U, 0, ok);
     CHECK_EQUAL(std::string(""), whyOf(valuesClose(got, refRev)));
-}
-
-/// Maximum R1 value error and structural data of a probe case.
-void probe(const char * name, const PeriodDesc & d)
-{
-    try
-    {
-        Basis b(stretchedKV(d));
-        b.setPeriodic();
-        gsInfo << name << ": periodic=" << b.isPeriodic() << " size=" << b.size()
-               << " numCrossingFunctions=" << b.numCrossingFunctions();
-        const Verdict v = basisVsR1(b, d);
-        gsInfo << " maxR1ValueError=" << v.value
-               << " selfCheck=" << (selfCheck(d, stretchedKnots(d)).ok ? "ok" : "bad")
-               << (v.ok ? "" : " (" + v.why + ")") << "\n";
-    }
-    catch (std::exception & e)
-    {
-        gsInfo << name << ": exception: " << e.what() << "\n";
-    }
 }
 
 /// True iff f throws std::runtime_error (any other exception counts as false).
@@ -1307,19 +1286,11 @@ TEST(space_B2_uniformRefine_C2uP2N4)
     const PeriodDesc d = caseC2u(2, 4);
     rowSuccess(d, uRef(1, 1), opUniformRefine(d, 1, 1));
 }
-TEST(info_twin_B2_uniformRefine_C2uP2N4)
-{
-    printTwin("space_B2_uniformRefine_C2uP2N4", caseC2u(2, 4), uRef(1, 1));
-}
 
 TEST(space_B2_uniformRefineMul2_C2uP2N4)
 {
     const PeriodDesc d = caseC2u(2, 4);
     rowSuccess(d, uRef(1, 2), opUniformRefine(d, 1, 2));
-}
-TEST(info_twin_B2_uniformRefineMul2_C2uP2N4)
-{
-    printTwin("space_B2_uniformRefineMul2_C2uP2N4", caseC2u(2, 4), uRef(1, 2));
 }
 
 TEST(space_B2_uniformRefine_C3n)
@@ -1327,19 +1298,11 @@ TEST(space_B2_uniformRefine_C3n)
     const PeriodDesc d = caseC3n();
     rowSuccess(d, uRef(1, 1), opUniformRefine(d, 1, 1));
 }
-TEST(info_twin_B2_uniformRefine_C3n)
-{
-    printTwin("space_B2_uniformRefine_C3n", caseC3n(), uRef(1, 1));
-}
 
 TEST(space_B2_uniformRefine_C4i)
 {
     const PeriodDesc d = caseC4i();
     rowSuccess(d, uRef(1, 1), opUniformRefine(d, 1, 1));
-}
-TEST(info_twin_B2_uniformRefine_C4i)
-{
-    printTwin("space_B2_uniformRefine_C4i", caseC4i(), uRef(1, 1));
 }
 
 TEST(space_NEW_insertKnotInside_C3n)
@@ -1347,19 +1310,11 @@ TEST(space_NEW_insertKnotInside_C3n)
     const PeriodDesc d = caseC3n();
     rowSuccess(d, insK(2.5), opInsert(d, 2.5));
 }
-TEST(info_twin_NEW_insertKnotInside_C3n)
-{
-    printTwin("space_NEW_insertKnotInside_C3n", caseC3n(), insK(2.5));
-}
 
 TEST(space_NEW_insertKnotLeftWin_C3n)
 {
     const PeriodDesc d = caseC3n();
     rowSuccess(d, insK(0.25), opInsert(d, 0.25));
-}
-TEST(info_twin_NEW_insertKnotLeftWin_C3n)
-{
-    printTwin("space_NEW_insertKnotLeftWin_C3n", caseC3n(), insK(0.25));
 }
 
 TEST(space_NEW_insertKnotRightWin_C3n)
@@ -1367,19 +1322,11 @@ TEST(space_NEW_insertKnotRightWin_C3n)
     const PeriodDesc d = caseC3n();
     rowSuccess(d, insK(3.75), opInsert(d, 3.75));
 }
-TEST(info_twin_NEW_insertKnotRightWin_C3n)
-{
-    printTwin("space_NEW_insertKnotRightWin_C3n", caseC3n(), insK(3.75));
-}
 
 TEST(space_NEW_insertKnotOutside_C4o)
 {
     const PeriodDesc d = caseC4o();
     rowSuccess(d, insK(3.5), opInsert(d, 3.5));
-}
-TEST(info_twin_NEW_insertKnotOutside_C4o)
-{
-    printTwin("space_NEW_insertKnotOutside_C4o", caseC4o(), insK(3.5));
 }
 
 TEST(space_NEW_insertKnotBelowA_C3n)
@@ -1387,19 +1334,11 @@ TEST(space_NEW_insertKnotBelowA_C3n)
     const PeriodDesc d = caseC3n();
     rowSuccess(d, insK(-3.75), opInsert(d, 0.25));
 }
-TEST(info_twin_NEW_insertKnotBelowA_C3n)
-{
-    printTwin("space_NEW_insertKnotBelowA_C3n", caseC3n(), insK(-3.75));
-}
 
 TEST(space_NEW_insertKnotAboveB_C3n)
 {
     const PeriodDesc d = caseC3n();
     rowSuccess(d, insK(4.25), opInsert(d, 0.25));
-}
-TEST(info_twin_NEW_insertKnotAboveB_C3n)
-{
-    printTwin("space_NEW_insertKnotAboveB_C3n", caseC3n(), insK(4.25));
 }
 
 TEST(space_NEW_insertKnotsVec_C3n)
@@ -1407,19 +1346,11 @@ TEST(space_NEW_insertKnotsVec_C3n)
     const PeriodDesc d = caseC3n();
     rowSuccess(d, insKnotsVec(0.25, 2.5), opInsert(opInsert(d, 0.25), 2.5));
 }
-TEST(info_twin_NEW_insertKnotsVec_C3n)
-{
-    printTwin("space_NEW_insertKnotsVec_C3n", caseC3n(), insKnotsVec(0.25, 2.5));
-}
 
 TEST(space_NEW_directKnotsEdit_C3n)
 {
     const PeriodDesc d = caseC3n();
     rowSuccess(d, directInsert(0.25), opInsert(d, 0.25));
-}
-TEST(info_twin_NEW_directKnotsEdit_C3n)
-{
-    printTwin("space_NEW_directKnotsEdit_C3n", caseC3n(), directInsert(0.25));
 }
 
 TEST(space_NEW_insertKnotSeamRefused_C3n)
@@ -1430,12 +1361,6 @@ TEST(space_NEW_insertKnotSeamRefused_C3n)
     rowRefusal(d, insK(-4.0));
     rowRefusal(d, insK(8.0));
 }
-TEST(info_twin_NEW_insertKnotSeamRefused_C3n)
-{
-    const real_t xs[] = {0.0, 4.0, -4.0, 8.0};
-    for (int i = 0; i != 4; ++i)
-        printTwin("space_NEW_insertKnotSeamRefused_C3n", caseC3n(), insK(xs[i]));
-}
 
 TEST(space_NEW_insertKnotFarRefused_C3n)
 {
@@ -1443,19 +1368,10 @@ TEST(space_NEW_insertKnotFarRefused_C3n)
     rowRefusal(d, insK(-4.5));
     rowRefusal(d, insK(8.5));
 }
-TEST(info_twin_NEW_insertKnotFarRefused_C3n)
-{
-    printTwin("space_NEW_insertKnotFarRefused_C3n", caseC3n(), insK(-4.5));
-    printTwin("space_NEW_insertKnotFarRefused_C3n", caseC3n(), insK(8.5));
-}
 
 TEST(space_NEW_insertKnotMultRefused_C3n)
 {
     rowRefusal(caseC3n(), insK(2.0, 3));
-}
-TEST(info_twin_NEW_insertKnotMultRefused_C3n)
-{
-    printTwin("space_NEW_insertKnotMultRefused_C3n", caseC3n(), insK(2.0, 3));
 }
 
 TEST(space_NEW_refineElementsDomainIndex_C3n)
@@ -1463,19 +1379,11 @@ TEST(space_NEW_refineElementsDomainIndex_C3n)
     const PeriodDesc d = caseC3n();
     rowSuccess(d, refineElem0(), opInsert(d, 0.25));
 }
-TEST(info_twin_NEW_refineElementsDomainIndex_C3n)
-{
-    printTwin("space_NEW_refineElementsDomainIndex_C3n", caseC3n(), refineElem0());
-}
 
 TEST(space_B2_removeKnot_C3n)
 {
     const PeriodDesc d = caseC3n();
     rowSuccess(d, remK(2.0), opRemove(d, 2.0));
-}
-TEST(info_twin_B2_removeKnot_C3n)
-{
-    printTwin("space_B2_removeKnot_C3n", caseC3n(), remK(2.0));
 }
 
 TEST(space_B2_removeKnotWin_C3n)
@@ -1483,46 +1391,26 @@ TEST(space_B2_removeKnotWin_C3n)
     const PeriodDesc d = caseC3n();
     rowSuccess(d, remK(0.5), opRemove(d, 0.5));
 }
-TEST(info_twin_B2_removeKnotWin_C3n)
-{
-    printTwin("space_B2_removeKnotWin_C3n", caseC3n(), remK(0.5));
-}
 
 TEST(space_B2_removeKnotWin_C4i)
 {
     const PeriodDesc d = caseC4i();
     rowSuccess(d, remK(1.0), opRemove(d, 1.0));
 }
-TEST(info_twin_B2_removeKnotWin_C4i)
-{
-    printTwin("space_B2_removeKnotWin_C4i", caseC4i(), remK(1.0));
-}
 
 TEST(space_B2_removeSeamRefused_C3n)
 {
     rowRefusal(caseC3n(), remK(0.0));
-}
-TEST(info_twin_B2_removeSeamRefused_C3n)
-{
-    printTwin("space_B2_removeSeamRefused_C3n", caseC3n(), remK(0.0));
 }
 
 TEST(space_B2_removeSeamRefused_E2)
 {
     rowRefusal(caseE2(), remK(0.0));
 }
-TEST(info_twin_B2_removeSeamRefused_E2)
-{
-    printTwin("space_B2_removeSeamRefused_E2", caseE2(), remK(0.0));
-}
 
 TEST(space_B2_removeSmallNRefused_C2uP3N4)
 {
     rowRefusal(caseC2u(3, 4), remK(0.25));
-}
-TEST(info_twin_B2_removeSmallNRefused_C2uP3N4)
-{
-    printTwin("space_B2_removeSmallNRefused_C2uP3N4", caseC2u(3, 4), remK(0.25));
 }
 
 TEST(space_B2_degreeElevate_C2uP2N4)
@@ -1530,19 +1418,11 @@ TEST(space_B2_degreeElevate_C2uP2N4)
     const PeriodDesc d = caseC2u(2, 4);
     rowSuccess(d, dElev(), opDegreeElevate(d, 1));
 }
-TEST(info_twin_B2_degreeElevate_C2uP2N4)
-{
-    printTwin("space_B2_degreeElevate_C2uP2N4", caseC2u(2, 4), dElev());
-}
 
 TEST(space_B2_degreeElevate_C3n)
 {
     const PeriodDesc d = caseC3n();
     rowSuccess(d, dElev(), opDegreeElevate(d, 1));
-}
-TEST(info_twin_B2_degreeElevate_C3n)
-{
-    printTwin("space_B2_degreeElevate_C3n", caseC3n(), dElev());
 }
 
 TEST(space_B2_degreeIncrease_C2uP2N4)
@@ -1550,18 +1430,10 @@ TEST(space_B2_degreeIncrease_C2uP2N4)
     const PeriodDesc d = caseC2u(2, 4);
     rowSuccess(d, dInc(), opDegreeIncrease(d, 1));
 }
-TEST(info_twin_B2_degreeIncrease_C2uP2N4)
-{
-    printTwin("space_B2_degreeIncrease_C2uP2N4", caseC2u(2, 4), dInc());
-}
 
 TEST(space_B2_degreeIncRefused_C2uP3N4)
 {
     rowRefusal(caseC2u(3, 4), dInc());
-}
-TEST(info_twin_B2_degreeIncRefused_C2uP3N4)
-{
-    printTwin("space_B2_degreeIncRefused_C2uP3N4", caseC2u(3, 4), dInc());
 }
 
 TEST(space_B2_degreeReduce_E2)
@@ -1569,18 +1441,10 @@ TEST(space_B2_degreeReduce_E2)
     const PeriodDesc d = caseE2();
     rowSuccess(d, dRed(), opDegreeReduce(d, 1));
 }
-TEST(info_twin_B2_degreeReduce_E2)
-{
-    printTwin("space_B2_degreeReduce_E2", caseE2(), dRed());
-}
 
 TEST(space_B2_degreeRedRefused_C2uP2N4)
 {
     rowRefusal(caseC2u(2, 4), dRed());
-}
-TEST(info_twin_B2_degreeRedRefused_C2uP2N4)
-{
-    printTwin("space_B2_degreeRedRefused_C2uP2N4", caseC2u(2, 4), dRed());
 }
 
 TEST(space_B2_degreeDecrease_C2uP2N4)
@@ -1588,18 +1452,10 @@ TEST(space_B2_degreeDecrease_C2uP2N4)
     const PeriodDesc d = caseC2u(2, 4);
     rowSuccess(d, dDec(), opDegreeDecrease(d, 1));
 }
-TEST(info_twin_B2_degreeDecrease_C2uP2N4)
-{
-    printTwin("space_B2_degreeDecrease_C2uP2N4", caseC2u(2, 4), dDec());
-}
 
 TEST(space_B2_degreeDecRefused_C2uP1N4)
 {
     rowRefusal(caseC2u(1, 4), dDec());
-}
-TEST(info_twin_B2_degreeDecRefused_C2uP1N4)
-{
-    printTwin("space_B2_degreeDecRefused_C2uP1N4", caseC2u(1, 4), dDec());
 }
 
 TEST(space_B2_elevateContinuity_E2)
@@ -1607,18 +1463,10 @@ TEST(space_B2_elevateContinuity_E2)
     const PeriodDesc d = caseE2();
     rowSuccess(d, elevCont(), opElevateContinuity(d, 1));
 }
-TEST(info_twin_B2_elevateContinuity_E2)
-{
-    printTwin("space_B2_elevateContinuity_E2", caseE2(), elevCont());
-}
 
 TEST(space_B2_elevContRefused_C2uP2N4)
 {
     rowRefusal(caseC2u(2, 4), elevCont());
-}
-TEST(info_twin_B2_elevContRefused_C2uP2N4)
-{
-    printTwin("space_B2_elevContRefused_C2uP2N4", caseC2u(2, 4), elevCont());
 }
 
 TEST(space_B2_reduceContinuity_C2uP2N4)
@@ -1626,28 +1474,16 @@ TEST(space_B2_reduceContinuity_C2uP2N4)
     const PeriodDesc d = caseC2u(2, 4);
     rowSuccess(d, redCont(), opReduceContinuity(d, 1));
 }
-TEST(info_twin_B2_reduceContinuity_C2uP2N4)
-{
-    printTwin("space_B2_reduceContinuity_C2uP2N4", caseC2u(2, 4), redCont());
-}
 
 TEST(space_B2_uniformCoarsen_C2uP2N8)
 {
     const PeriodDesc d = caseC2u(2, 8);
     rowSuccess(d, coarsen1(), opCoarsen(d, 1));
 }
-TEST(info_twin_B2_uniformCoarsen_C2uP2N8)
-{
-    printTwin("space_B2_uniformCoarsen_C2uP2N8", caseC2u(2, 8), coarsen1());
-}
 
 TEST(space_B2_uniformCoarsenRefused_C2uP2N4)
 {
     rowRefusal(caseC2u(2, 4), coarsen1());
-}
-TEST(info_twin_B2_uniformCoarsenRefused_C2uP2N4)
-{
-    printTwin("space_B2_uniformCoarsenRefused_C2uP2N4", caseC2u(2, 4), coarsen1());
 }
 
 TEST(space_B2_refineKRefused_C2uP2N4)
@@ -1659,14 +1495,6 @@ TEST(space_B2_refineKRefused_C2uP2N4)
     if (!go)
         return;
     rowRefusal(d, refineK(other));
-}
-TEST(info_twin_B2_refineKRefused_C2uP2N4)
-{
-    printTwin("space_B2_refineKRefused_C2uP2N4", caseC2u(2, 4), [](Basis & b)
-    {
-        const Basis other = makeR1(caseC2u(1, 4));
-        b.refine_k(other, 1);
-    });
 }
 
 TEST(space_NEW_reverseDomain_C3n)
@@ -1691,55 +1519,15 @@ TEST(space_NEW_reverseDomain_C3n)
     CHECK_EQUAL(std::string(""), whyOf(scalarClose(b.domainStart(), 0, d.scale())));
     CHECK_EQUAL(std::string(""), whyOf(scalarClose(b.domainEnd(), 4, d.scale())));
 }
-TEST(info_twin_NEW_reverseDomain_C3n)
-{
-    printTwin("space_NEW_reverseDomain_C3n", caseC3n(), rev());
-}
 
 TEST(space_NEW_reverseValues_C3n)
 {
     reverseValues(caseC3n());
 }
-TEST(info_twin_NEW_reverseValues_C3n)
-{
-    printTwin("space_NEW_reverseValues_C3n", caseC3n(), rev());
-}
 
 TEST(space_NEW_reverseValues_C2uP2N4)
 {
     reverseValues(caseC2u(2, 4));
-}
-TEST(info_twin_NEW_reverseValues_C2uP2N4)
-{
-    printTwin("space_NEW_reverseValues_C2uP2N4", caseC2u(2, 4), rev());
-}
-
-// =====================================================================
-// Probes (never fail)
-// =====================================================================
-
-TEST(info_probe_nonDyadic_P03)
-{
-    std::vector<real_t> s;
-    for (int i = 0; i != 4; ++i)
-        s.push_back(i * 0.075);
-    probe("info_probe_nonDyadic_P03", mkDesc("P03", 2, 0, 0.3, s));
-}
-
-TEST(info_probe_tinyDomain_E9)
-{
-    std::vector<real_t> s;
-    for (int i = 0; i != 4; ++i)
-        s.push_back(i * 2.5e-10);
-    probe("info_probe_tinyDomain_E9", mkDesc("E9", 2, 0, 1e-9, s));
-}
-
-TEST(info_probe_farPeriod_E6)
-{
-    std::vector<real_t> s;
-    for (int i = 0; i != 4; ++i)
-        s.push_back(1e6 + i / 4.0);
-    probe("info_probe_farPeriod_E6", mkDesc("E6", 2, 1e6, 1e6 + 1, s));
 }
 
 }

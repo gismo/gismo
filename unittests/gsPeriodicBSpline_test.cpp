@@ -259,47 +259,6 @@ COp cElevate()           { return [](Crv & c) { c.degreeElevate((short_t)1); }; 
 COp cIncrease()          { return [](Crv & c) { c.degreeIncrease((short_t)1); }; }
 COp cDecrease()          { return [](Crv & c) { c.degreeDecrease((short_t)1); }; }
 COp cReduce()            { return [](Crv & c) { c.degreeReduce((short_t)1); }; }
-COp cReverse()           { return [](Crv & c) { c.reverse(); }; }
-
-/// Prints what the non-periodic twin of a curve test does: the same stretched
-/// knots with n+m rows, flag off, the same operation, error against the
-/// unchanged (or, with reflect, the reflected) reference curve.  The line
-/// starts with B32 for refinement twins and with "twin" otherwise.
-void twinCrv(const char * name, const PeriodDesc & d, const COp & op,
-             bool reflect = false, bool refinement = true)
-{
-    try
-    {
-        const gsMatrix<real_t> cn = crvCoefs(d);
-        Crv c(stretchedKV(d), expandRows(cn, d.n(), d.m()));
-        bool threw = false;
-        std::string what;
-        try { op(c); }
-        catch (std::exception & e) { threw = true; what = e.what(); }
-        std::ostringstream os;
-        os << (refinement ? "B32: " : "twin: ") << name << " on " << d.tag
-           << ": threw=" << (threw ? 1 : 0);
-        if (threw)
-            os << " (" << what << ")";
-        os << " size=" << c.basis().size() << " rows=" << c.coefs().rows();
-        if (!threw)
-        {
-            const gsMatrix<real_t> U = samplePoints(d);
-            gsMatrix<real_t> Ur = U;
-            if (reflect)
-                for (index_t i = 0; i != U.cols(); ++i)
-                    Ur(0, i) = d.a + d.b - U(0, i);
-            gsMatrix<real_t> got;
-            c.eval_into(U, got);
-            os << " maxValueError=" << (got - curveRef(d, cn, Ur)).cwiseAbs().maxCoeff();
-        }
-        gsInfo << os.str() << "\n";
-    }
-    catch (std::exception & e)
-    {
-        gsInfo << (refinement ? "B32: " : "twin: ") << name << ": exception: " << e.what() << "\n";
-    }
-}
 
 /// Left limit at b of the k-th derivative (k <= 2) of a curve: the last span
 /// is interpolated at p+1 interior points and evaluated at b.
@@ -506,44 +465,6 @@ void tgRow(const PeriodDesc & d, int dir, const GOp & op, const PeriodDesc & dp,
     gsMatrix<real_t> got;
     g.eval_into(U, got);
     CHECK_EQUAL(std::string(""), geoClose(got, tgRef(d, dir, cn, U), maxAbs(cn)));
-}
-
-/// Non-periodic twin of a tensor-geometry test: the same stretched knots
-/// with (n+m)*NNP rows, flag off, the same operation.  With reflect the
-/// reference is evaluated at the periodic coordinate reflected about a+b.
-void twinTG(const char * name, const PeriodDesc & d, int dir, const GOp & op, bool reflect = false)
-{
-    try
-    {
-        const gsMatrix<real_t> cn = tgCoefs(d, dir);
-        const gsMatrix<real_t> ex = expandTG(cn, d, dir);
-        TG g = (0 == dir) ? TG(stretchedKV(d), npKnots(), ex) : TG(npKnots(), stretchedKV(d), ex);
-        bool threw = false;
-        std::string what;
-        try { op(g); }
-        catch (std::exception & e) { threw = true; what = e.what(); }
-        std::ostringstream os;
-        os << "B32: " << name << " on " << d.tag << " direction " << dir << ": threw=" << (threw ? 1 : 0);
-        if (threw)
-            os << " (" << what << ")";
-        os << " size=" << g.basis().size() << " rows=" << g.coefs().rows();
-        if (!threw)
-        {
-            const gsMatrix<real_t> U = tgPoints(d, dir);
-            gsMatrix<real_t> Ur = U;
-            if (reflect)
-                for (index_t i = 0; i != U.cols(); ++i)
-                    Ur(dir, i) = d.a + d.b - U(dir, i);
-            gsMatrix<real_t> got;
-            g.eval_into(U, got);
-            os << " maxValueError=" << (got - tgRef(d, dir, cn, Ur)).cwiseAbs().maxCoeff();
-        }
-        gsInfo << os.str() << "\n";
-    }
-    catch (std::exception & e)
-    {
-        gsInfo << "B32: " << name << ": exception: " << e.what() << "\n";
-    }
 }
 
 std::string xmlPath(const char * name)
@@ -775,28 +696,24 @@ TEST(space_B6_crvUniformRefineCuni)
     const PeriodDesc d = caseC2u(2, 4);
     crvRow(d, cUniformRefine(), opUniformRefine(d, 1, 1));
 }
-TEST(info_twin_crvUniformRefineCuni) { twinCrv("crvUniformRefine", caseC2u(2, 4), cUniformRefine()); }
 
 TEST(space_B6_crvUniformRefineCnonu)
 {
     const PeriodDesc d = caseC3n();
     crvRow(d, cUniformRefine(), opUniformRefine(d, 1, 1));
 }
-TEST(info_twin_crvUniformRefineCnonu) { twinCrv("crvUniformRefine", caseC3n(), cUniformRefine()); }
 
 TEST(space_B6_crvUniformRefineCdblin)
 {
     const PeriodDesc d = caseC4i();
     crvRow(d, cUniformRefine(), opUniformRefine(d, 1, 1));
 }
-TEST(info_twin_crvUniformRefineCdblin) { twinCrv("crvUniformRefine", caseC4i(), cUniformRefine()); }
 
 TEST(space_B6_crvUniformRefineCdblout)
 {
     const PeriodDesc d = caseC4o();
     crvRow(d, cUniformRefine(), opUniformRefine(d, 1, 1));
 }
-TEST(info_twin_crvUniformRefineCdblout) { twinCrv("crvUniformRefine", caseC4o(), cUniformRefine()); }
 
 TEST(space_B6_crvTransferShapeCuni)
 {
@@ -820,32 +737,6 @@ TEST(space_B6_crvTransferShapeCuni)
     CHECK_EQUAL(std::string(""), geoClose(curveRef(dp, cp, U), curveRef(d, cn, U), maxAbs(cn)));
 }
 
-TEST(info_twin_crvTransferShapeCuni)
-{
-    try
-    {
-        const PeriodDesc d = caseC2u(2, 4);
-        Basis b(stretchedKV(d));
-        std::ostringstream os;
-        os << "B32: crvTransferShape on " << d.tag << ": ";
-        try
-        {
-            gsSparseMatrix<real_t, RowMajor> T;
-            b.uniformRefine_withTransfer(T, 1, 1);
-            os << "threw=0 transfer " << T.rows() << "x" << T.cols() << " size=" << b.size();
-        }
-        catch (std::exception & e)
-        {
-            os << "threw=1 (" << e.what() << ")";
-        }
-        gsInfo << os.str() << "\n";
-    }
-    catch (std::exception & e)
-    {
-        gsInfo << "B32: crvTransferShape: exception: " << e.what() << "\n";
-    }
-}
-
 // --- 1D basis transfers (pad-and-fold) -------------------------------------
 
 typedef gsSparseMatrix<real_t, RowMajor> SpM;
@@ -855,30 +746,6 @@ Basis convertB(const PeriodDesc & d)
     Basis b(stretchedKV(d));
     b.setPeriodic();
     return b;
-}
-
-/// Prints what the non-periodic twin of a basis-transfer test does: the
-/// stretched knots with the flag off and the same operation.
-void twinBasisXfer(const char * name, const PeriodDesc & d, const std::function<void(Basis &)> & op)
-{
-    try
-    {
-        Basis b(stretchedKV(d));
-        bool threw = false;
-        std::string what;
-        try { op(b); }
-        catch (std::exception & e) { threw = true; what = e.what(); }
-        std::ostringstream os;
-        os << "B32: " << name << " on " << d.tag << ": threw=" << (threw ? 1 : 0);
-        if (threw)
-            os << " (" << what << ")";
-        os << " size=" << b.size();
-        gsInfo << os.str() << "\n";
-    }
-    catch (std::exception & e)
-    {
-        gsInfo << "B32: " << name << ": exception: " << e.what() << "\n";
-    }
 }
 
 /// "" iff T is the dp.n() x d.n() transfer that maps the reduced coefficients
@@ -951,11 +818,6 @@ void refineTransferExplicit(const PeriodDesc & d, const std::vector<real_t> & v,
     CHECK_EQUAL(std::string(""), xferValues(d, dp, T));
 }
 
-void twinRefineTransferExplicit(const char * name, const PeriodDesc & d, const std::vector<real_t> & v)
-{
-    twinBasisXfer(name, d, [&](Basis & y) { SpM T; y.refine_withTransfer(T, v); });
-}
-
 void refineCoefsExplicit(const PeriodDesc & d, const std::vector<real_t> & v,
                          const std::vector<real_t> & reduced)
 {
@@ -989,15 +851,6 @@ void refineCoefsExplicit(const PeriodDesc & d, const std::vector<real_t> & v,
     CHECK_EQUAL(std::string(""), geoClose(c, ct, maxAbs(cn), 1e-14));
 }
 
-void twinRefineCoefsExplicit(const char * name, const PeriodDesc & d, const std::vector<real_t> & v)
-{
-    twinBasisXfer(name, d, [&](Basis & y)
-    {
-        gsMatrix<real_t> c = expandRows(crvCoefs(d), d.n(), d.m());
-        y.refine_withCoefs(c, v);
-    });
-}
-
 void uniformRefineCoefs(const PeriodDesc & d, int numKnots, int mul)
 {
     const PeriodDesc dp = opUniformRefine(d, numKnots, mul);
@@ -1023,15 +876,6 @@ void uniformRefineCoefs(const PeriodDesc & d, int numKnots, int mul)
     CHECK_EQUAL(std::string(""), geoClose(curveRef(dp, c, U), curveRef(d, cn, U), maxAbs(cn)));
 }
 
-void twinUniformRefineCoefs(const char * name, const PeriodDesc & d, int numKnots, int mul)
-{
-    twinBasisXfer(name, d, [&](Basis & y)
-    {
-        gsMatrix<real_t> c = expandRows(crvCoefs(d), d.n(), d.m());
-        y.uniformRefine_withCoefs(c, numKnots, mul);
-    });
-}
-
 void uniformRefineTransfer(const PeriodDesc & d)
 {
     const PeriodDesc dp = opUniformRefine(d, 1, 1);
@@ -1050,11 +894,6 @@ void uniformRefineTransfer(const PeriodDesc & d)
     }
     CHECK_EQUAL(std::string(""), basisIs(b, dp));
     CHECK_EQUAL(std::string(""), xferValues(d, dp, T));
-}
-
-void twinUniformRefineTransfer(const char * name, const PeriodDesc & d)
-{
-    twinBasisXfer(name, d, [](Basis & y) { SpM T; y.uniformRefine_withTransfer(T, 1, 1); });
 }
 
 /// Coarsening by one: T maps the coarse reduced coefficients to the fine ones.
@@ -1086,20 +925,10 @@ void uniformCoarsenTransfer(const PeriodDesc & d)
     CHECK_EQUAL(std::string(""), geoClose(curveRef(d, cf, U), curveRef(dc, cc, U), maxAbs(cc)));
 }
 
-void twinUniformCoarsenTransfer(const char * name, const PeriodDesc & d)
-{
-    twinBasisXfer(name, d, [](Basis & y) { SpM T; y.uniformCoarsen_withTransfer(T, 1); });
-}
-
 TEST(space_B6_crvRefineTransferExplicit_C3n)
 {
     const real_t v[] = {0.25, 2.5, 4.25}, r[] = {.25, 2.5, .25};
     refineTransferExplicit(caseC3n(), vec(v, 3), vec(r, 3));
-}
-TEST(info_twin_crvRefineTransferExplicit_C3n)
-{
-    const real_t v[] = {0.25, 2.5, 4.25};
-    twinRefineTransferExplicit("crvRefineTransferExplicit", caseC3n(), vec(v, 3));
 }
 
 TEST(space_B6_crvRefineTransferExplicit_C4i)
@@ -1107,21 +936,11 @@ TEST(space_B6_crvRefineTransferExplicit_C4i)
     const real_t v[] = {-3.5, 0.5, 2.5}, r[] = {.5, .5, 2.5};
     refineTransferExplicit(caseC4i(), vec(v, 3), vec(r, 3));
 }
-TEST(info_twin_crvRefineTransferExplicit_C4i)
-{
-    const real_t v[] = {-3.5, 0.5, 2.5};
-    twinRefineTransferExplicit("crvRefineTransferExplicit", caseC4i(), vec(v, 3));
-}
 
 TEST(space_B6_crvRefineTransferExplicit_C4o)
 {
     const real_t v[] = {1.5, 2.5, 3, 7.5}, r[] = {1.5, 2.5, 3, 1.5};
     refineTransferExplicit(caseC4o(), vec(v, 4), vec(r, 4));
-}
-TEST(info_twin_crvRefineTransferExplicit_C4o)
-{
-    const real_t v[] = {1.5, 2.5, 3, 7.5};
-    twinRefineTransferExplicit("crvRefineTransferExplicit", caseC4o(), vec(v, 4));
 }
 
 TEST(space_B6_crvRefineTransferExplicit_E2)
@@ -1129,21 +948,11 @@ TEST(space_B6_crvRefineTransferExplicit_E2)
     const real_t v[] = {0.125, 1.375}, r[] = {.125, .375};
     refineTransferExplicit(caseE2(), vec(v, 2), vec(r, 2));
 }
-TEST(info_twin_crvRefineTransferExplicit_E2)
-{
-    const real_t v[] = {0.125, 1.375};
-    twinRefineTransferExplicit("crvRefineTransferExplicit", caseE2(), vec(v, 2));
-}
 
 TEST(space_B6_crvRefineTransferExplicit_C2uP3N4)
 {
     const real_t v[] = {0.125, 1.625}, r[] = {.125, .625};
     refineTransferExplicit(caseC2u(3, 4), vec(v, 2), vec(r, 2));
-}
-TEST(info_twin_crvRefineTransferExplicit_C2uP3N4)
-{
-    const real_t v[] = {0.125, 1.625};
-    twinRefineTransferExplicit("crvRefineTransferExplicit", caseC2u(3, 4), vec(v, 2));
 }
 
 TEST(space_B6_crvRefineTransferExplicit_C2uP5N8)
@@ -1151,21 +960,11 @@ TEST(space_B6_crvRefineTransferExplicit_C2uP5N8)
     const real_t v[] = {-0.4375, 0.0625}, r[] = {.5625, .0625};
     refineTransferExplicit(caseC2u(5, 8), vec(v, 2), vec(r, 2));
 }
-TEST(info_twin_crvRefineTransferExplicit_C2uP5N8)
-{
-    const real_t v[] = {-0.4375, 0.0625};
-    twinRefineTransferExplicit("crvRefineTransferExplicit", caseC2u(5, 8), vec(v, 2));
-}
 
 TEST(space_B6_crvRefineCoefsExplicit_C3n)
 {
     const real_t v[] = {0.25, 2.5, 4.25}, r[] = {.25, 2.5, .25};
     refineCoefsExplicit(caseC3n(), vec(v, 3), vec(r, 3));
-}
-TEST(info_twin_crvRefineCoefsExplicit_C3n)
-{
-    const real_t v[] = {0.25, 2.5, 4.25};
-    twinRefineCoefsExplicit("crvRefineCoefsExplicit", caseC3n(), vec(v, 3));
 }
 
 TEST(space_B6_crvRefineCoefsExplicit_C2uP3N4)
@@ -1173,32 +972,20 @@ TEST(space_B6_crvRefineCoefsExplicit_C2uP3N4)
     const real_t v[] = {0.125, 1.625}, r[] = {.125, .625};
     refineCoefsExplicit(caseC2u(3, 4), vec(v, 2), vec(r, 2));
 }
-TEST(info_twin_crvRefineCoefsExplicit_C2uP3N4)
-{
-    const real_t v[] = {0.125, 1.625};
-    twinRefineCoefsExplicit("crvRefineCoefsExplicit", caseC2u(3, 4), vec(v, 2));
-}
 
 TEST(space_B6_crvUniformRefineCoefs_C3n) { uniformRefineCoefs(caseC3n(), 1, 1); }
-TEST(info_twin_crvUniformRefineCoefs_C3n) { twinUniformRefineCoefs("crvUniformRefineCoefs", caseC3n(), 1, 1); }
 
 TEST(space_B6_crvUniformRefineCoefs_C2uP3N4) { uniformRefineCoefs(caseC2u(3, 4), 1, 1); }
-TEST(info_twin_crvUniformRefineCoefs_C2uP3N4) { twinUniformRefineCoefs("crvUniformRefineCoefs", caseC2u(3, 4), 1, 1); }
 
 TEST(space_B6_crvUniformRefineCoefsMul2_C3n) { uniformRefineCoefs(caseC3n(), 1, 2); }
-TEST(info_twin_crvUniformRefineCoefsMul2_C3n) { twinUniformRefineCoefs("crvUniformRefineCoefsMul2", caseC3n(), 1, 2); }
 
 TEST(space_B6_crvUniformRefineTransfer_C4o) { uniformRefineTransfer(caseC4o()); }
-TEST(info_twin_crvUniformRefineTransfer_C4o) { twinUniformRefineTransfer("crvUniformRefineTransfer", caseC4o()); }
 
 TEST(space_B6_crvUniformRefineTransfer_C2uP5N8) { uniformRefineTransfer(caseC2u(5, 8)); }
-TEST(info_twin_crvUniformRefineTransfer_C2uP5N8) { twinUniformRefineTransfer("crvUniformRefineTransfer", caseC2u(5, 8)); }
 
 TEST(space_B6_crvUniformCoarsenTransfer_C2uP2N8) { uniformCoarsenTransfer(caseC2u(2, 8)); }
-TEST(info_twin_crvUniformCoarsenTransfer_C2uP2N8) { twinUniformCoarsenTransfer("crvUniformCoarsenTransfer", caseC2u(2, 8)); }
 
 TEST(space_B6_crvUniformCoarsenTransfer_C4o) { uniformCoarsenTransfer(caseC4o()); }
-TEST(info_twin_crvUniformCoarsenTransfer_C4o) { twinUniformCoarsenTransfer("crvUniformCoarsenTransfer", caseC4o()); }
 
 TEST(space_B6_crvRefineTransferRefused_C3n)
 {
@@ -1263,35 +1050,30 @@ TEST(space_B6_crvUniformRefine_C2uP3N4)
     const PeriodDesc d = caseC2u(3, 4);
     crvRow(d, cUniformRefine(), opUniformRefine(d, 1, 1));
 }
-TEST(info_twin_crvUniformRefine_C2uP3N4) { twinCrv("crvUniformRefine", caseC2u(3, 4), cUniformRefine()); }
 
 TEST(space_B17_crvInsertKnotGhostWindowCuni)
 {
     const PeriodDesc d = caseC2u(2, 4);
     crvRow(d, cInsert(0.125), opInsert(d, 0.125));
 }
-TEST(info_twin_crvInsertKnotGhostWindowCuni) { twinCrv("crvInsertKnotGhostWindow", caseC2u(2, 4), cInsert(0.125)); }
 
 TEST(space_B17_crvInsertKnotGhostWindowCnonu)
 {
     const PeriodDesc d = caseC3n();
     crvRow(d, cInsert(0.25), opInsert(d, 0.25));
 }
-TEST(info_twin_crvInsertKnotGhostWindowCnonu) { twinCrv("crvInsertKnotGhostWindow", caseC3n(), cInsert(0.25)); }
 
 TEST(space_B17_crvInsertKnotWrapCuni)
 {
     const PeriodDesc d = caseC2u(2, 4);
     crvRow(d, cInsert(1.125), opInsert(d, 0.125));
 }
-TEST(info_twin_crvInsertKnotWrapCuni) { twinCrv("crvInsertKnotWrap", caseC2u(2, 4), cInsert(1.125)); }
 
 TEST(space_NEW_crvInsertKnotInteriorCdblout)
 {
     const PeriodDesc d = caseC4o();
     crvRow(d, cInsert(3.5), opInsert(d, 3.5));
 }
-TEST(info_twin_crvInsertKnotInteriorCdblout) { twinCrv("crvInsertKnotInterior", caseC4o(), cInsert(3.5)); }
 
 TEST(space_NEW_crvInsertKnotSeamRefusedCuni)
 {
@@ -1301,12 +1083,6 @@ TEST(space_NEW_crvInsertKnotSeamRefusedCuni)
     refuseCrv(c, cInsert(d.a));
     refuseCrv(c, cInsert(d.b));
 }
-TEST(info_twin_crvInsertKnotSeamRefusedCuni)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    twinCrv("crvInsertKnotSeamA", d, cInsert(d.a), false, false);
-    twinCrv("crvInsertKnotSeamB", d, cInsert(d.b), false, false);
-}
 
 TEST(space_NEW_crvInsertKnotFarRefusedCuni)
 {
@@ -1314,11 +1090,6 @@ TEST(space_NEW_crvInsertKnotFarRefusedCuni)
     Crv c = makeCurve(d, crvCoefs(d));
     GUARD_CRV(c, d)
     refuseCrv(c, cInsert(d.a - real_t(1.5) * d.L()));
-}
-TEST(info_twin_crvInsertKnotFarRefusedCuni)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    twinCrv("crvInsertKnotFar", d, cInsert(d.a - real_t(1.5) * d.L()), false, false);
 }
 
 TEST(space_NEW_crvInsertKnotsSeamARefusedCuni)
@@ -1328,11 +1099,6 @@ TEST(space_NEW_crvInsertKnotsSeamARefusedCuni)
     GUARD_CRV(c, d)
     refuseCrv(c, cInsertKnots(d.a));
 }
-TEST(info_twin_crvInsertKnotsSeamARefusedCuni)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    twinCrv("crvInsertKnotsSeamA", d, cInsertKnots(d.a), false, false);
-}
 
 TEST(space_B18_crvInsertKnotsSeamBRefusedCuni)
 {
@@ -1341,39 +1107,30 @@ TEST(space_B18_crvInsertKnotsSeamBRefusedCuni)
     GUARD_CRV(c, d)
     refuseCrv(c, cInsertKnots(d.b));
 }
-TEST(info_twin_crvInsertKnotsSeamBRefusedCuni)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    twinCrv("crvInsertKnotsSeamB", d, cInsertKnots(d.b), false, false);
-}
 
 TEST(space_B26_crvInsertKnotsGhostWindowCuni)
 {
     const PeriodDesc d = caseC2u(2, 4);
     crvRow(d, cInsertKnots(0.125), opInsert(d, 0.125));
 }
-TEST(info_twin_crvInsertKnotsGhostWindowCuni) { twinCrv("crvInsertKnotsGhostWindow", caseC2u(2, 4), cInsertKnots(0.125)); }
 
 TEST(space_B26_crvInsertKnotsGhostWindowCnonu)
 {
     const PeriodDesc d = caseC3n();
     crvRow(d, cInsertKnots(0.25), opInsert(d, 0.25));
 }
-TEST(info_twin_crvInsertKnotsGhostWindowCnonu) { twinCrv("crvInsertKnotsGhostWindow", caseC3n(), cInsertKnots(0.25)); }
 
 TEST(space_B27_crvDegreeElevateCuni)
 {
     const PeriodDesc d = caseC2u(2, 4);
     crvRow(d, cElevate(), opDegreeElevate(d, 1));
 }
-TEST(info_twin_crvDegreeElevateCuni) { twinCrv("crvDegreeElevate", caseC2u(2, 4), cElevate()); }
 
 TEST(space_B27_crvDegreeElevateCnonu)
 {
     const PeriodDesc d = caseC3n();
     crvRow(d, cElevate(), opDegreeElevate(d, 1));
 }
-TEST(info_twin_crvDegreeElevateCnonu) { twinCrv("crvDegreeElevate", caseC3n(), cElevate()); }
 
 void reverseCurve(const PeriodDesc & d)
 {
@@ -1395,16 +1152,13 @@ void reverseCurve(const PeriodDesc & d)
 }
 
 TEST(space_B27_crvReverseCuni)  { reverseCurve(caseC2u(2, 4)); }
-TEST(info_twin_crvReverseCuni)  { twinCrv("crvReverse", caseC2u(2, 4), cReverse(), true); }
 TEST(space_B27_crvReverseCnonu) { reverseCurve(caseC3n()); }
-TEST(info_twin_crvReverseCnonu) { twinCrv("crvReverse", caseC3n(), cReverse(), true); }
 
 TEST(space_NEW_crvDegreeIncreaseCuni)
 {
     const PeriodDesc d = caseC2u(2, 8);
     crvApprox(d, cIncrease(), opDegreeIncrease(d, 1));
 }
-TEST(info_twin_crvDegreeIncreaseCuni) { twinCrv("crvDegreeIncrease", caseC2u(2, 8), cIncrease(), false, false); }
 
 TEST(space_NEW_crvDegreeIncreaseRefusedCuni)
 {
@@ -1413,14 +1167,12 @@ TEST(space_NEW_crvDegreeIncreaseRefusedCuni)
     GUARD_CRV(c, d)
     refuseCrv(c, cIncrease());
 }
-TEST(info_twin_crvDegreeIncreaseRefusedCuni) { twinCrv("crvDegreeIncreaseRefused", caseC2u(3, 4), cIncrease(), false, false); }
 
 TEST(space_NEW_crvDegreeDecreaseCuni)
 {
     const PeriodDesc d = caseC2u(2, 4);
     crvApprox(d, cDecrease(), opDegreeDecrease(d, 1));
 }
-TEST(info_twin_crvDegreeDecreaseCuni) { twinCrv("crvDegreeDecrease", caseC2u(2, 4), cDecrease(), false, false); }
 
 TEST(space_NEW_crvDegreeReduceRefusedCuni)
 {
@@ -1429,14 +1181,12 @@ TEST(space_NEW_crvDegreeReduceRefusedCuni)
     GUARD_CRV(c, d)
     refuseCrv(c, cReduce());
 }
-TEST(info_twin_crvDegreeReduceRefusedCuni) { twinCrv("crvDegreeReduceRefused", caseC2u(2, 4), cReduce(), false, false); }
 
 TEST(space_NEW_crvDegreeReduceCuni)
 {
     const PeriodDesc d = caseE2();
     crvApprox(d, cReduce(), opDegreeReduce(d, 1));
 }
-TEST(info_twin_crvDegreeReduceCuni) { twinCrv("crvDegreeReduce", caseE2(), cReduce(), false, false); }
 
 TEST(space_B10_crvInterpolateAtAnchorsCuni)
 {
@@ -1875,34 +1625,6 @@ TEST(space_B6_tbUniformRefineCoefsDirD1)
     CHECK_EQUAL(std::string(""), geoClose(g.eval(U), tgRef(d, 1, cn, U), maxAbs(cn)));
 }
 
-GOp gRefineCoefs(int dir)
-{
-    const std::vector<std::vector<real_t> > kk = tbKnotsFor(dir);
-    return [kk](TG & g) { g.basis().refine_withCoefs(g.coefs(), kk); };
-}
-
-GOp gRefineTransfer(int dir)
-{
-    const std::vector<std::vector<real_t> > kk = tbKnotsFor(dir);
-    return [kk](TG & g)
-    {
-        SpM T;
-        g.basis().refine_withTransfer(T, kk);
-        gsMatrix<real_t> nc = T * g.coefs();
-        g.coefs().swap(nc);
-    };
-}
-
-TEST(info_twin_tbRefineCoefsD0) { twinTG("tbRefineCoefs", caseC2u(2, 4), 0, gRefineCoefs(0)); }
-TEST(info_twin_tbRefineCoefsD1) { twinTG("tbRefineCoefs", caseC2u(2, 4), 1, gRefineCoefs(1)); }
-TEST(info_twin_tbRefineTransferD0) { twinTG("tbRefineTransfer", caseC2u(2, 4), 0, gRefineTransfer(0)); }
-TEST(info_twin_tbRefineTransferD1) { twinTG("tbRefineTransfer", caseC2u(2, 4), 1, gRefineTransfer(1)); }
-TEST(info_twin_tbUniformRefineCoefsDirD1)
-{
-    twinTG("tbUniformRefineCoefsDir", caseC2u(2, 4), 1,
-           [](TG & g) { g.basis().uniformRefine_withCoefs(g.coefs(), 1, 1, 1); });
-}
-
 // =====================================================================
 // G5: tensor geometry
 // =====================================================================
@@ -1939,35 +1661,30 @@ TEST(space_B11_tgEvalFromBasisD1) { tgEvalFromBasis(1); }
 GOp gUniformRefine() { return [](TG & g) { g.uniformRefine(); }; }
 GOp gInsertKnot(real_t x, int dir) { return [=](TG & g) { g.insertKnot(x, dir); }; }
 GOp gElevate(int dir) { return [=](TG & g) { g.degreeElevate((short_t)1, (short_t)dir); }; }
-GOp gReverse(int dir) { return [=](TG & g) { g.reverse((unsigned)dir); }; }
 
 TEST(space_NEW_tgUniformRefineD0)
 {
     const PeriodDesc d = caseC2u(2, 4);
     tgRow(d, 0, gUniformRefine(), opUniformRefine(d, 1, 1), NNP + 3);
 }
-TEST(info_twin_tgUniformRefineD0) { twinTG("tgUniformRefine", caseC2u(2, 4), 0, gUniformRefine()); }
 
 TEST(space_NEW_tgUniformRefineD1)
 {
     const PeriodDesc d = caseC2u(2, 4);
     tgRow(d, 1, gUniformRefine(), opUniformRefine(d, 1, 1), NNP + 3);
 }
-TEST(info_twin_tgUniformRefineD1) { twinTG("tgUniformRefine", caseC2u(2, 4), 1, gUniformRefine()); }
 
 TEST(space_NEW_tgInsertKnotGhostWindowD0)
 {
     const PeriodDesc d = caseC2u(2, 4);
     tgRow(d, 0, gInsertKnot(0.125, 0), opInsert(d, 0.125), NNP);
 }
-TEST(info_twin_tgInsertKnotGhostWindowD0) { twinTG("tgInsertKnotGhostWindow", caseC2u(2, 4), 0, gInsertKnot(0.125, 0)); }
 
 TEST(space_NEW_tgDegreeElevateD0)
 {
     const PeriodDesc d = caseC2u(2, 4);
     tgRow(d, 0, gElevate(0), opDegreeElevate(d, 1), NNP);
 }
-TEST(info_twin_tgDegreeElevateD0) { twinTG("tgDegreeElevate", caseC2u(2, 4), 0, gElevate(0)); }
 
 void tgReverse(int dir)
 {
@@ -1999,9 +1716,7 @@ void tgReverse(int dir)
     CHECK_EQUAL(std::string(""), geoClose(got, tgRef(d, dir, cn, Ur), maxAbs(cn)));
 }
 TEST(space_NEW_tgReverseD0) { tgReverse(0); }
-TEST(info_twin_tgReverseD0) { twinTG("tgReverse", caseC2u(2, 4), 0, gReverse(0), true); }
 TEST(space_NEW_tgReverseD1) { tgReverse(1); }
-TEST(info_twin_tgReverseD1) { twinTG("tgReverse", caseC2u(2, 4), 1, gReverse(1), true); }
 
 TEST(space_NEW_tgSwapDirectionsD0)
 {
@@ -2151,42 +1866,36 @@ TEST(space_NEW_tgDegreeIncreaseD0)
     const PeriodDesc d = caseC2u(2, 8);
     tgAnchorLines(d, 0, 0, gDegIncrease(1, 0), opDegreeIncrease(d, 1), NNP, 3);
 }
-TEST(info_twin_tgDegreeIncreaseD0) { twinTG("tgDegreeIncrease", caseC2u(2, 8), 0, gDegIncrease(1, 0)); }
 
 TEST(space_NEW_tgDegreeIncreaseD1)
 {
     const PeriodDesc d = caseC2u(2, 8);
     tgAnchorLines(d, 1, 1, gDegIncrease(1, 1), opDegreeIncrease(d, 1), NNP, 3);
 }
-TEST(info_twin_tgDegreeIncreaseD1) { twinTG("tgDegreeIncrease", caseC2u(2, 8), 1, gDegIncrease(1, 1)); }
 
 TEST(space_NEW_tgDegreeIncreaseNpD0)
 {
     const PeriodDesc d = caseC2u(2, 4);
     tgAnchorLines(d, 0, 1, gDegIncrease(1, 1), d, 6, 3);
 }
-TEST(info_twin_tgDegreeIncreaseNpD0) { twinTG("tgDegreeIncreaseNp", caseC2u(2, 4), 0, gDegIncrease(1, 1)); }
 
 TEST(space_NEW_tgDegreeDecreaseD0)
 {
     const PeriodDesc d = caseC2u(2, 4);
     tgAnchorLines(d, 0, 0, gDegDecrease(1, 0), opDegreeDecrease(d, 1), NNP, 1);
 }
-TEST(info_twin_tgDegreeDecreaseD0) { twinTG("tgDegreeDecrease", caseC2u(2, 4), 0, gDegDecrease(1, 0)); }
 
 TEST(space_NEW_tgDegreeDecreaseD1)
 {
     const PeriodDesc d = caseC2u(2, 4);
     tgAnchorLines(d, 1, 1, gDegDecrease(1, 1), opDegreeDecrease(d, 1), NNP, 1);
 }
-TEST(info_twin_tgDegreeDecreaseD1) { twinTG("tgDegreeDecrease", caseC2u(2, 4), 1, gDegDecrease(1, 1)); }
 
 TEST(space_NEW_tgDegreeReduceD0)
 {
     const PeriodDesc d = caseE2();
     tgAnchorLines(d, 0, 0, gDegReduce(1, 0), opDegreeReduce(d, 1), NNP, 2);
 }
-TEST(info_twin_tgDegreeReduceD0) { twinTG("tgDegreeReduce", caseE2(), 0, gDegReduce(1, 0)); }
 
 TEST(space_NEW_tgDegreeIncreaseAllD0)
 {
@@ -2216,7 +1925,6 @@ TEST(space_NEW_tgDegreeIncreaseAllD0)
     g.eval_into(U, got);
     CHECK_EQUAL(std::string(""), geoClose(got, tgRef(d, 0, cn, U), maxAbs(cn), 1e-10));
 }
-TEST(info_twin_tgDegreeIncreaseAllD0) { twinTG("tgDegreeIncreaseAll", caseC2u(2, 8), 0, gDegIncrease(1, -1)); }
 
 /// op must throw std::runtime_error and leave the geometry as it was.
 void tgRefuse(const PeriodDesc & d, int dir, const GOp & op)
@@ -2513,31 +2221,6 @@ TEST(space_NEW_mpCylinderComputeTopology)
     mp.computeTopology();
     CHECK_EQUAL((size_t)fzN(2), mp.nBoundary());
     CHECK_EQUAL((size_t)fzN(0), mp.nInterfaces());
-}
-
-TEST(info_clamped_mpCylinderTopology)
-{
-    try
-    {
-        const index_t n0 = 6;
-        gsMatrix<real_t> c(n0 * NNP, 3);
-        for (index_t i0 = 0; i0 != n0; ++i0)
-            for (index_t i1 = 0; i1 != NNP; ++i1)
-            {
-                const real_t th = 2 * PI * real_t(i0 % (n0 - 1)) / real_t(n0 - 1);
-                c.row(i0 + i1 * n0) << math::cos(th), math::sin(th), real_t(i1) / real_t(NNP - 1);
-            }
-        const gsKnotVector<real_t> kv0(real_t(0), real_t(1), 3u, 3, 1, 2);
-        const TG g(kv0, npKnots(), c);
-        gsMultiPatch<real_t> mp(g);
-        mp.computeTopology();
-        gsInfo << "clamped closed cylinder: nBoundary=" << mp.nBoundary()
-               << " nInterfaces=" << mp.nInterfaces() << "\n";
-    }
-    catch (std::exception & e)
-    {
-        gsInfo << "clamped closed cylinder: exception: " << e.what() << "\n";
-    }
 }
 
 // --- multipatch topology of periodic patches -------------------------------
@@ -3053,21 +2736,18 @@ TEST(space_B27_crvDegreeElevateHighP5_C2u)
     const index_t ns[] = {32, 128, 256}, is[] = {1, 2};
     elevAccuracy(5, std::vector<index_t>(ns, ns + 3), std::vector<index_t>(is, is + 2));
 }
-TEST(info_twin_crvDegreeElevateHighP5_C2u) { twinCrv("crvDegreeElevateHighP5", caseC2u(5, 32), cElevate()); }
 
 TEST(space_B27_crvDegreeElevateHighP6_C2u)
 {
     const index_t ns[] = {32, 128, 256}, is[] = {1, 2};
     elevAccuracy(6, std::vector<index_t>(ns, ns + 3), std::vector<index_t>(is, is + 2));
 }
-TEST(info_twin_crvDegreeElevateHighP6_C2u) { twinCrv("crvDegreeElevateHighP6", caseC2u(6, 32), cElevate()); }
 
 TEST(space_B27_crvDegreeElevateLargeNP4_C2u)
 {
     const index_t ns[] = {128, 256}, is[] = {1, 2};
     elevAccuracy(4, std::vector<index_t>(ns, ns + 2), std::vector<index_t>(is, is + 2));
 }
-TEST(info_twin_crvDegreeElevateLargeNP4_C2u) { twinCrv("crvDegreeElevateLargeNP4", caseC2u(4, 32), cElevate()); }
 
 // =====================================================================
 // Controls: the references (a) and (b) and the guards
