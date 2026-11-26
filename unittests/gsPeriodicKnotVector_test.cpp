@@ -684,7 +684,7 @@ std::vector<real_t> flat(const gsMatrix<real_t> & m)
 }
 
 /// Every const query of greville on kv, flattened, including the
-/// pointwise greville(int); records whether anything threw.
+/// pointwise grevilleOf(i); records whether anything threw.
 std::vector<real_t> grevilleAll(const KV & kv, index_t count, std::string & threw,
                                 index_t & cols)
 {
@@ -701,7 +701,7 @@ std::vector<real_t> grevilleAll(const KV & kv, index_t count, std::string & thre
         all.insert(all.end(), f1.begin(), f1.end());
         all.insert(all.end(), f2.begin(), f2.end());
         for (index_t i = 0; i != count; ++i)
-            all.push_back(kv.greville((int)i));
+            all.push_back(kv.grevilleOf(i));
     }
     catch (std::exception & e) { threw = e.what(); }
     return all;
