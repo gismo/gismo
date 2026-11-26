@@ -58,7 +58,7 @@ public:
                               const gsHTensorBasis<d,T> & basis,
                               const boxSide & s)
     :
-    gsDomainIterator<T>(),
+    gsDomainIterator<T>(0, s),
     m_tree(tree),
     m_basis(basis)
     {
