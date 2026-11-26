@@ -131,15 +131,31 @@ public:
             isGood = nextLeaf();
     }
 
-    // ---> Documentation in gsDomainIterator.h
+    /// @brief Advances by \a increment boundary elements of this side.
+    ///
+    /// Same as calling next() \a increment times, except that it stops once
+    /// the last boundary element of the side has been passed: the iterator
+    /// is then exhausted, and further calls of next(index_t) do nothing
+    /// until reset(). \a increment <= 0 leaves the iterator where it is. The
+    /// running leaf offset is kept up to date, so adjacentVolumeLocalId() is
+    /// right at the element the step lands on; side() and patchIndex() do
+    /// not change.
+    ///
+    /// The iterator does not report that it is exhausted: a loop
+    /// <tt>for (; it < end; it += n)</tt> stops by comparing ids with
+    /// endBdr(), whose id is gsHDomain::numElementsBdr(). With manual levels
+    /// whose knots differ between directions that count can be wrong, so such a
+    /// loop may stop early, or test an exhausted iterator as valid; the
+    /// corners of an exhausted iterator lie past its mesh lines.
+    ///
+    /// Cost: that of \a increment calls of next(), i.e. O(increment * d)
+    /// plus the cost of each leaf change passed (O(d) per leaf skipped, and
+    /// rebuilding the mesh lines of each boundary leaf entered; with manual
+    /// levels the per-leaf index conversions are linear searches).
     void next(index_t increment) override
     {
-        bool isGood(true);
-        for (index_t i = 0; i < increment; i++)
-            isGood = nextLexicographic(m_curElement, m_meshStart, m_meshEnd);
-
-        if (isGood) // went through all elements in m_leaf
-            isGood = nextLeaf();
+        for (index_t i = 0; i < increment && m_leaf.good(); ++i)
+            next();
     }
 
     /// Resets the iterator so that it can be used for another

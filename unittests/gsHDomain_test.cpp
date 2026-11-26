@@ -1,7 +1,9 @@
 /** @file gsHDomain_test.cpp
 
-    @brief Tests the patch index and the side reported by the element
-    iterators of THB-spline domains in a multi-basis.
+    @brief Tests the element iterators and element lookups of THB-spline
+    domains: patch index and side of the iterators in a multi-basis,
+    gsHDomain::elementIndex, adjacentVolumeLocalId() of boundary elements,
+    and strided boundary sweeps (it += n).
 
     This file is part of the G+Smo library.
 
@@ -329,6 +331,10 @@ SUITE(gsHDomain_test)
         const boxSide allSides[6] = {boundary::west, boundary::east,
                                      boundary::south, boundary::north,
                                      boundary::front, boundary::back};
+        // Boundary elements per side (west, east, south, north, front,
+        // back), counted by hand from the refinement boxes of the fixtures.
+        const index_t bdrCounts[4][6] = {{6, 5, 6, 4}, {4, 4, 5, 4},
+                                         {10, 7, 13, 4, 10, 7}, {7, 4, 7, 4, 7, 4}};
 
         for (index_t f = 0; f != 4; ++f)
             for (index_t s = 0; s != nSides[f]; ++s)
@@ -348,6 +354,144 @@ SUITE(gsHDomain_test)
                 }
                 // The loop above is not vacuous.
                 CHECK(visited > 0);
+                // The loop stops at endBdr(), so this pins numElementsBdr(),
+                // not where the iterator itself would stop.
+                CHECK_EQUAL(bdrCounts[f][s], visited);
+            }
+    }
+
+    /// A boundary element as seen by the ++ sweep.
+    struct BdrElement
+    {
+        gsVector<real_t> lower, upper;
+        index_t adj;   // adjacentVolumeLocalId()
+    };
+
+    /// The boundary elements of side \a s of \a dom, in ++ order up to endBdr(s).
+    std::vector<BdrElement> plusPlusSweep(const gsDomain<real_t>::Ptr & dom, boxSide s)
+    {
+        std::vector<BdrElement> result;
+        const domIt end = dom->endBdr(s);
+        for (domIt it = dom->beginBdr(s); it < end; ++it)
+        {
+            BdrElement e = {it.lowerCorner(), it.upperCorner(),
+                            it.adjacentVolumeLocalId()};
+            result.push_back(e);
+        }
+        return result;
+    }
+
+    // A strided sweep "it += tid; it < end; it += n" (the OpenMP form of
+    // gsAssembler::apply) must visit at id k the k-th element of the ++
+    // sweep, for n = 1..4 and every tid < n, and over all tid it must visit
+    // every boundary element once. The reference is the ++ sweep of the same
+    // side; the wrapper's id is only the position key into it (it is
+    // arithmetic whatever the step did), so the element is identified by
+    // adjacentVolumeLocalId() and the corners. Covered: all four fixtures.
+    TEST(beginBdr_strided_sweep)
+    {
+        gsTHBSplineBasis<2, real_t> b0 = refinedTHB2d();
+        gsTHBSplineBasis<2, real_t> b1 = refinedTHB2dManual();
+        gsTHBSplineBasis<3, real_t> b2 = refinedTHB3d();
+        gsTHBSplineBasis<3, real_t> b3 = refinedTHB3dManual();
+        gsDomain<real_t>::Ptr doms[4] = {b0.domain(), b1.domain(),
+                                         b2.domain(), b3.domain()};
+        const index_t nSides[4] = {4, 4, 6, 6};
+        const boxSide allSides[6] = {boundary::west, boundary::east,
+                                     boundary::south, boundary::north,
+                                     boundary::front, boundary::back};
+
+        for (index_t f = 0; f != 4; ++f)
+            for (index_t s = 0; s != nSides[f]; ++s)
+            {
+                // Reference: the ++ sweep, and its adjacent volume ids sorted.
+                const std::vector<BdrElement> ref = plusPlusSweep(doms[f], allSides[s]);
+                std::vector<index_t> refAdj;
+                for (size_t k = 0; k != ref.size(); ++k)
+                    refAdj.push_back(ref[k].adj);
+                std::sort(refAdj.begin(), refAdj.end());
+
+                const domIt end = doms[f]->endBdr(allSides[s]);
+                for (index_t n = 1; n <= 4; ++n)
+                {
+                    std::vector<index_t> visited;
+                    for (index_t tid = 0; tid != n; ++tid)
+                    {
+                        domIt it = doms[f]->beginBdr(allSides[s]);
+                        for (it += tid; it < end; it += n)
+                        {
+                            // The element at id k is the k-th of the ++ sweep.
+                            const BdrElement & e = ref[it.id()];
+                            const index_t adj = it.adjacentVolumeLocalId();
+                            visited.push_back(adj);
+                            CHECK_EQUAL(e.adj, adj);
+                            // Corners only once adj matches: the corners of
+                            // an exhausted iterator lie past its mesh lines.
+                            if (e.adj == adj)
+                            {
+                                CHECK((it.lowerCorner() - e.lower).isZero(0));
+                                CHECK((it.upperCorner() - e.upper).isZero(0));
+                            }
+                        }
+                    }
+
+                    // All tid together visited each boundary element once:
+                    // the adjacent volume ids of one side are distinct, so
+                    // the sorted visits equal the sorted reference.
+                    std::sort(visited.begin(), visited.end());
+                    CHECK_ARRAY_EQUAL(refAdj, visited, refAdj.size());
+                }
+            }
+    }
+
+    // "it += 0" keeps the element; one stride from the first boundary
+    // element to the last lands on it; past the end, reset() restarts the
+    // sweep. The reference is the ++ sweep of the same side; elements are
+    // identified by adjacentVolumeLocalId() and the corners.
+    TEST(beginBdr_stride_zero_and_last)
+    {
+        gsTHBSplineBasis<2, real_t> b0 = refinedTHB2d();
+        gsTHBSplineBasis<2, real_t> b1 = refinedTHB2dManual();
+        gsTHBSplineBasis<3, real_t> b2 = refinedTHB3d();
+        gsTHBSplineBasis<3, real_t> b3 = refinedTHB3dManual();
+        gsDomain<real_t>::Ptr doms[4] = {b0.domain(), b1.domain(),
+                                         b2.domain(), b3.domain()};
+        const index_t nSides[4] = {4, 4, 6, 6};
+        const boxSide allSides[6] = {boundary::west, boundary::east,
+                                     boundary::south, boundary::north,
+                                     boundary::front, boundary::back};
+
+        for (index_t f = 0; f != 4; ++f)
+            for (index_t s = 0; s != nSides[f]; ++s)
+            {
+                const std::vector<BdrElement> ref = plusPlusSweep(doms[f], allSides[s]);
+                const index_t N = ref.size();
+                CHECK(N >= 4);
+
+                // A zero stride stays on the first element, and again on the second.
+                domIt it = doms[f]->beginBdr(allSides[s]);
+                it += 0;
+                CHECK_EQUAL(ref[0].adj, it.adjacentVolumeLocalId());
+                ++it;
+                it += 0;
+                CHECK_EQUAL(ref[1].adj, it.adjacentVolumeLocalId());
+
+                // One stride of N-1 from the first element lands on the last.
+                domIt last = doms[f]->beginBdr(allSides[s]);
+                last += N - 1;
+                CHECK_EQUAL(ref[N-1].adj, last.adjacentVolumeLocalId());
+                if (ref[N-1].adj == last.adjacentVolumeLocalId())
+                {
+                    CHECK((last.lowerCorner() - ref[N-1].lower).isZero(0));
+                    CHECK((last.upperCorner() - ref[N-1].upper).isZero(0));
+                }
+
+                // A stride past the end, then reset(), is the first element again.
+                last += 3;
+                last.reset();
+                CHECK_EQUAL(ref[0].adj, last.adjacentVolumeLocalId());
+                if (ref[0].adj == last.adjacentVolumeLocalId())
+                    CHECK((last.lowerCorner() - ref[0].lower).isZero(0));
             }
     }
 }
