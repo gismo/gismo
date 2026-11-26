@@ -169,6 +169,79 @@ public:
         return nel;
     }
 
+    /// @brief Returns the id that beginAll() of this domain assigns to the
+    /// element containing the point \a u.
+    ///
+    /// The id is patch-local: it equals the localId() of the
+    /// gsHDomainIterator on this domain when it visits that element.
+    ///
+    /// @param patch Ignored, the domain has a single patch.
+    /// @param u     Point in the closed parameter domain (asserted).
+    ///
+    /// Cells are half-open \f$[a,b)\f$ at the finest inserted level, the rule
+    /// of gsHTensorBasis::active_into(); the upper end of the parameter domain
+    /// belongs to the last element. Never returns -1.
+    ///
+    /// Cost per call: O(#leaves * d + d * log n) time, with n the number of
+    /// knots per direction (a walk over the leaves of the tree adding up the
+    /// element counts of the leaves passed); with manual levels the
+    /// conversion of each leaf's corners to knot indices is a linear search,
+    /// O(#leaves * d * n). Extra memory O(d) plus the leaf iterator's stack,
+    /// O(depth of the tree). The domain keeps no cached state, so concurrent
+    /// calls are safe and the answer always reflects the current tree.
+    index_t elementIndex(index_t patch, const gsVector<T> & u) const override
+    {
+        GISMO_UNUSED(patch);
+        GISMO_ASSERT(u.size() == d, "gsHDomain::elementIndex: point dimension mismatch.");
+
+        const index_t maxLevel = m_tree.getMaxInsLevel();
+        gsVector<index_t,d> low;
+        low.resize(d);
+        for (short_t i = 0; i < d; ++i)
+            low[i] = m_basis.tensorLevel(maxLevel).knots(i).uFind(u[i]).uIndex();
+        if (m_basis.manualLevels())
+            m_basis._knotIndexToDiadicIndex(maxLevel, low);
+
+        index_t offset = 0;
+        for (leafIterator it = m_tree.beginLeafIterator(); it.good(); it.next())
+        {
+            const index_t level = it.level();
+            const typename leafIterator::point lower = it.lowerCorner();
+            const typename leafIterator::point upper = it.upperCorner();
+
+            bool inside = true;
+            for (short_t i = 0; i < d; ++i)
+            {
+                const index_t shift = maxLevel - level;
+                if ( (lower[i] << shift) > low[i] || low[i] >= (upper[i] << shift) )
+                {
+                    inside = false;
+                    break;
+                }
+            }
+
+            index_t count = 1, id = 0;
+            for (short_t i = 0; i < d; ++i)
+            {
+                index_t ll = lower[i];
+                index_t uu = upper[i];
+                if (m_basis.manualLevels())
+                {
+                    m_basis._diadicIndexToKnotIndex(level, i, ll);
+                    m_basis._diadicIndexToKnotIndex(level, i, uu);
+                }
+                if (inside)
+                    id += count * (m_basis.tensorLevel(level).knots(i).uFind(u[i]).uIndex() - ll);
+                count *= uu - ll;
+            }
+
+            if (inside)
+                return offset + id;
+            offset += count;
+        }
+        GISMO_ERROR("gsHDomain::elementIndex: no leaf contains the point");
+    }
+
     short_t degree(short_t i) const override
     {
         return m_basis.degree(i);
