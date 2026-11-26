@@ -27,13 +27,13 @@
     camber line y_c(x) (parabolic arcs, joined at x = P), and surfaces
         upper: x - y_t sin(theta), y_c + y_t cos(theta),
         lower: x + y_t sin(theta), y_c - y_t cos(theta),   theta = atan(y_c').
-    The standard coefficient is c4 = 0.1015, which leaves a TE of finite
-    thickness. Here c4 = 0.1036 is used: the five coefficients then sum to 0,
-    y_t(1) = 0 and the section closes at the TE (1,0), where the seam sits.
     Reference: E. N. Jacobs, K. E. Ward, R. M. Pinkerton, "The characteristics of
     78 related airfoil sections from tests in the variable-density wind tunnel",
     NACA Report No. 460 (1933); I. H. Abbott, A. E. von Doenhoff, "Theory of
     Wing Sections", Dover (1959), chap. 6.
+    The standard coefficient is c4 = 0.1015, which leaves a TE of finite
+    thickness. Here c4 = 0.1036 is used: the five coefficients then sum to 0,
+    y_t(1) = 0 and the section closes at the TE (1,0), where the seam sits.
     Points are cosine-spaced, ordered from the TE along the upper surface to the
     leading edge, then along the lower surface back towards the TE. The section
     is scaled by the chord, rotated by the twist about the quarter-chord axis,
@@ -53,6 +53,10 @@
     of both fits should decrease under the joint refinement of n_u and n_v; no
     fixed order is asserted.
 
+    The defaults (2 levels on a 64 x 17 cloud) are cheap. The full study, 4
+    levels on a 256 x 65 cloud, is
+        ./bin/periodicBladeFitting_example -r 4 -a 256 -b 65
+
     Input file format (-f): a G+Smo XML file with
       matrix id 0 : 2 x N (u,v) parameters, u in [0,1] (period [0,1], seam at 0=1),
       matrix id 1 : 3 x N points (x,y,z).
@@ -70,6 +74,7 @@
 #include <gismo.h>
 
 #include <iomanip>
+#include <limits>
 #include <sstream>
 
 using namespace gismo;
@@ -200,8 +205,8 @@ bool fitOnce(const gsMatrix<> & uv, const gsMatrix<> & xyz, gsBasis<> & basis,
 
 int main(int argc, char * argv[])
 {
-    index_t degU = 3, degV = 3, seamMult = -1, numU = 8, numV = 4, levels = 4;
-    index_t numPc = 0, numPtsU = 256, numSec = 65;
+    index_t degU = 3, degV = 3, seamMult = -1, numU = 8, numV = 4, levels = 2;
+    index_t numPc = 0, numPtsU = 64, numSec = 17;
     real_t lambda = 0, thick = 0.12, camber = 0.02, camberPos = 0.4;
     real_t chordRoot = 1.0, chordTip = 0.5, twistRoot = 0, twistTip = 20, span = 3.0;
     std::string fn;
@@ -234,16 +239,22 @@ int main(int argc, char * argv[])
     try { cmd.getValues(argc, argv); } catch (int rv) { return rv; }
 
     // Option validation
-    if (seamMult < 0) seamMult = degU;
+    if (seamMult == -1) seamMult = degU;
     if (degU < 1 || degV < 1)
     { gsInfo << "Degrees must be at least 1.\n"; return EXIT_FAILURE; }
     if (seamMult < 1 || seamMult > degU)
-    { gsInfo << "The seam multiplicity must satisfy 1 <= mu <= p = " << degU
+    { gsInfo << "The seam multiplicity must be -1 (mu = p) or satisfy 1 <= mu <= p = " << degU
              << " (got " << seamMult << ").\n"; return EXIT_FAILURE; }
     if (numU < degU + 1 || numV < degV + 1)
     { gsInfo << "Need numCoefsU >= p+1 and numCoefsV >= q+1.\n"; return EXIT_FAILURE; }
     if (levels < 1)
     { gsInfo << "Need at least one level.\n"; return EXIT_FAILURE; }
+    // The shift test comes first: shifting by >= the type width is undefined.
+    if (levels - 1 >= std::numeric_limits<index_t>::digits
+        || numU > (std::numeric_limits<index_t>::max() >> (levels - 1))
+        || numV > (std::numeric_limits<index_t>::max() >> (levels - 1)))
+    { gsInfo << "Too many levels: numCoefs << (levels - 1) overflows the index type.\n";
+      return EXIT_FAILURE; }
     if (numPc < 0 || lambda < 0)
     { gsInfo << "parcor and lambda must be non-negative.\n"; return EXIT_FAILURE; }
     if (fn.empty() && (numPtsU < 8 || numPtsU % 2 != 0 || numSec < 2))
