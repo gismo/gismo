@@ -313,6 +313,21 @@ public: // queries
     inline size_t numElements() const override
     { return (domainUEnd() - domainUBegin()); }
 
+    /// @brief Index of the knot interval that contains \a u[0], counted from the
+    /// start of the domain (the same index as gsBSplineBasis::elementIndex).
+    ///
+    /// Intervals are half-open \f$[k_i,k_{i+1})\f$; \a u[0] equal to
+    /// *domainEnd() belongs to the last interval, numElements()-1. \a patch is
+    /// ignored and \a u must have size 1. A point outside the domain violates a
+    /// precondition (asserted in debug builds only). Cost O(log n), n being the
+    /// number of unique knots.
+    index_t elementIndex(index_t patch, const gsVector<T>& u) const override
+    {
+        GISMO_UNUSED(patch);
+        GISMO_ASSERT(u.size()==1, "gsKnotVector::elementIndex expects a 1-D point.");
+        return static_cast<index_t>(this->uFind(u[0]).uIndex());
+    }
+
 public: // getters
 
     /// Returns unique knots.

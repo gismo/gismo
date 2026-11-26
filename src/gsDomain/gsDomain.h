@@ -158,6 +158,39 @@ public:
 
     virtual size_t nPieces() const { return 1; }
 
+    /// @brief Returns the id of the element that contains the parameter point \a u,
+    /// in the order of this domain's beginAll().
+    ///
+    /// For a multi-piece domain the id is the global one of this domain; for a
+    /// single-piece domain it is the id of the element within that piece.
+    ///
+    /// @param patch Position k of the piece, as in subdomain(k); single-piece
+    ///              domains ignore it.
+    /// @param u     Parameter point of size dim(). Cells are half-open
+    ///              \f$[a,b)\f$ in every direction; a coordinate equal to the
+    ///              upper end of the domain belongs to the last cell.
+    ///
+    /// @returns The element id, or -1 if this domain type provides no lookup.
+    /// A return value of -1 never means "point not contained": a point outside
+    /// the domain violates a precondition (asserted in debug builds only) and the
+    /// result is then unspecified.
+    ///
+    /// The default implementation returns -1 in O(1); overrides document their
+    /// own cost.
+    virtual index_t elementIndex(index_t patch, const gsVector<T>& u) const
+    { GISMO_UNUSED(patch); GISMO_UNUSED(u); return -1; }
+
+    /// @brief Converts the per-piece local element id \a localId into the id in
+    /// the order of this domain's beginAll() (the global id).
+    ///
+    /// @param patch   Position k of the piece, as in subdomain(k).
+    /// @param localId Position of the element in subdomain(patch)->beginAll().
+    ///
+    /// The default implementation is the identity (single-piece domain), O(1);
+    /// multi-piece domains override it.
+    virtual index_t globalElementId(index_t patch, index_t localId) const
+    { GISMO_UNUSED(patch); return localId; }
+
 
 public: // Domain element iterators
 

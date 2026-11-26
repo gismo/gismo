@@ -238,7 +238,10 @@ public:
     inline index_t  subdomainIndex() const { return m_domainIter->subdomainIndex(); }
     
     inline index_t localId() const {return m_domainIter->localId();}
-    
+
+    /// Forwards to gsDomainIterator::adjacentVolumeLocalId()
+    inline index_t adjacentVolumeLocalId() const {return m_domainIter->adjacentVolumeLocalId();}
+
     /// Fetches data of integer type based on string label
     const index_t & label(const std::string & _label)
     {return m_domainIter->label(_label); }
@@ -316,6 +319,18 @@ public:
 
     /// Returns the local element id -- e.g. the id inside the patch
     virtual size_t localId() const { return m_id; }
+
+    /// @brief For a boundary-element iterator, returns the per-patch beginAll() id
+    /// of the volume element whose face is the current boundary element.
+    ///
+    /// This is a local id, in the same id space as localId() of that patch's
+    /// volume iterator. For a multi-piece domain, pass it to
+    /// gsDomain::globalElementId(patch, id) to obtain the id in the domain's
+    /// own beginAll() order.
+    ///
+    /// @returns -1 if this iterator type cannot provide it (the default, also for
+    /// volume iterators).
+    virtual index_t adjacentVolumeLocalId() const { return -1; }
 
     /// Return dimension of the elements
     short_t dim() const   { return centerPoint().size(); }

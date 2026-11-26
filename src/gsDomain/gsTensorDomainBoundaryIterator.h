@@ -85,6 +85,10 @@ public:
             meshStart[i]  = give(domain.component(i)->beginAll());
             curElement[i] = give(domain.component(i)->beginAll());
         }
+
+        m_numElPerDir.resize(d);
+        for (short_t i = 0; i < d; ++i)
+            m_numElPerDir[i] = static_cast<index_t>(domain.component(i)->numElements());
     }
 
 
@@ -151,6 +155,25 @@ public:
         return curElement[dir].upperCorner().value() - curElement[dir].lowerCorner().value();
     }
 
+    /// @brief Returns the per-patch beginAll() id of the volume element whose face
+    /// is the current boundary element (direction 0 runs fastest).
+    ///
+    /// Computed from the tensor index of the current element (see index()) and
+    /// the per-direction element counts of the whole tensor domain, in O(d) with
+    /// no point location. The result is unspecified after setBreaks().
+    index_t adjacentVolumeLocalId() const override
+    {
+        const gsVector<unsigned, D> idx = index();
+        index_t result = 0;
+        index_t stride = 1;
+        for (short_t i = 0; i < d; ++i)
+        {
+            result += stride * static_cast<index_t>(idx[i]);
+            stride *= m_numElPerDir[i];
+        }
+        return result;
+    }
+
     GISMO_DEPRECATED
     void adjacent( const gsVector<bool> & /* orient */,
                    gsDomainIterator<T>  & /* other */ ) override
@@ -203,6 +226,9 @@ private:
 
     // Current element as pointers to it's supporting mesh-lines
     gsVector<domainIterWrapper, D> curElement;
+
+    // Element count of the whole tensor domain per direction
+    gsVector<index_t, D> m_numElPerDir;
 
 public:
 #   define Eigen gsEigen

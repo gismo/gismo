@@ -91,6 +91,31 @@ public: // more members
 
     short_t dim() const override { return D; }
 
+    /// @brief Returns the id of the element containing \a u, in the order of
+    /// beginAll() (direction 0 runs fastest).
+    ///
+    /// The id combines the per-direction knot interval indices of the component
+    /// domains; \a patch is ignored. Cells are half-open and the upper end of the
+    /// domain maps to the last cell, as in gsKnotVector::elementIndex. Returns -1
+    /// if a component domain provides no lookup. Cost O(sum_i log n_i), n_i being
+    /// the number of unique knots in direction i.
+    index_t elementIndex(index_t patch, const gsVector<T>& u) const override
+    {
+        GISMO_UNUSED(patch);
+        GISMO_ASSERT(u.size()==D, "gsTensorDomain::elementIndex: point dimension mismatch.");
+        gsVector<T> ui(1);
+        index_t result = 0, stride = 1;
+        for (short_t i = 0; i < D; ++i)
+        {
+            ui[0] = u[i];
+            const index_t idx_i = m_knotVectors[i]->elementIndex(0, ui);
+            if (idx_i < 0) return -1;
+            result += stride * idx_i;
+            stride *= static_cast<index_t>(m_knotVectors[i]->numElements());
+        }
+        return result;
+    }
+
     gsMatrix<T> boundingBox() const override
     {
         gsMatrix<T> result(D, 2);
