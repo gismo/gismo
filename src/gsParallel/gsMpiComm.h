@@ -671,6 +671,61 @@ public:
     }
 
     /**
+     * @brief Sends one block of data from every task to every task.
+     *
+     * On the single task of a serial communicator the only block is
+     * the self block, which is copied from send to recv.
+     *
+     * @param[in] send The buffer with the data to send; the block for
+     *                 task j starts at send+j*sendcount.
+     * @param[out] recv The receive buffer; the block from task j is
+     *                  stored starting at recv+j*recvcount.
+     * @param[in] sendcount The number of elements sent to each task.
+     * @param[in] recvcount The number of elements received from each task;
+     *                      has to equal sendcount on the self block.
+     *
+     * Cost: O(sendcount).
+     */
+    template<typename T>
+    static int alltoall (T* send, T* recv, int sendcount, int recvcount)
+    {
+        GISMO_UNUSED(recvcount);
+        GISMO_ASSERT(sendcount == recvcount, "alltoall: send and receive counts of the self block differ");
+        std::copy(send, send+sendcount, recv);
+        return 0;
+    }
+
+    /**
+     * @brief Sends blocks of variable length from every task to every task.
+     *
+     * On the single task of a serial communicator the only block is
+     * the self block, which is copied from send+senddispl[0] to
+     * recv+recvdispl[0]. No other element of recv is written.
+     *
+     * @param[in] send The buffer with the data to send.
+     * @param[in] sendcount An array with size equal to the number of processes
+     *                      (1 here); entry j is the number of elements sent to task j.
+     * @param[in] senddispl An array with size equal to the number of processes;
+     *                      the block for task j is read starting at send+senddispl[j].
+     * @param[out] recv The buffer to store the received data in.
+     * @param[in] recvcount An array with size equal to the number of processes;
+     *                      entry j is the number of elements received from task j,
+     *                      which has to equal sendcount[0] on the self block.
+     * @param[in] recvdispl An array with size equal to the number of processes;
+     *                      the block from task j is written starting at recv+recvdispl[j].
+     *
+     * Cost: O(sendcount[0]).
+     */
+    template<typename T>
+    static int alltoallv (T* send, int* sendcount, int* senddispl, T* recv, int* recvcount, int* recvdispl)
+    {
+        GISMO_UNUSED(recvcount);
+        GISMO_ASSERT(sendcount[0] == recvcount[0], "alltoallv: send and receive counts of the self block differ");
+        std::copy(send+senddispl[0], send+senddispl[0]+sendcount[0], recv+recvdispl[0]);
+        return 0;
+    }
+
+    /**
      * @brief Compute something over all processes
      * for each component of an array and return the result
      * in every process.
@@ -1070,7 +1125,7 @@ public:
         }
     }
 
-    gsMpiComm(const gsSerialComm &) : m_comm(MPI_COMM_SELF) { }
+    gsMpiComm(const gsSerialComm &) : rank_(0), size_(1), m_comm(MPI_COMM_SELF) { }
 
     /**
      * @brief The type of the mpi communicator.
