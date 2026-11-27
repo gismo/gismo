@@ -57,6 +57,81 @@ void checkCounts(const gsBoxTopology & t, size_t nb, size_t ni, size_t nx, const
     t.checkConsistency();
 }
 
+/// Planar annulus r0 <= r <= r1 over the periodic tensor basis of d: periodic angle in direction 0, NNP radial functions.
+TG annulus(const PeriodDesc & d, real_t r0, real_t r1)
+{
+    const index_t n = d.n();
+    gsMatrix<real_t> c(n * NNP, 2);
+    for (index_t ip = 0; ip != n; ++ip)
+        for (index_t iq = 0; iq != NNP; ++iq)
+        {
+            const real_t r = r0 + (r1 - r0) * real_t(iq) / real_t(NNP - 1);
+            c.row(gidx(0, ip, iq, n, NNP)) << r * math::cos(2 * PI * real_t(ip) / real_t(n)),
+                                              r * math::sin(2 * PI * real_t(ip) / real_t(n));
+        }
+    return TG(makeTB(d, 0), c);
+}
+
+/// Two stacked annuli, the inner one on 1 <= r <= 1.5, the outer on 1.5 <= r <= 2 and, if reversed, with its angle direction
+/// reversed. The interface is given explicitly, so that the orientation flag is not detected from the geometry.
+MP twoAnnuli(const PeriodDesc & d, bool reversed)
+{
+    TG outer = annulus(d, 1.5, 2.0);
+    if (reversed) outer.reverse(0);
+    std::vector<gsGeometry<real_t>*> pc;
+    pc.push_back(annulus(d, 1.0, 1.5).clone().release());
+    pc.push_back(outer.clone().release());
+    std::vector<patchSide> bnd;
+    bnd.push_back(patchSide(0, boundary::south));
+    bnd.push_back(patchSide(1, boundary::north));
+    std::vector<boundaryInterface> ifc;
+    ifc.push_back(boundaryInterface(patchSide(0, boundary::north), patchSide(1, boundary::south), !reversed));
+    return MP(pc, bnd, ifc);
+}
+
+/// The interface bi couples n function pairs of its two patches whose control points coincide.
+void checkCoupled(const MP & mp, const boundaryInterface & bi, index_t n, const std::string & w)
+{
+    gsMatrix<index_t> b1, b2;
+    const gsGeometry<real_t> & g1 = mp.patch(bi.first().patch), & g2 = mp.patch(bi.second().patch);
+    g1.basis().matchWith(bi, g2.basis(), b1, b2);
+    eq(b1.size(), n, w + " functions on the first side");
+    eq(b2.size(), n, w + " functions on the second side");
+    if (b1.size() != n || b2.size() != n) return;
+    real_t dist = 0;
+    for (index_t k = 0; k != n; ++k)
+        dist = (std::max)(dist, (g1.coef(b1(k)) - g2.coef(b2(k))).norm());
+    // The radii are at most 2, so the roundoff of a coupled pair is a few TOL_VAL.
+    if (!(dist <= 2 * TOL_VAL)) fail(w + ": coupled control points are " + num(dist) + " apart");
+}
+
+/// L2 error of the Poisson problem with the harmonic solution x + 2xy as Dirichlet data on the boundary of mp, after nref uniform refinements.
+real_t poissonError(const MP & mp, index_t nref)
+{
+    MB mb(mp);
+    for (index_t r = 0; r < nref; ++r) mb.uniformRefine();
+    gsFunctionExpr<real_t> g("x + 2*x*y", 2), zero("0", 2);
+    gsBoundaryConditions<real_t> bc;
+    for (MP::const_biterator it = mp.bBegin(); it != mp.bEnd(); ++it)
+        bc.addCondition(*it, condition_type::dirichlet, &g);
+    bc.setGeoMap(mp);
+    gsExprAssembler<real_t> A(1, 1);
+    A.setIntegrationElements(mb);
+    gsExprEvaluator<real_t> ev(A);
+    auto G = A.getMap(mp);
+    auto u = A.getSpace(mb);
+    auto ff = A.getCoeff(zero, G);
+    u.setup(bc, dirichlet::l2Projection, 0);
+    A.initSystem();
+    A.assemble(igrad(u, G) * igrad(u, G).tr() * meas(G), u * ff * meas(G));
+    gsSparseSolver<real_t>::LU solver;
+    solver.compute(A.matrix());
+    gsMatrix<real_t> x = solver.solve(A.rhs());
+    auto s = A.getSolution(u, x);
+    auto gex = ev.getVariable(g, G);
+    return math::sqrt(ev.integral((s - gex).sqNorm() * meas(G)));
+}
+
 } // namespace
 
 SUITE(gsPeriodicTopology_test)
@@ -208,6 +283,48 @@ TEST(topo_nurbs_periodic)
     MP mp(g);
     checkCounts(mp, 2, 0, 2, "NURBS cylinder");
     eq(mp.isBoundary(0, boxSide(boundary::west)) || mp.isBoundary(0, boxSide(boundary::east)), false, "periodic sides are no boundaries");
+}
+
+// Across an interface of two annuli the coupled control points coincide, from either side, whether the angle of the second patch is
+// aligned with the first or reversed. n = 12 with m = 3 = p (caseC2u) and with m = 2 != p (all knots doubled).
+TEST(topo_matchwith_reversed_periodic)
+{
+    const PeriodDesc ds[] = {caseC2u(3, 12), caseC1c(3, 6, 2)};
+    const index_t expectedM[] = {3, 2};
+    for (index_t id = 0; id != 2; ++id)
+        for (index_t rev = 0; rev != 2; ++rev)
+        {
+            const bool reversed = (1 == rev);
+            const std::string w = ds[id].tag + (reversed ? " reversed" : " aligned");
+            const MP mp = twoAnnuli(ds[id], reversed);
+            eq(static_cast<const TB &>(mp.patch(0).basis()).component(0).numCrossingFunctions(), expectedM[id], w + " crossing functions");
+            if (1 != mp.nInterfaces()) { eq(mp.nInterfaces(), 1, w + " interfaces"); continue; }
+            checkCoupled(mp, mp.interfaces()[0], ds[id].n(), w + ", from patch 0");
+            checkCoupled(mp, boundaryInterface(patchSide(1, boundary::south), patchSide(0, boundary::north), !reversed),
+                         ds[id].n(), w + ", from patch 1");
+        }
+}
+
+// Poisson on two annuli with a harmonic solution: the reversed second patch spans the same space on the same domain, so its error
+// equals the aligned one at every refinement level, and the aligned error converges with a factor of at least 3 per refinement.
+TEST(topo_matchwith_reversed_poisson)
+{
+    const PeriodDesc d = caseC2u(3, 12);
+    const MP aligned = twoAnnuli(d, false), reversed = twoAnnuli(d, true);
+    real_t e[2] = {0, 0};
+    for (index_t nref = 1; nref <= 2; ++nref)
+    {
+        e[nref - 1] = poissonError(aligned, nref);
+        const real_t er = poissonError(reversed, nref);
+        const std::string w = "refinement " + std::to_string(nref);
+        // The two systems differ by a permutation of the unknowns, so the errors differ by solver and quadrature roundoff, amplified
+        // by the cancellation in s - g at these small errors: relative differences up to about 1e-11 are observed. TOL_APPROX bounds it.
+        if (!(math::abs(er - e[nref - 1]) <= TOL_APPROX * e[nref - 1]))
+            fail(w + ": reversed error " + num(er) + " differs from the aligned error " + num(e[nref - 1]));
+    }
+    // Cubic splines converge at order 4 in L2, a ratio near 16 per uniform refinement (15 observed here). 3 is a loose lower bound
+    // that a first-order defect at the interface (ratio 1.86 for the reversed patch without the periodic remap) does not reach.
+    if (!(e[1] * 3 <= e[0])) fail("aligned error " + num(e[0]) + " -> " + num(e[1]) + " drops by less than a factor 3");
 }
 
 }

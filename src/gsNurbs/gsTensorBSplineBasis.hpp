@@ -302,6 +302,31 @@ boundaryOffset(boxSide const & s, index_t offset) const
 }
 
 template<short_t d, class T>
+void gsTensorBSplineBasis<d,T>::
+matchWith(const boundaryInterface & bi, const gsBasis<T> & other,
+          gsMatrix<index_t> & bndThis, gsMatrix<index_t> & bndOther, index_t offset) const
+{
+    Base::matchWith(bi, other, bndThis, bndOther, offset);
+
+    const int pd = periodicDirection();
+    if (-1 == pd || static_cast<int>(bi.first().direction()) == pd || bi.dirOrientation()[pd] ||
+        bndThis.size() <= 1 || nullptr == dynamic_cast<const gsTensorBasis<d,T>*>(&other))
+        return;
+
+    // After the generic flip j -> n-1-j the slot that must hold function (m-1-j) mod n of the pd axis holds t = n-1-j,
+    // and (m-1-j) mod n = (t+m) mod n since 0 <= t < n and 0 < m < n. The correction acts on the values of bndThis, so
+    // it does not depend on the axis permutation applied by the generic code. Complexity O(d) per boundary function.
+    const index_t n = this->component(pd).size();
+    const index_t m = this->component(pd).numCrossingFunctions();
+    for (index_t k = 0; k != bndThis.size(); ++k)
+    {
+        gsVector<index_t, d> t = this->tensorIndex(bndThis(k));
+        t[pd] = (t[pd] + m) % n;
+        bndThis(k) = this->index(t);
+    }
+}
+
+template<short_t d, class T>
 index_t gsTensorBSplineBasis<d,T>::functionAtCorner(boxCorner const & c) const
 {
     if (isPeriodic())

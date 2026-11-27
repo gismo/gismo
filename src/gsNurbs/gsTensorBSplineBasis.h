@@ -44,6 +44,9 @@ In the periodic direction pd:
    omits them. boundaryOffset(), boundaryBasis(), matchWith() (through
    boundaryOffset()) and functionAtCorner() throw on them. isPeriodic(pd)
    is true;
+ + across an interface that reverses pd, matchWith() pairs function j with
+   function (m-1-j) mod n of the reflected side, n = size(pd) and
+   m = numCrossingFunctions(), the map of gsBSpline::reverse();
  + elementSupport() is clipped to [a,b];
  + coefficients hold n reduced slices in pd (perCoefs() converts from the
    n+m ghost layout);
@@ -604,6 +607,22 @@ public:
 
     /// Raises std::runtime_error for a side of the periodic direction.
     gsMatrix<index_t> boundaryOffset(boxSide const & s, index_t offset) const override;
+
+    using Base::matchWith;
+
+    /// Matches the boundary functions of this basis on bi.first() with those of \a other on bi.second(), as gsTensorBasis::matchWith().
+    ///
+    /// Along a tangential direction pd of the interface in which this basis is periodic and which the interface reverses
+    /// (<tt>bi.dirOrientation()[pd]</tt> is false), function j is paired with function (m-1-j) mod n of \a other, where
+    /// n = size(pd) and m = numCrossingFunctions() of the component. This is the map that gsBSpline::reverse() applies to the
+    /// coefficients, and the plain reflection j -> n-1-j would be off by a cyclic shift of m. In every other case the result is
+    /// that of gsTensorBasis::matchWith().
+    ///
+    /// Both sides must carry the knot vectors of each other, reflected across the interface; a seam that is rotated against the
+    /// seam of the other side is not an index map and is not handled.
+    /// Raises std::runtime_error if the first side is a side of the periodic direction.
+    void matchWith(const boundaryInterface & bi, const gsBasis<T> & other,
+                   gsMatrix<index_t> & bndThis, gsMatrix<index_t> & bndOther, index_t offset) const override;
 
     /// Raises std::runtime_error on a periodic basis, where every corner touches a periodic side.
     index_t functionAtCorner(boxCorner const & c) const override;
