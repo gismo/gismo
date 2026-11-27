@@ -557,6 +557,47 @@ public:
         return result;
     }
 
+    /// @brief Coefficients on this basis, reduced to size() rows if the basis is periodic.
+    ///
+    /// Non-periodic basis, or size() rows: \a coefs is returned unchanged. With a
+    /// periodic direction pd and the stretched layout, n+m slices in pd (n = size(pd),
+    /// m = numCrossingFunctions()) and the other directions unchanged, the ghost
+    /// slices n+j must equal their twins j within 100*eps*max|coefs| and are then
+    /// dropped; GISMO_ENSURE otherwise. Any other row count: GISMO_ENSURE.
+    /// Cost O(rows*cols).
+    gsMatrix<T> reduceCoefs( gsMatrix<T> coefs ) const
+    {
+        const int pd = periodicDirection();
+        gsVector<index_t,d> sz;
+        this->size_cwise(sz);
+        if (-1 == pd || coefs.rows() == sz.prod())
+            return coefs;
+
+        const index_t n = sz[pd];
+        const index_t m = Self_t::component(pd).numCrossingFunctions();
+        const index_t nOth = sz.prod() / n;
+        GISMO_ENSURE(coefs.rows() == nOth * (n + m),
+                     "gsTensorBSplineBasis: a basis with " << sz.prod() << " functions, periodic in direction " << pd
+                     << " with " << m << " crossing functions, needs " << sz.prod() << " or " << nOth * (n + m)
+                     << " coefficient rows, got " << coefs.rows() << ".");
+
+        index_t str = 1;
+        for (short_t k = 0; k < pd; ++k) str *= sz[k];   // stride of pd in the stretched layout
+        const T tol = 100 * std::numeric_limits<T>::epsilon() * (0 == coefs.size() ? T(0) : coefs.cwiseAbs().maxCoeff());
+        gsMatrix<T> result(sz.prod(), coefs.cols());
+        index_t k = 0;
+        for (index_t r = 0; r != coefs.rows(); ++r)
+        {
+            if ((r / str) % (n + m) < n)
+                result.row(k++) = coefs.row(r);
+            else
+                GISMO_ENSURE((coefs.row(r) - coefs.row(r - n * str)).cwiseAbs().maxCoeff() <= tol,
+                             "gsTensorBSplineBasis: ghost coefficient row " << r << " differs from its twin row "
+                             << r - n * str << ".");
+        }
+        return result;
+    }
+
     /// Indices of the boundary functions. The sides of a periodic direction are not boundaries
     /// and are omitted.
     gsMatrix<index_t> allBoundary() const override;

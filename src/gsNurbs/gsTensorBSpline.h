@@ -107,8 +107,10 @@ public:
     //{ }
 
     /// Construct B-Spline by basis functions and coefficient matrix
+    /// If \a basis is periodic, \a coefs has either basis.size() rows or the
+    /// stretched layout with ghost slices (see gsTensorBSplineBasis::reduceCoefs).
     gsTensorBSpline( const Basis & basis, gsMatrix<T> coefs )
-    : Base( basis, give(coefs) )
+    : Base( basis, basis.reduceCoefs(give(coefs)) )
     { }
         
     /// Construct 2D tensor B-Spline by knot vectors, degrees and
@@ -126,12 +128,11 @@ public:
         cbases.push_back(new gsBSplineBasis<T>(give(KV2)) );
         Basis * tbasis = Basis::New(cbases); //d==2
         
-        GISMO_ASSERT(tbasis->size()==tcoefs.rows(),
+        this->m_basis = tbasis; // owned by the base, so a throw below cannot leak it
+        this->m_coefs = tbasis->reduceCoefs(give(tcoefs));
+        GISMO_ASSERT(tbasis->size()==this->m_coefs.rows(),
                      "Coefficient matrix for the tensor B-spline does not have "
                      "the expected number of control points (rows)." );
-        
-        this->m_basis = tbasis;
-        this->m_coefs = give(tcoefs);
     }
     
     /// Construct 2D tensor B-Spline by knot vectors, degrees and 4 corner vertices,
@@ -159,12 +160,11 @@ public:
         cbases.push_back(new gsBSplineBasis<T>(give(KV3)) );
         Basis * tbasis = Basis::New(cbases); //d==3
         
-        GISMO_ASSERT(tbasis->size()==tcoefs.rows(),
+        this->m_basis = tbasis; // owned by the base, so a throw below cannot leak it
+        this->m_coefs = tbasis->reduceCoefs(give(tcoefs));
+        GISMO_ASSERT(tbasis->size()==this->m_coefs.rows(),
                      "Coefficient matrix for the tensor B-spline does not have "
                      "the expected number of control points (rows)." );
-        
-        this->m_basis = tbasis;
-        this->m_coefs = give(tcoefs);
     }
 
     /// Construct 4D tensor B-Spline by knot vectors, degrees and
@@ -186,12 +186,11 @@ public:
         cbases.push_back(new gsBSplineBasis<T>(give(KV4)) );
         Basis * tbasis = Basis::New(cbases); //d==4
         
-        GISMO_ASSERT(tbasis->size()==tcoefs.rows(),
+        this->m_basis = tbasis; // owned by the base, so a throw below cannot leak it
+        this->m_coefs = tbasis->reduceCoefs(give(tcoefs));
+        GISMO_ASSERT(tbasis->size()==this->m_coefs.rows(),
                      "Coefficient matrix for the tensor B-spline does not have "
                      "the expected number of control points (rows)." );
-        
-        this->m_basis = tbasis;
-        this->m_coefs = give(tcoefs);
     }
     
     GISMO_CLONE_FUNCTION(gsTensorBSpline)
@@ -357,14 +356,9 @@ protected:
 
 private:
 
-    /// Index of the periodic direction, or -1.
+    /// Index of the periodic direction, or -1; more than one periodic direction raises GISMO_ENSURE.
     short_t _periodicDir() const
-    {
-        for (short_t j = 0; j < d; ++j)
-            if (knots(j).isPeriodic())
-                return j;
-        return -1;
-    }
+    { return static_cast<short_t>(this->basis().periodicDirection()); }
 
     /// @brief Applies a 1D gsBSpline operation along direction \a dir.
     ///

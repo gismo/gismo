@@ -193,4 +193,21 @@ TEST(topo_multibasis)
     checkCounts(curve, 0, 0, 2, "curve");
 }
 
+// A NURBS basis over a periodic tensor basis reports the periodic direction, and a NURBS cylinder has no boundary or interface on its periodic sides.
+TEST(topo_nurbs_periodic)
+{
+    const PeriodDesc d = caseC2u(2, 4);
+    for (index_t dir = 0; dir != 2; ++dir)
+    {
+        const gsTensorNurbsBasis<2, real_t> nb(makeTB(d, dir));
+        eq(nb.isPeriodic(dir), true, "periodic direction " + std::to_string(dir));
+        eq(nb.isPeriodic(1 - dir), false, "clamped direction " + std::to_string(1 - dir));
+    }
+    const TG c = cyl(0);
+    const gsTensorNurbs<2, real_t> g(gsTensorNurbsBasis<2, real_t>(c.basis()), c.coefs());
+    MP mp(g);
+    checkCounts(mp, 2, 0, 2, "NURBS cylinder");
+    eq(mp.isBoundary(0, boxSide(boundary::west)) || mp.isBoundary(0, boxSide(boundary::east)), false, "periodic sides are no boundaries");
+}
+
 }

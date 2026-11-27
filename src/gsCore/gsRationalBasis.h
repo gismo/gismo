@@ -308,6 +308,9 @@ public:
     /// Returns true, since by definition a gsRationalBasis is rational.
     virtual bool isRational() const { return true;}
 
+    /// Periodicity of the source basis in direction \a dir.
+    bool isPeriodic(short_t dir) const override { return m_src->isPeriodic(dir); }
+
     /// Access to i-th weight
     T & weight(int i)             { return m_weights(i); }
 

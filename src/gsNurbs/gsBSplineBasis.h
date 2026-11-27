@@ -900,8 +900,7 @@ public:
     /// Tensor-basis interface.
     void setPeriodic(int dir)
     {
-        GISMO_UNUSED(dir);
-        GISMO_ASSERT(dir==0, "Invalid direction");
+        GISMO_ENSURE(0 == dir, "gsBSplineBasis::setPeriodic: a 1D basis has only direction 0, got " << dir << ".");
         m_knots.setPeriodic(true);
     }
 
@@ -1033,6 +1032,30 @@ public:
     {
         const index_t sz = coefs.rows();
         coefs.conservativeResize(sz-numCrossingFunctions(), gsEigen::NoChange);
+    }
+
+    /// Index of the periodic direction (0), or -1 if the basis is not periodic.
+    int periodicDirection() const { return isPeriodic() ? 0 : -1; }
+
+    /// @brief Coefficients on this basis, reduced to size() rows if periodic.
+    ///
+    /// size() rows (or a non-periodic basis): \a coefs is returned unchanged.
+    /// size()+m rows: the ghost rows must equal their twins within
+    /// 100*eps*max|coefs| and are dropped; GISMO_ENSURE otherwise.
+    /// Cost O(rows*cols).
+    gsMatrix<T> reduceCoefs(gsMatrix<T> coefs) const
+    {
+        const index_t n = this->size(), m = numCrossingFunctions();
+        if (!isPeriodic() || coefs.rows() == n)
+            return coefs;
+        GISMO_ENSURE(coefs.rows() == n + m, "gsTensorBSplineBasis<1>: a periodic basis with " << n
+                     << " functions needs " << n << " or " << n + m << " coefficient rows, got " << coefs.rows() << ".");
+        const T tol = 100 * std::numeric_limits<T>::epsilon() * (0 == coefs.size() ? T(0) : coefs.cwiseAbs().maxCoeff());
+        for (index_t j = 0; j != m; ++j)
+            GISMO_ENSURE((coefs.row(n + j) - coefs.row(j)).cwiseAbs().maxCoeff() <= tol,
+                         "gsTensorBSplineBasis<1>: ghost coefficient row " << n + j << " differs from its twin row " << j << ".");
+        trimCoefs(coefs);
+        return coefs;
     }
 
     /// @brief Number n+m of stretched functions, the row count of the ghost

@@ -38,7 +38,9 @@ namespace gismo
     (gsBasis::isPeriodic()). addAutoBoundaries() skips them,
     checkConsistency() counts them, and clearTopology() keeps them, because
     they describe the boxes rather than their connections. clearAll()
-    clears them and swap() exchanges them.
+    clears them and swap() exchanges them. The set is a snapshot taken when a
+    box is added: it is not updated if the periodicity of a box changes
+    afterwards, until the owner (e.g. gsMultiPatch::computeTopology()) recomputes it.
 
     \ingroup Core
 */

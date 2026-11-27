@@ -473,4 +473,24 @@ TEST(transfer_refused)
     checkIdentity3(T, "uniformCoarsen_withTransfer");
 }
 
+// setPeriodic(dir) of a 1D basis accepts only direction 0 and throws for another, leaving the basis non-periodic.
+TEST(basis_setPeriodic_direction)
+{
+    Basis b(stretchedKV(caseC2u(2, 4)));
+    CHECK_THROW(b.setPeriodic(1), std::runtime_error);
+    eq(b.isPeriodic(), false, "after the refused setPeriodic(1)");
+    b.setPeriodic(0);
+    eq(b.isPeriodic(), true, "setPeriodic(0)");
+}
+
+// A hierarchical basis is built from a non-periodic tensor basis but throws for one with a periodic direction.
+TEST(thb_periodic_level_refused)
+{
+    const TB flat(npKnots(), npKnots());
+    CHECK_THROW(gsTHBSplineBasis<2>(makeTB(caseC2u(2, 4), 0)), std::runtime_error);
+    CHECK_THROW(gsTHBSplineBasis<2>(makeTB(caseC2u(2, 4), 1)), std::runtime_error);
+    gsTHBSplineBasis<2> ok(flat);
+    eq(ok.size(), flat.size(), "non-periodic level basis");
+}
+
 }

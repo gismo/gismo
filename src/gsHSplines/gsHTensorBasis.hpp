@@ -1543,6 +1543,7 @@ void gsHTensorBasis<d,T>::initialize_class(gsBasis<T> const&  tbasis)
     if ( const tensorBasis * tb2 =
               dynamic_cast<const tensorBasis*>(&tbasis) )
     {
+        GISMO_ENSURE(!tb2->isPeriodic(), "Hierarchical splines do not support periodic level bases yet.");
         m_bases.push_back(tb2->clone().release());
     }
     else

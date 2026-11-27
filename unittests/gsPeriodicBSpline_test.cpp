@@ -173,6 +173,28 @@ void runTG(PD d, int dir, const std::string & label, const GOp & op, PD dp, inde
     checkTGVsRef(g, d, dir, cn, U, w + " anchor lines", TOL_APPROX);
 }
 
+/// Number of unique knots of kv strictly inside (lo, hi).
+index_t knotsIn(const KV & kv, real_t lo, real_t hi)
+{
+    const std::vector<real_t> u = kv.unique();
+    return (index_t)std::count_if(u.begin(), u.end(), [=](real_t x) { return x > lo && x < hi; });
+}
+
+/// refineCoeff(0) of g, whose function 0 crosses the seam, keeps the geometry and the reduced row count and inserts knots in the first and
+/// the last element of the periodic direction dir of the domain [a,b] with element width h.
+template<class G>
+void checkSeamRefineCoeff(G & g, int dir, const gsMatrix<real_t> & U, real_t a, real_t b, real_t h, const std::string & w)
+{
+    const gsMatrix<real_t> before = g.eval(U);
+    const index_t first = knotsIn(g.basis().knots(dir), a, a + h), last = knotsIn(g.basis().knots(dir), b - h, b);
+    g.refineCoeff(0);
+    eq(g.coefs().rows(), g.basis().size(), w + " reduced coefficient rows");
+    eq(g.basis().isPeriodic(), true, w + " still periodic");
+    checkMatClose(g.eval(U), before, w + " geometry unchanged");
+    eq(knotsIn(g.basis().knots(dir), a, a + h) > first, true, w + " knot inserted after the seam");
+    eq(knotsIn(g.basis().knots(dir), b - h, b) > last, true, w + " knot inserted before the seam");
+}
+
 /// Reads the first T of the xml file at path and removes the file.
 template<class T>
 memory::unique_ptr<T> readBack(const std::string & path)
@@ -695,6 +717,60 @@ TEST(crv_degreeElevate_accuracy)
     for (index_t k = 0; k != 2001; ++k) U(0, k) = d.a + real_t(k) * d.L() / real_t(2000);
     c.eval_into(U, got);
     checkMatClose(got, curveRef(d, cn, U), "elevated curve", 1000 * math::limits::epsilon());
+}
+
+// A tensor patch given with n+m slices (ghost slice n+j equal to slice j) in the periodic direction, by basis or by knot vectors, equals the
+// one given with n slices in coefficients and values.  A ghost slice that differs from its twin and a row count that is neither n nor n+m
+// slices throw.
+TEST(tg_stretched_coefs_constructor)
+{
+    const PeriodDesc d = caseC2u(2, 4);
+    const index_t n = d.n(), m = d.m();
+    for (index_t dir = 0; dir != 2; ++dir)
+    {
+        const std::string w = "D" + std::to_string(dir);
+        const gsMatrix<real_t> cn = tgCoefs(d, dir), ex = expandTG(cn, d, dir), U = tgPoints(d, dir);
+        const TB tb = makeTB(d, dir);
+        const TG reduced(tb, cn), stretched(tb, ex);
+        const TG byKnots = (0 == dir) ? TG(convertKV(d), npKnots(), ex) : TG(npKnots(), convertKV(d), ex);
+        const TG * gs[] = {&stretched, &byKnots};
+        for (index_t r = 0; r != 2; ++r)
+        {
+            const std::string wr = w + (r ? " knot-vector constructor" : " basis constructor");
+            checkMatClose(gs[r]->coefs(), reduced.coefs(), wr + " coefficients", 0);
+            checkMatClose(gs[r]->eval(U), reduced.eval(U), wr + " values");
+        }
+        gsMatrix<real_t> bad = ex;
+        bad.row(gidx(dir, n, 0, n + m, NNP)).array() += real_t(1e-3);
+        CHECK_THROW(TG(tb, bad), std::runtime_error);
+        CHECK_THROW(TG(tb, cn.topRows(cn.rows() - 1)), std::runtime_error);
+        CHECK_THROW(TG(tb, ex.topRows(ex.rows() - 1)), std::runtime_error);
+    }
+}
+
+// A tensor geometry with two periodic directions, or a basis with two, throws instead of silently using the first one.
+TEST(tg_two_periodic_directions_refused)
+{
+    const PeriodDesc d = caseC2u(2, 4);
+    TB tb(stretchedKV(d), stretchedKV(d));
+    tb.setPeriodic(0);
+    gsMatrix<real_t> c = gsMatrix<real_t>::Zero(d.n() * (d.n() + d.m()), 2);
+    TG g(tb, c);
+    g.basis().component(1).setPeriodic();
+    CHECK_THROW(g.degreeReduce((short_t)1, (short_t)0), std::runtime_error);
+    CHECK_THROW(g.degreeIncrease((short_t)1, (short_t)0), std::runtime_error);
+    CHECK_THROW(TG(g.basis(), gsMatrix<real_t>::Zero(1, 2)), std::runtime_error);
+}
+
+// refineCoeff of a function crossing the seam inserts knots on both sides of the seam, keeps the n reduced rows and the geometry, for a degree-3
+// curve and for a tensor patch periodic in direction 0.
+TEST(refineCoeff_seam_crossing)
+{
+    const PeriodDesc d = caseC2u(3, 6);
+    Crv c = makeCurve(d, crvCoefs(d));
+    checkSeamRefineCoeff(c, 0, samplePoints(d), d.a, d.b, d.L() / d.n(), "curve");
+    TG g = makeTG(d, 0, tgCoefs(d, 0));
+    checkSeamRefineCoeff(g, 0, tgPoints(d, 0), d.a, d.b, d.L() / d.n(), "tensor D0");
 }
 
 }

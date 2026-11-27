@@ -99,7 +99,9 @@ struct ElementBlock
     nor addBoundary() checks this: a condition set on such a side is
     accepted and fails only where those functions are called. The
     constructors, addPatch() and setPatch() record the excluded sides, and
-    computeTopology() rebuilds them from the current patches.
+    computeTopology() rebuilds them from the current patches. The set is a
+    snapshot: if the periodicity of a patch changes after it was added, it is
+    stale until computeTopology() is called.
 
     \tparam T coefficient type
 
@@ -351,7 +353,8 @@ public:
     ///\brief Add a patch from a gsGeometry<T>::uPtr
     index_t addPatch(typename gsGeometry<T>::uPtr g);
 
-    /// Add a patch by copying argument
+    /// Add a patch by copying argument. The excluded sides of the patch are
+    /// recorded at this point (see computeTopology() for later changes).
     index_t addPatch(const gsGeometry<T> & g);
 
     /// \brief Search for the given geometry and return its patch index.
