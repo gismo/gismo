@@ -1,10 +1,10 @@
 /** @file gsPeriodicBSplineBasis_test.cpp
 
-    @brief Public behaviour of one-dimensional periodic B-spline bases.
+    @brief Public behaviour of one-dimensional periodic B-spline bases: construction, evaluation, supports, refused boundary
+    operations, refinement and degree changes, internals (ghost knots, trueSize, twin, coefficient helpers) and coefficient
+    transfers.  Expected values come from period descriptions and non-periodic reference bases (gsPeriodicTestUtils.h).
 
-    Expected values come from period descriptions and from non-periodic
-    reference bases (see gsPeriodicTestUtils.h), never from the basis under
-    test.
+    Author(s): Hugo Verhelst
 
     This file is part of the G+Smo library.
 
@@ -20,210 +20,84 @@ using namespace gismo::periodic_test;
 
 namespace {
 
-typedef gsBSplineBasis<real_t> Basis;
 typedef std::function<void(Basis &)> Op;
+typedef const PeriodDesc &           PD;
 
-/// Periodic basis from the stretched knots of d.
-Basis convert(const PeriodDesc & d)
+/// b is the periodic basis of d: n functions, m crossing functions, degree and
+/// stretched knots of d.  False if the sizes are off, so callers skip the values.
+bool checkBasis(const Basis & b, PD d, const std::string & w)
 {
-    Basis b(stretchedKV(d));
-    b.setPeriodic();
-    return b;
+    eq(b.isPeriodic(), true, w + " periodic");
+    eq(b.size(), d.n(), w + " size");
+    eq(b.numCrossingFunctions(), d.m(), w + " crossing functions");
+    eq(b.degree(), d.p, w + " degree");
+    checkKnots(knotsOf(b.knots()), stretchedKnots(d), d.scale(), w + " knots");
+    return b.isPeriodic() && b.size() == d.n();
 }
 
-/// Clamped knot vector of d (one span per unique breakpoint), converted.
-Basis clampedConv(const PeriodDesc & d)
+/// Contract of a periodic basis of d: sizes, knots, values and derivatives of
+/// orders 1..max(2,p) against folded R1 (denseEval also checks that the active
+/// functions are distinct and in range), numActive, trueSize and domain.
+void checkContract(const Basis & b, PD d, const std::string & w)
 {
-    std::vector<real_t> ub(d.s.begin(), d.s.end());
-    ub.push_back(d.b);
-    const index_t N = uniqueSorted(ub).size() - 1;
-    gsKnotVector<real_t> kv(d.a, d.b, (unsigned)(N - 1), d.p + 1, 1, d.p);
-    Basis b(kv);
-    b.setPeriodic();
-    return b;
+    if (!checkBasis(b, d, w)) return;
+    for (index_t k = 0; k <= (std::max)(2, (int)d.p); ++k) checkBasisVsR1(b, d, w, k);
+    eq(b.numActive(), d.p + 1, w + " numActive");
+    eq(b.trueSize(), d.n() + d.m(), w + " trueSize");
+    checkNear(b.domainStart(), d.a, d.scale(), w + " domain start");
+    checkNear(b.domainEnd(), d.b, d.scale(), w + " domain end");
 }
 
-/// Gauss points only (no knots, no domain ends), p+1 per span.
-gsMatrix<real_t> gaussOnly(const PeriodDesc & d)
+/// A basis row: convert d, apply op, expect the periodic basis of dp (sizes,
+/// stretched knots and values) or, for the refused rows, a refusal that
+/// leaves the basis unchanged.
+struct Row
 {
-    std::vector<real_t> br(d.s.begin(), d.s.end());
-    br.push_back(d.b);
-    br = uniqueSorted(br);
-    gsGaussRule<real_t> gr(d.p + 1);
-    gsMatrix<real_t> nodes;
-    gsVector<real_t> w;
-    gr.mapToAll(br, nodes, w);
-    return nodes;
+    PeriodDesc d;
+    std::string label;
+    Op op;
+    PeriodDesc dp;
+    bool refused;
+    Row(PD d0, const std::string & l, const Op & o, PD dp0) : d(d0), label(l), op(o), dp(dp0), refused(false) {}
+    Row(PD d0, const std::string & l, const Op & o) : d(d0), label(l), op(o), dp(d0), refused(true) {}
+};
+
+void runRow(const Row & r)
+{
+    const std::string w = r.d.tag + " " + r.label;
+    Basis b = convert(r.d);
+    if (!checkBasis(b, r.d, w + " before")) return;
+    if (r.refused) return refuse(b, r.op, w);
+    try { r.op(b); }
+    catch (std::exception & e) { return fail(w + ": operation threw: " + e.what()); }
+    if (!checkBasis(b, r.dp, w)) return;
+    const gsMatrix<real_t> U = samplePoints(r.dp);
+    checkMatClose(denseEval(b, U, r.dp.n(), 0, 0), r1Dense(r.dp, U), w + " values");
 }
 
-std::string literalKnots(const PeriodDesc & d, const real_t * lit, size_t k)
+/// d with every reduced knot inserted.
+PeriodDesc insertedAll(PeriodDesc d, const std::vector<real_t> & reduced)
 {
-    return whyOf(knotsClose(stretchedKnots(d), vec(lit, k), d.scale()));
+    for (size_t i = 0; i != reduced.size(); ++i) d = opInsert(d, reduced[i]);
+    return d;
 }
 
-std::string sEquals(const PeriodDesc & got, const real_t * lit, size_t k, short_t p)
+/// T is dp.n() x d.n() and the curves of cn on d and of T*cn on dp coincide.
+void checkTransfer(PD d, PD dp, const SpM & T, const std::string & w)
 {
-    std::string w = whyOf(knotsClose(got.s, vec(lit, k), got.scale()));
-    if (got.p != p)
-        w += " degree " + num(got.p) + " != " + num(p);
-    return w.empty() ? w : got.tag + ": " + w + "; ";
+    eq(T.rows(), dp.n(), w + " rows");
+    eq(T.cols(), d.n(), w + " columns");
+    if (T.rows() != dp.n() || T.cols() != d.n()) return;
+    const gsMatrix<real_t> cn = crvCoefs(d), cp = T * cn, U = samplePoints(dp);
+    checkMatClose(curveRef(dp, cp, U), curveRef(d, cn, U), w + " curve");
 }
 
-// --- operations -----------------------------------------------------
+/// A 3x3 identity as output matrix: a refused transfer must leave it as it was.
+SpM identity3() { SpM T(3, 3); T.setIdentity(); return T; }
 
-Op uRef(int k, int mul)   { return [=](Basis & b) { b.uniformRefine(k, mul); }; }
-Op insK(real_t x, int m = 1) { return [=](Basis & b) { b.insertKnot(x, m); }; }
-Op remK(real_t x)         { return [=](Basis & b) { b.removeKnot(x); }; }
-Op dElev()                { return [](Basis & b) { b.degreeElevate((short_t)1); }; }
-Op dInc()                 { return [](Basis & b) { b.degreeIncrease((short_t)1); }; }
-Op dRed()                 { return [](Basis & b) { b.degreeReduce((short_t)1); }; }
-Op dDec()                 { return [](Basis & b) { b.degreeDecrease((short_t)1); }; }
-Op elevCont()             { return [](Basis & b) { b.elevateContinuity(1); }; }
-Op redCont()              { return [](Basis & b) { b.reduceContinuity(1); }; }
-Op coarsen1()             { return [](Basis & b) { b.uniformCoarsen(1); }; }
-
-Op insKnotsVec(real_t x, real_t y)
+void checkIdentity3(const SpM & T, const std::string & w)
 {
-    return [=](Basis & b)
-    {
-        std::vector<std::vector<real_t> > kk(1);
-        kk[0].push_back(x);
-        kk[0].push_back(y);
-        b.insertKnots(kk);
-    };
-}
-
-Op refineElem0()
-{
-    return [](Basis & b) { b.refineElements(std::vector<index_t>(1, 0)); };
-}
-
-Op directInsert(real_t x)
-{
-    return [=](Basis & b) { b.knots().insert(x); };
-}
-
-Op refineK(const Basis & other)
-{
-    return [&other](Basis & b) { b.refine_k(other, 1); };
-}
-
-// --- drivers ----------------------------------------------------------
-
-/// Converts d; returns "" or the pre-operation guard message.
-std::string preGuard(const PeriodDesc & d, Basis & b)
-{
-    try { b.setPeriodic(); }
-    catch (std::exception & e)
-    { return std::string("pre-op guard: conversion threw: ") + e.what(); }
-    return guardPeriodic(b, d, false) ? std::string() : guardMsg("pre-op guard", b, d);
-}
-
-/// Refinement row: convert d, apply op, expect the periodic space of dp.
-void rowSuccess(const PeriodDesc & d, const Op & op, const PeriodDesc & dp)
-{
-    Basis b(stretchedKV(d));
-    const std::string pre = preGuard(d, b);
-    CHECK_EQUAL(std::string(""), pre);
-    if (!pre.empty())
-        return;
-    try { op(b); }
-    catch (std::exception & e)
-    {
-        CHECK_EQUAL(std::string(""), std::string("operation threw: ") + e.what());
-        return;
-    }
-    const std::string post = guardPeriodic(b, dp, false) ? std::string()
-                                                          : guardMsg("post-op guard", b, dp);
-    CHECK_EQUAL(std::string(""), post);
-    if (!post.empty())
-        return;
-    CHECK_EQUAL(fzN(dp.p), (index_t)b.degree());
-    try
-    {
-        const gsMatrix<real_t> U = samplePoints(dp);
-        bool ok1, ok2;
-        const gsMatrix<real_t> got = denseEval(b, U, dp.n(), 0, 0, ok1);
-        const gsMatrix<real_t> ref = denseEval(makeR1(dp), U, dp.n(), dp.n(), 0, ok2);
-        CHECK(ok1);
-        CHECK_EQUAL(std::string(""), whyOf(valuesClose(got, ref)));
-    }
-    catch (std::exception & e)
-    {
-        CHECK_EQUAL(std::string(""), std::string("evaluation threw: ") + e.what());
-    }
-}
-
-/// Refusal of op on b: throws std::runtime_error and leaves b unchanged.
-void refuse(Basis & b, const Op & op)
-{
-    const BasisSnapshot s0 = snapshot(b);
-    CHECK_THROW(op(b), std::runtime_error);
-    CHECK_EQUAL(std::string(""), whyOf(unchanged(s0, b)));
-}
-
-/// Refusal row: each op is tried on a fresh periodic basis of d.
-void rowRefusal(const PeriodDesc & d, const Op & op1, const Op & op2 = Op())
-{
-    for (int i = 0; i != 2; ++i)
-    {
-        const Op & op = (0 == i) ? op1 : op2;
-        if (!op)
-            continue;
-        Basis b(stretchedKV(d));
-        const std::string pre = preGuard(d, b);
-        CHECK_EQUAL(std::string(""), pre);
-        if (!pre.empty())
-            return;
-        refuse(b, op);
-    }
-}
-
-/// Reverse(): function j at u is the R1 function (m-1-j) mod n at a+b-u,
-/// and the same as the R1 functions of the reversed description.
-void reverseValues(const PeriodDesc & d)
-{
-    Basis b(stretchedKV(d));
-    const std::string pre = preGuard(d, b);
-    CHECK_EQUAL(std::string(""), pre);
-    if (!pre.empty())
-        return;
-    try { b.reverse(); }
-    catch (std::exception & e)
-    {
-        CHECK_EQUAL(std::string(""), std::string("operation threw: ") + e.what());
-        return;
-    }
-    const std::string post = guardPeriodic(b, d, false) ? std::string()
-                                                         : guardMsg("post-op guard", b, d);
-    CHECK_EQUAL(std::string(""), post);
-    if (!post.empty())
-        return;
-    const gsMatrix<real_t> U = samplePoints(d);
-    gsMatrix<real_t> Ur = U;
-    for (index_t i = 0; i != U.cols(); ++i)
-        Ur(0, i) = d.a + d.b - U(0, i);
-    bool ok;
-    const gsMatrix<real_t> got = denseEval(b, U, d.n(), 0, 0, ok);
-    const gsMatrix<real_t> ref = r1Dense(d, Ur, 0, ok);
-    gsMatrix<real_t> expected(d.n(), U.cols());
-    for (index_t j = 0; j != d.n(); ++j)
-        expected.row(j) = ref.row(floorMod(d.m() - 1 - j, d.n()));
-    CHECK_EQUAL(std::string(""), whyOf(valuesClose(got, expected)));
-
-    const PeriodDesc dr = opReverse(d);
-    CHECK_EQUAL(fzB(true), constructible(dr));
-    const gsMatrix<real_t> refRev = r1Dense(dr, U, 0, ok);
-    CHECK_EQUAL(std::string(""), whyOf(valuesClose(got, refRev)));
-}
-
-/// True iff f throws std::runtime_error (any other exception counts as false).
-bool throwsRT(const std::function<void()> & f)
-{
-    try { f(); }
-    catch (std::runtime_error &) { return true; }
-    catch (...) { return false; }
-    return false;
+    checkMatClose(gsMatrix<real_t>(T.toDense()), gsMatrix<real_t>::Identity(3, 3), w + " output kept", 0);
 }
 
 } // namespace
@@ -231,1303 +105,372 @@ bool throwsRT(const std::function<void()> & f)
 SUITE(gsPeriodicBSplineBasis_test)
 {
 
-// =====================================================================
-// Controls
-// =====================================================================
-
-TEST(control_genExamples_all)
+// Oracle anchors: the stretched-knot generator reproduces hand-computed knot lists, and folded R1 of the uniform quadratic case the
+// hand-computed B-spline values (at u=1/8 the weights 1/8, 3/4, 1/8).
+TEST(oracle_literals)
 {
-    std::string fails;
-
-    // Generator output, literal vectors.
-    const real_t c2uP2N4[] = {-.5, -.25, 0, .25, .5, .75, 1, 1.25, 1.5};
-    fails += literalKnots(caseC2u(2, 4), c2uP2N4, 9);
-    const real_t c2a[] = {-2.75, -1.875, -1, -0.125, 0.75, 1.625, 2.5, 3.375, 4.25};
-    fails += literalKnots(caseC2a(), c2a, 9);
-    const real_t c3n[] = {-1, -.5, 0, .5, 1.5, 2, 3, 3.5, 4, 4.5, 5.5};
-    fails += literalKnots(caseC3n(), c3n, 11);
-    const real_t c3y[] = {-1, -.5, 0, .5, 1.5, 2.5, 3, 3.5, 4, 4.5, 5.5};
-    fails += literalKnots(caseC3y(), c3y, 11);
-    const real_t c4i[] = {-2, -1, 0, 1, 1, 2, 3, 4, 5, 5};
-    fails += literalKnots(caseC4i(), c4i, 10);
-    const real_t c4o[] = {-2, -1, 0, 1, 2, 3, 3, 4, 5, 6, 7, 8};
-    fails += literalKnots(caseC4o(), c4o, 12);
-    const real_t e2[] = {-.25, -.25, 0, 0, .25, .25, .5, .5, .75, .75, 1, 1, 1.25, 1.25};
-    fails += literalKnots(caseE2(), e2, 14);
-    const real_t c1kL4P2[] = {-1, 0, 0, 1, 2, 3, 4, 4, 5};
-    fails += literalKnots(caseC1kL4(2), c1kL4P2, 9);
-    const real_t c1kP2N4[] = {-.25, 0, 0, .25, .5, .75, 1, 1, 1.25};
-    fails += literalKnots(caseC1k(2, 4), c1kP2N4, 9);
-    const real_t c5a[] = {-1.5, -1, -.5, 0, .5, 1, 1.5, 2, 2.5};
-    fails += literalKnots(caseC5a(), c5a, 9);
-    const real_t c5b[] = {-3, -2, -1, 0, 1, 2, 3, 4, 5, 6};
-    fails += literalKnots(caseC5b(), c5b, 10);
-
-    // Worked example with seam multiplicity 2: p=2, s=[0,0,1,2,3] on [0,4].
-    {
-        const real_t s[] = {0, 0, 1, 2, 3};
-        const PeriodDesc d = mkDesc("C1kL4P2alt", 2, 0, 4, vec(s, 5));
-        fails += literalKnots(d, c1kL4P2, 9);
-    }
-
-    // Uniform cases: t_k = (k-p)/N, for C2u and C1c (mult 1).
-    {
-        std::vector<PeriodDesc> u = c2uCases(), c = c1cCases();
-        u.insert(u.end(), c.begin(), c.end());
-        for (size_t i = 0; i != u.size(); ++i)
-        {
-            const index_t N = u[i].n(), p = u[i].p;
-            std::vector<real_t> t;
-            for (index_t k = 0; k <= N + p + p; ++k)
-                t.push_back(real_t(k - p) / real_t(N));
-            fails += whyOf(knotsClose(stretchedKnots(u[i]), t, u[i].scale()));
-        }
-    }
-
-    // selfCheck is ok on every generated vector, also the refused ones.
-    {
-        std::vector<PeriodDesc> all = constructibleCases(), k = c1kCases(), c = c1cCases();
-        all.insert(all.end(), k.begin(), k.end());
-        all.insert(all.end(), c.begin(), c.end());
-        all.push_back(caseC5a());
-        all.push_back(caseC5b());
-        for (size_t i = 0; i != all.size(); ++i)
-        {
-            const Verdict v = selfCheck(all[i], stretchedKnots(all[i]));
-            if (!v.ok)
-                fails += all[i].tag + " selfCheck: " + v.why + "; ";
-        }
-    }
-    CHECK_EQUAL(std::string(""), fails);
-
-    CHECK_EQUAL(fzN(-1), floorDiv(-1, 5));
-    CHECK_EQUAL(fzN(4), floorMod(-1, 5));
-    CHECK_EQUAL(fzN(-2), floorDiv(-6, 5));
-    CHECK_EQUAL(fzN(4), floorMod(-6, 5));
-    CHECK_EQUAL(fzN(1), floorDiv(5, 5));
-
-    CHECK_EQUAL(fzB(false), constructible(caseC5a()));
-    CHECK_EQUAL(fzB(false), constructible(caseC5b()));
-    CHECK_EQUAL(fzB(false), constructible(caseC2u(4, 4)));
-    {
-        std::vector<PeriodDesc> cs = constructibleCases();
-        bool all = true;
-        for (size_t i = 0; i != cs.size(); ++i)
-            all = all && constructible(cs[i]);
-        CHECK_EQUAL(fzB(true), all);
-    }
-
-    // Expected breakpoint sets of the op... helpers.
-    std::string ops;
-    {
-        const PeriodDesc u24 = caseC2u(2, 4);
-        const real_t r11[] = {0, .125, .25, .375, .5, .625, .75, .875};
-        ops += sEquals(opUniformRefine(u24, 1, 1), r11, 8, 2);
-        const real_t r12[] = {0, .125, .125, .25, .375, .375, .5, .625, .625, .75, .875, .875};
-        ops += sEquals(opUniformRefine(u24, 1, 2), r12, 12, 2);
-        const real_t c3nRef[] = {0, .25, .5, 1, 1.5, 1.75, 2, 2.5, 3, 3.25, 3.5, 3.75};
-        ops += sEquals(opUniformRefine(caseC3n(), 1, 1), c3nRef, 12, 2);
-        const real_t c4iRef[] = {0, .5, 1, 1, 1.5, 2, 2.5, 3, 3.5};
-        ops += sEquals(opUniformRefine(caseC4i(), 1, 1), c4iRef, 9, 2);
-
-        const real_t i25[] = {0, .5, 1.5, 2, 2.5, 3, 3.5};
-        ops += sEquals(opInsert(caseC3n(), 2.5), i25, 7, 2);
-        const real_t i025[] = {0, .25, .5, 1.5, 2, 3, 3.5};
-        ops += sEquals(opInsert(caseC3n(), 0.25), i025, 7, 2);
-        const real_t i375[] = {0, .5, 1.5, 2, 3, 3.5, 3.75};
-        ops += sEquals(opInsert(caseC3n(), 3.75), i375, 7, 2);
-        const real_t c4oIns[] = {0, 1, 2, 3, 3, 3.5, 4, 5};
-        ops += sEquals(opInsert(caseC4o(), 3.5), c4oIns, 8, 2);
-        const real_t i2 [] = {0, .25, .5, 1.5, 2, 2.5, 3, 3.5};
-        ops += sEquals(opInsert(opInsert(caseC3n(), 0.25), 2.5), i2, 8, 2);
-
-        const real_t rm20[] = {0, .5, 1.5, 3, 3.5};
-        ops += sEquals(opRemove(caseC3n(), 2.0), rm20, 5, 2);
-        const real_t rm05[] = {0, 1.5, 2, 3, 3.5};
-        ops += sEquals(opRemove(caseC3n(), 0.5), rm05, 5, 2);
-        const real_t rm1[] = {0, 1, 2, 3};
-        ops += sEquals(opRemove(caseC4i(), 1.0), rm1, 4, 2);
-
-        const real_t de[] = {0, 0, .25, .25, .5, .5, .75, .75};
-        ops += sEquals(opDegreeElevate(u24, 1), de, 8, 3);
-        const real_t deC3n[] = {0, 0, .5, .5, 1.5, 1.5, 2, 2, 3, 3, 3.5, 3.5};
-        ops += sEquals(opDegreeElevate(caseC3n(), 1), deC3n, 12, 3);
-        const real_t quarters[] = {0, .25, .5, .75};
-        ops += sEquals(opDegreeIncrease(u24, 1), quarters, 4, 3);
-        ops += sEquals(opDegreeReduce(caseE2(), 1), quarters, 4, 2);
-        const real_t only0[] = {0};
-        ops += sEquals(opDegreeReduce(u24, 1), only0, 1, 1);
-        ops += sEquals(opDegreeDecrease(u24, 1), quarters, 4, 1);
-        ops += sEquals(opElevateContinuity(caseE2(), 1), quarters, 4, 3);
-        ops += sEquals(opElevateContinuity(u24, 1), only0, 1, 2);
-        ops += sEquals(opReduceContinuity(u24, 1), de, 8, 2);
-        const real_t half[] = {0, .5};
-        ops += sEquals(opCoarsen(caseC2u(2, 8), 1), quarters, 4, 2);
-        ops += sEquals(opCoarsen(u24, 1), half, 2, 2);
-        const real_t revC3n[] = {0, .5, 1, 2, 2.5, 3.5};
-        ops += sEquals(opReverse(caseC3n()), revC3n, 6, 2);
-    }
-    CHECK_EQUAL(std::string(""), ops);
-}
-
-TEST(control_genSelfCheckNeg_C3x)
-{
-    const real_t c3x[] = {-1.5, -.5, 0, .5, 1.5, 2, 3, 3.5, 4, 4.5, 5.5};
-    CHECK_EQUAL(fzB(false), selfCheck(caseC3n(), vec(c3x, 11)).ok);
-
-    const real_t s31[] = {-1, 0, 0, 1, 2, 3, 4, 5, 6};
-    const real_t s[] = {0, 0, 1, 2, 3};
-    const PeriodDesc d = mkDesc("S31desc", 2, 0, 4, vec(s, 5));
-    CHECK_EQUAL(fzB(false), selfCheck(d, vec(s31, 9)).ok);
-}
-
-TEST(control_R1vsR2_allCases)
-{
-    std::vector<PeriodDesc> cs = constructibleCases(), k = c1kCases();
-    cs.insert(cs.end(), k.begin(), k.end());
-    const std::string fails = runCases(cs, [](const PeriodDesc & d) -> std::string
-    {
-        const index_t n = d.n();
-        const gsMatrix<real_t> U = samplePoints(d);
-        bool ok;
-        const Basis r1 = makeR1(d), r2 = makeR2(d);
-        const gsMatrix<real_t> V1 = denseEval(r1, U, n, n, 0, ok);
-        const gsMatrix<real_t> V2 = denseEval(r2, U, n, n, 0, ok);
-        Verdict v = spanEqual(V1, V2);
-        if (!v.ok) return "span: " + v.why;
-        v = partitionOfUnity(V1);
-        if (!v.ok) return "PoU: " + v.why;
-        v = seamContinuity(seamData(r1, d, n, n, false), d.p, d.mu());
-        if (!v.ok) return "seam: " + v.why;
-        return "";
-    });
-    CHECK_EQUAL(std::string(""), fails);
-}
-
-TEST(control_R2seam_allCases)
-{
-    const std::string fails = runCases(constructibleCases(), [](const PeriodDesc & d) -> std::string
-    {
-        const Basis r2 = makeR2(d);
-        const Verdict v = seamContinuity(seamData(r2, d, d.n(), d.n(), true), d.p, d.mu());
-        return whyOf(v);
-    });
-    CHECK_EQUAL(std::string(""), fails);
-}
-
-TEST(control_R1anchors_p1hats_C2uP1N4)
-{
-    const PeriodDesc d = caseC2u(1, 4);
-    const gsMatrix<real_t> U = samplePoints(d);
-    const real_t N = 4;
-    gsMatrix<real_t> hats(4, U.cols());
-    for (index_t j = 0; j != 4; ++j)
-        for (index_t c = 0; c != U.cols(); ++c)
-        {
-            real_t v = 0;
-            for (int k = -1; k <= 1; ++k)
-                v = (std::max)(v, (std::max)(real_t(0),
-                        1 - N * math::abs(U(0, c) - real_t(j) / N - real_t(k))));
-            hats(j, c) = v;
-        }
-    bool ok;
-    CHECK_EQUAL(std::string(""), whyOf(valuesClose(r1Dense(d, U, 0, ok), hats)));
-}
-
-TEST(control_R1anchors_p2uniform_C2uP2N4)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    gsMatrix<real_t> U(1, 3);
+    struct Lit { PeriodDesc d; std::vector<real_t> t; };
+    const Lit lits[] = {
+        {caseC2u(2, 4), {-.5, -.25, 0, .25, .5, .75, 1, 1.25, 1.5}},
+        {caseC3n(), {-1, -.5, 0, .5, 1.5, 2, 3, 3.5, 4, 4.5, 5.5}},
+        {caseC4i(), {-2, -1, 0, 1, 1, 2, 3, 4, 5, 5}},
+        {caseC4o(), {-2, -1, 0, 1, 2, 3, 3, 4, 5, 6, 7, 8}},
+        {caseE2(), {-.25, -.25, 0, 0, .25, .25, .5, .5, .75, .75, 1, 1, 1.25, 1.25}},
+        {caseC1k(2, 4, 4), {-1, 0, 0, 1, 2, 3, 4, 4, 5}},
+        {mkDesc("seam multiplicity 2", 2, 0, 4, {0, 0, 1, 2, 3}), {-1, 0, 0, 1, 2, 3, 4, 4, 5}}};
+    for (index_t i = 0; i != 7; ++i) checkKnots(stretchedKnots(lits[i].d), lits[i].t, lits[i].d.scale(), lits[i].d.tag);
+    gsMatrix<real_t> U(1, 3), E(4, 3);
     U << 0.25, 0.125, 0.875;
-    gsMatrix<real_t> E(4, 3);
     E << 0,    0.125, 0.75,
          0.5,  0.75,  0.125,
          0.5,  0.125, 0,
          0,    0,     0.125;
-    bool ok;
-    CHECK_EQUAL(std::string(""), whyOf(valuesClose(r1Dense(d, U, 0, ok), E)));
+    checkMatClose(r1Dense(caseC2u(2, 4), U), E, "R1 of C2uP2N4");
 }
 
-TEST(control_helpersC6_nonPeriodic)
+// Every route to a periodic basis (conversion of stretched or clamped knots, flag and int overloads, from-scratch constructor, repeated
+// setPeriodic) gives the contract of its description: sizes, ghost knots, values and derivatives, active functions, domain.
+TEST(basis_periodic_contract)
 {
-    const Basis c6 = makeC6();
-    std::vector<real_t> br;
-    br.push_back(0); br.push_back(.25); br.push_back(.5); br.push_back(.75); br.push_back(1);
-    gsGaussRule<real_t> gr(3);
-    gsMatrix<real_t> U;
-    gsVector<real_t> w;
-    gr.mapToAll(br, U, w);
-    bool ok;
-    CHECK_EQUAL(std::string(""), whyOf(partitionOfUnity(denseEval(c6, U, 6, 0, 0, ok))));
-    CHECK_EQUAL(std::string(""), whyOf(fdClose(fdMatrix(c6, U, 6, 0, 1),
-                                               denseEval(c6, U, 6, 0, 1, ok), 1e-6, 1e-6)));
-    CHECK_EQUAL(std::string(""), whyOf(fdClose(fdMatrix(c6, U, 6, 0, 2),
-                                               denseEval(c6, U, 6, 0, 2, ok), 1e-4, 1e-4)));
-
-    const gsMatrix<real_t> u = pointMat(0.1);
-    gsMatrix<real_t> d0(1, 1), d1(1, 1);
-    d0 << 0.36;
-    d1 << -4.8;
-    CHECK_EQUAL(std::string(""), whyOf(valuesClose(denseEval(c6, u, 6, 0, 0, ok).row(0), d0)));
-    CHECK_EQUAL(std::string(""), whyOf(derivsClose(denseEval(c6, u, 6, 0, 1, ok).row(0), d1)));
-}
-
-TEST(control_fdR1_C2uP2N4)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    const Basis r1 = makeR1(d);
-    const gsMatrix<real_t> U = gaussOnly(d);
-    bool ok;
-    CHECK_EQUAL(std::string(""), whyOf(fdClose(fdMatrix(r1, U, 4, 4, 1),
-                                               denseEval(r1, U, 4, 4, 1, ok), 1e-6, 1e-6)));
-    CHECK_EQUAL(std::string(""), whyOf(fdClose(fdMatrix(r1, U, 4, 4, 2),
-                                               denseEval(r1, U, 4, 4, 2, ok), 1e-4, 1e-4)));
-}
-
-TEST(control_negSpan_dropKnot_C2uP2N4)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    const real_t s[] = {0, .25, .75};
-    const PeriodDesc dd = mkDesc("dropped", 2, 0, 1, vec(s, 3));
-    const gsMatrix<real_t> U = samplePoints(d);
-    bool ok;
-    const gsMatrix<real_t> VA = r1Dense(d, U, 0, ok);
-    const gsMatrix<real_t> VB = denseEval(makeR2(dd), U, 3, 3, 0, ok);
-    CHECK_EQUAL(fzB(false), spanEqual(VA, VB).ok);
-}
-
-TEST(control_negSeam_C6)
-{
-    const Basis c6 = makeC6();
-    SeamData D;
-    bool ok;
-    for (int k = 0; k <= 2; ++k)
-        D.push_back(std::make_pair(denseEval(c6, pointMat(0), 6, 0, k, ok),
-                                   denseEval(c6, pointMat(1), 6, 0, k, ok)));
-    CHECK_EQUAL(fzB(false), seamContinuity(D, 2, 1).ok);
-}
-
-TEST(control_negPoU_scaled_C2uP2N4)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    bool ok;
-    gsMatrix<real_t> V = r1Dense(d, samplePoints(d), 0, ok);
-    V.row(0) *= 1.01;
-    CHECK_EQUAL(fzB(false), partitionOfUnity(V).ok);
-}
-
-TEST(control_negR1_shiftedKnot_C2uP2N4)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    std::vector<real_t> t = stretchedKnots(d);
-    t[4] += 1.0 / 1024;
-    const Basis shifted((gsKnotVector<real_t>(t, 2)));
-    const gsMatrix<real_t> U = samplePoints(d);
-    bool ok;
-    CHECK_EQUAL(fzB(false), valuesClose(denseEval(shifted, U, 4, 4, 0, ok),
-                                        r1Dense(d, U, 0, ok)).ok);
-    CHECK_EQUAL(fzB(false), derivsClose(denseEval(shifted, U, 4, 4, 1, ok),
-                                        r1Dense(d, U, 1, ok)).ok);
-}
-
-TEST(control_negFd_C6)
-{
-    const Basis c6 = makeC6();
-    const gsMatrix<real_t> U = gaussOnly(mkDesc("c6", 2, 0, 1,
-        std::vector<real_t>(caseC2u(2, 4).s)));
-    bool ok;
-    gsMatrix<real_t> deriv = denseEval(c6, U, 6, 0, 1, ok);
-    deriv *= 1.01;
-    CHECK_EQUAL(fzB(false), fdClose(fdMatrix(c6, U, 6, 0, 1), deriv, 1e-6, 1e-6).ok);
-}
-
-TEST(control_negUnchanged_C6)
-{
-    const Basis c6 = makeC6();
-    const BasisSnapshot snap = snapshot(c6);
-    CHECK(unchanged(snap, c6).ok);
-    Basis copy = c6;
-    copy.uniformRefine();
-    CHECK_EQUAL(fzB(false), unchanged(snap, copy).ok);
-}
-
-TEST(control_negActive_dup)
-{
-    gsMatrix<index_t> dup(3, 1), out(3, 1);
-    dup << 0, 0, 1;
-    out << 0, 1, 4;
-    CHECK_EQUAL(fzB(false), activeUniqueInRange(dup, 4).ok);
-    CHECK_EQUAL(fzB(false), activeUniqueInRange(out, 4).ok);
-}
-
-TEST(control_negGuard_R1)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    CHECK_EQUAL(fzB(false), guardPeriodic(makeR1(d), d, false));
-}
-
-// =====================================================================
-// Constructor and conversion contract
-// =====================================================================
-
-TEST(space_NEW_ctorValues_C1cAll)
-{
-    const std::string fails = runCases(c1cCases(), [](const PeriodDesc & d) -> std::string
+    const std::vector<PeriodDesc> cs = constructibleCases(), c1c = uniformCases(true), c1k = c1kCases();
+    for (size_t i = 0; i != cs.size(); ++i)
     {
-        Basis b(0.0, 1.0, (unsigned)(d.n() - 1), (int)d.p, 1u, true);
-        if (!guardPeriodic(b, d, false)) return "guard";
-        return whyOf(basisVsR1(b, d));
-    });
-    CHECK_EQUAL(std::string(""), fails);
+        Basis twice = convert(cs[i]);
+        twice.setPeriodic();
+        checkContract(convert(cs[i]), cs[i], cs[i].tag + " setPeriodic");
+        checkContract(twice, cs[i], cs[i].tag + " setPeriodic twice");
+    }
+    for (size_t i = 0; i != c1c.size(); ++i)
+        checkContract(Basis(0.0, 1.0, (unsigned)(c1c[i].n() - 1), (int)c1c[i].p, 1u, true), c1c[i], c1c[i].tag + " ctor");
+    checkContract(Basis(0.0, 1.0, 3u, 3, 2u, true), caseC1c(3, 4, 2), "C1cP3N4M2 ctor");
+    for (size_t i = 0; i != c1k.size(); ++i) checkContract(clampedConv(c1k[i]), c1k[i], c1k[i].tag + " clamped conversion");
+    checkContract(Basis(stretchedKV(caseC3n()), true), caseC3n(), "C3n flag constructor");
+    Basis viaInt(stretchedKV(caseC2u(2, 4)));
+    viaInt.setPeriodic(0);
+    checkContract(viaInt, caseC2u(2, 4), "C2uP2N4 setPeriodic(0)");
 }
 
-TEST(space_NEW_ctorSeam_C1cAll)
+// Constructor arguments and knot lists that cannot give a periodic basis are refused (basis unchanged); outside the domain every
+// function is zero and the evaluation still returns a column per point.
+TEST(basis_construction_refused)
 {
-    const std::string fails = runCases(c1cCases(), [](const PeriodDesc & d) -> std::string
-    {
-        Basis b(0.0, 1.0, (unsigned)(d.n() - 1), (int)d.p, 1u, true);
-        if (!guardPeriodic(b, d, false)) return "guard";
-        return whyOf(seamContinuity(seamData(b, d, d.n(), 0, false), d.p, d.mu()));
-    });
-    CHECK_EQUAL(std::string(""), fails);
-}
-
-TEST(space_NEW_ctorSpanR2_C1cAll)
-{
-    const std::string fails = runCases(c1cCases(), [](const PeriodDesc & d) -> std::string
-    {
-        Basis b(0.0, 1.0, (unsigned)(d.n() - 1), (int)d.p, 1u, true);
-        if (!guardPeriodic(b, d, false)) return "guard";
-        const gsMatrix<real_t> U = samplePoints(d, knotsOf(b));
-        bool ok;
-        return whyOf(spanEqual(denseEval(b, U, d.n(), 0, 0, ok),
-                               denseEval(makeR2(d), U, d.n(), d.n(), 0, ok)));
-    });
-    CHECK_EQUAL(std::string(""), fails);
-}
-
-TEST(space_NEW_ctorMult2_C1cP3N4)
-{
-    const PeriodDesc d = caseC1c(3, 4, 2);
-    Basis b(0.0, 1.0, 3u, 3, 2u, true);
-    const bool g = guardPeriodic(b, d, false);
-    CHECK(g);
-    if (!g) return;
-    CHECK_EQUAL(std::string(""), whyOf(basisVsR1(b, d)));
-}
-
-TEST(space_NEW_ctorRefusedSmallN_C1cP4N4)
-{
-    CHECK_THROW((gsBSplineBasis<>(0.0, 1.0, 3, 4, 1, true)), std::runtime_error);
-    CHECK(!fzB(false));
-}
-
-TEST(space_NEW_ctorRefusedMultP1_C1cP2N4)
-{
-    CHECK_THROW((gsBSplineBasis<>(0.0, 1.0, 3, 2, 3, true)), std::runtime_error);
-    CHECK(!fzB(false));
-}
-
-TEST(space_B1_clampedConvValues_C1kAll)
-{
-    const std::string fails = runCases(c1kCases(), [](const PeriodDesc & d) -> std::string
-    {
-        Basis b = clampedConv(d);
-        if (!guardPeriodic(b, d, false)) return "guard";
-        return whyOf(basisVsR1(b, d));
-    });
-    CHECK_EQUAL(std::string(""), fails);
-}
-
-TEST(space_B1_clampedConvDomain_C1kAll)
-{
-    const std::string fails = runCases(c1kCases(), [](const PeriodDesc & d) -> std::string
-    {
-        Basis b = clampedConv(d);
-        if (!guardPeriodic(b, d, false)) return "guard";
-        std::string w = whyOf(scalarClose(b.domainStart(), d.a, d.scale()));
-        w += whyOf(scalarClose(b.domainEnd(), d.b, d.scale()));
-        return w;
-    });
-    CHECK_EQUAL(std::string(""), fails);
-}
-
-TEST(space_B1_clampedConvSpanR2_C1kAll)
-{
-    const std::string fails = runCases(c1kCases(), [](const PeriodDesc & d) -> std::string
-    {
-        Basis b = clampedConv(d);
-        if (!guardPeriodic(b, d, false)) return "guard";
-        const gsMatrix<real_t> U = samplePoints(d, knotsOf(b));
-        bool ok;
-        return whyOf(spanEqual(denseEval(b, U, d.n(), 0, 0, ok),
-                               denseEval(makeR2(d), U, d.n(), d.n(), 0, ok)));
-    });
-    CHECK_EQUAL(std::string(""), fails);
-}
-
-TEST(space_NEW_convValues_C2uAll)
-{
-    const std::string fails = runCases(c2uCases(), [](const PeriodDesc & d) -> std::string
-    {
-        Basis b = convert(d);
-        if (!guardPeriodic(b, d, false)) return "guard";
-        return whyOf(basisVsR1(b, d));
-    });
-    CHECK_EQUAL(std::string(""), fails);
-}
-
-TEST(space_NEW_convValues_C2a)
-{
-    const PeriodDesc d = caseC2a();
-    Basis b = convert(d);
-    const bool g = guardPeriodic(b, d, false);
-    CHECK(g);
-    if (!g) return;
-    CHECK_EQUAL(std::string(""), whyOf(basisVsR1(b, d)));
-}
-
-TEST(space_NEW_convValues_C3n)
-{
-    const PeriodDesc d = caseC3n();
-    Basis b = convert(d);
-    const bool g = guardPeriodic(b, d, false);
-    CHECK(g);
-    if (!g) return;
-    CHECK_EQUAL(std::string(""), whyOf(basisVsR1(b, d)));
-}
-
-TEST(space_NEW_convValues_C4i)
-{
-    const PeriodDesc d = caseC4i();
-    Basis b = convert(d);
-    const bool g = guardPeriodic(b, d, false);
-    CHECK(g);
-    if (!g) return;
-    CHECK_EQUAL(std::string(""), whyOf(basisVsR1(b, d)));
-}
-
-TEST(space_NEW_convValues_C4o)
-{
-    const PeriodDesc d = caseC4o();
-    Basis b = convert(d);
-    const bool g = guardPeriodic(b, d, false);
-    CHECK(g);
-    if (!g) return;
-    CHECK_EQUAL(std::string(""), whyOf(basisVsR1(b, d)));
-}
-
-TEST(space_NEW_convValues_E2)
-{
-    const PeriodDesc d = caseE2();
-    Basis b = convert(d);
-    const bool g = guardPeriodic(b, d, false);
-    CHECK(g);
-    if (!g) return;
-    CHECK_EQUAL(std::string(""), whyOf(basisVsR1(b, d)));
-}
-
-TEST(space_NEW_convCtorFlag_C3n)
-{
-    const PeriodDesc d = caseC3n();
-    Basis b(stretchedKV(d), true);
-    const bool g = guardPeriodic(b, d, false);
-    CHECK(g);
-    if (!g) return;
-    CHECK_EQUAL(std::string(""), whyOf(basisVsR1(b, d)));
-}
-
-TEST(space_NEW_convIntOverload_C2uP2N4)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    Basis b(stretchedKV(d));
-    b.setPeriodic(0);
-    const bool g = guardPeriodic(b, d, false);
-    CHECK(g);
-    if (!g) return;
-    CHECK_EQUAL(std::string(""), whyOf(basisVsR1(b, d)));
-}
-
-TEST(space_NEW_spanR2_allCases)
-{
-    const std::string fails = runCases(constructibleCases(), [](const PeriodDesc & d) -> std::string
-    {
-        Basis b = convert(d);
-        if (!guardPeriodic(b, d, false)) return "guard";
-        const gsMatrix<real_t> U = samplePoints(d, knotsOf(b));
-        bool ok;
-        return whyOf(spanEqual(denseEval(b, U, d.n(), 0, 0, ok),
-                               denseEval(makeR2(d), U, d.n(), d.n(), 0, ok)));
-    });
-    CHECK_EQUAL(std::string(""), fails);
-}
-
-TEST(space_NEW_partitionOfUnity_allCases)
-{
-    const std::string fails = runCases(constructibleCases(), [](const PeriodDesc & d) -> std::string
-    {
-        Basis b = convert(d);
-        if (!guardPeriodic(b, d, false)) return "guard";
-        bool ok;
-        return whyOf(partitionOfUnity(denseEval(b, samplePoints(d), d.n(), 0, 0, ok)));
-    });
-    CHECK_EQUAL(std::string(""), fails);
-}
-
-TEST(space_NEW_seamContinuity_allCases)
-{
-    const std::string fails = runCases(constructibleCases(), [](const PeriodDesc & d) -> std::string
-    {
-        Basis b = convert(d);
-        if (!guardPeriodic(b, d, false)) return "guard";
-        return whyOf(seamContinuity(seamData(b, d, d.n(), 0, false), d.p, d.mu()));
-    });
-    CHECK_EQUAL(std::string(""), fails);
-}
-
-TEST(space_NEW_activeUnique_allCases)
-{
-    const std::string fails = runCases(constructibleCases(), [](const PeriodDesc & d) -> std::string
-    {
-        Basis b = convert(d);
-        if (!guardPeriodic(b, d, false)) return "guard";
-        gsMatrix<index_t> act;
-        b.active_into(samplePoints(d), act);
-        std::string w = whyOf(activeUniqueInRange(act, d.n()));
-        if (b.numActive() != fzN(d.p + 1))
-            w += " numActive " + num(b.numActive()) + " != " + num(d.p + 1);
-        return w;
-    });
-    CHECK_EQUAL(std::string(""), fails);
-}
-
-TEST(space_NEW_derivsR1_allCases)
-{
-    const std::string fails = runCases(constructibleCases(), [](const PeriodDesc & d) -> std::string
-    {
-        Basis b = convert(d);
-        if (!guardPeriodic(b, d, false)) return "guard";
-        std::string w;
-        for (int k = 1; k <= (std::max)(2, (int)d.p); ++k)
-        {
-            const std::string v = whyOf(basisVsR1(b, d, k));
-            if (!v.empty())
-                w += "order " + num(k) + ": " + v + " ";
-        }
-        return w;
-    });
-    CHECK_EQUAL(std::string(""), fails);
-}
-
-TEST(space_NEW_zeroOutside_C2uP2N4)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    Basis b = convert(d);
-    const bool g = guardPeriodic(b, d, false);
-    CHECK(g);
-    if (!g) return;
+    CHECK_THROW((void)Basis(0.0, 1.0, 3u, 4, 1u, true), std::runtime_error);
+    CHECK_THROW((void)Basis(0.0, 1.0, 3u, 2, 3u, true), std::runtime_error);
+    CHECK_THROW((void)Basis(real_t(1), real_t(0), 3u, 2, 1u, true), std::runtime_error);
+    CHECK_THROW((void)Basis(real_t(0), real_t(0), 3u, 2, 1u, true), std::runtime_error);
+    const Basis ok(real_t(0), real_t(1), 3u, 2, 1u, true);
+    eq(ok.isPeriodic() && ok.size() == caseC1c(2, 4).n(), true, "valid arguments");
+    Basis c3x(KV(std::vector<real_t>{-1.5, -.5, 0, .5, 1.5, 2, 3, 3.5, 4, 4.5, 5.5}, 2)), c5a(stretchedKV(caseC5a()));
+    refuse(c3x, [](Basis & x) { x.setPeriodic(); }, "C3x");
+    refuse(c5a, [](Basis & x) { x.setPeriodic(); }, "C5a");
     gsMatrix<real_t> u(1, 2), vals;
     u << -0.1, 1.1;
-    b.eval_into(u, vals);
-    CHECK_EQUAL(fzB(true), vals.size() > 0);
-    CHECK_EQUAL(std::string(""), whyOf(valuesClose(vals,
-        gsMatrix<real_t>::Zero(vals.rows(), vals.cols()))));
+    convert(caseC2u(2, 4)).eval_into(u, vals);
+    checkMatClose(vals, gsMatrix<real_t>::Zero(vals.rows(), vals.cols()), "values outside [0,1]");
 }
 
-TEST(space_B22_freeKnotAccepted_C3y)
-{
-    const PeriodDesc d = caseC3y();
-    Basis b = convert(d);
-    const bool g = guardPeriodic(b, d, false);
-    CHECK(g);
-    if (!g) return;
-    CHECK_EQUAL(std::string(""), whyOf(basisVsR1(b, d)));
-}
-
-TEST(space_B22_firstSpanRefused_C3x)
-{
-    const real_t c3x[] = {-1.5, -.5, 0, .5, 1.5, 2, 3, 3.5, 4, 4.5, 5.5};
-    Basis b(gsKnotVector<real_t>(vec(c3x, 11), 2));
-    refuse(b, [](Basis & x) { x.setPeriodic(); });
-}
-
-TEST(space_B23_smallNRefused_C5a)
-{
-    Basis b(stretchedKV(caseC5a()));
-    refuse(b, [](Basis & x) { x.setPeriodic(); });
-}
-
-TEST(space_B23_smallNRefused_C5b)
-{
-    Basis b(stretchedKV(caseC5b()));
-    refuse(b, [](Basis & x) { x.setPeriodic(); });
-}
-
-TEST(space_B23_smallNRefused_C2uP4N4)
-{
-    Basis b(stretchedKV(caseC2u(4, 4)));
-    refuse(b, [](Basis & x) { x.setPeriodic(); });
-}
-
-TEST(space_B31_asymSeamRefused_S31)
-{
-    const real_t s31[] = {-1, 0, 0, 1, 2, 3, 4, 5, 6};
-    Basis b(gsKnotVector<real_t>(vec(s31, 9), 2));
-    refuse(b, [](Basis & x) { x.setPeriodic(); });
-}
-
-TEST(space_B29_setPeriodicTwice_C2uAll)
-{
-    const std::string fails = runCases(c2uCases(), [](const PeriodDesc & d) -> std::string
-    {
-        Basis b = convert(d);
-        b.setPeriodic();
-        if (!guardPeriodic(b, d, false)) return "guard";
-        return whyOf(basisVsR1(b, d));
-    });
-    CHECK_EQUAL(std::string(""), fails);
-}
-
-// =====================================================================
-// Single-function routines
-// =====================================================================
-
-TEST(space_B4_evalSingle_C2uP2N4)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    Basis b = convert(d);
-    const bool g = guardPeriodic(b, d, false);
-    CHECK(g);
-    if (!g) return;
-    const gsMatrix<real_t> U = samplePoints(d);
-    bool ok;
-    const gsMatrix<real_t> ref = r1Dense(d, U, 0, ok);
-    std::string fails;
-    for (index_t i = 0; i != 4; ++i)
-    {
-        gsMatrix<real_t> r;
-        b.evalSingle_into(i, U, r);
-        const Verdict v = valuesClose(r, ref.row(i));
-        if (!v.ok) fails += "i=" + num(i) + ": " + v.why + "; ";
-    }
-    CHECK_EQUAL(std::string(""), fails);
-}
-
-TEST(space_B4_evalSingleTwoPoints_C2uP2N4)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    Basis b = convert(d);
-    const bool g = guardPeriodic(b, d, false);
-    CHECK(g);
-    if (!g) return;
-    gsMatrix<real_t> u(1, 2), r;
-    u << 0.875, 0.125;
-    b.evalSingle_into(0, u, r);
-    bool ok;
-    const gsMatrix<real_t> ref = r1Dense(d, u, 0, ok);
-    CHECK_EQUAL(std::string(""), whyOf(valuesClose(r, ref.row(0))));
-}
-
-TEST(space_B4_evalDerSingle_C2uP2N4)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    Basis b = convert(d);
-    const bool g = guardPeriodic(b, d, false);
-    CHECK(g);
-    if (!g) return;
-    const gsMatrix<real_t> U = samplePoints(d);
-    bool ok;
-    const gsMatrix<real_t> ref = r1Dense(d, U, 1, ok);
-    std::string fails;
-    for (index_t i = 0; i != 4; ++i)
-    {
-        gsMatrix<real_t> r;
-        b.evalDerSingle_into(i, U, 1, r);
-        const Verdict v = derivsClose(r, ref.row(i));
-        if (!v.ok) fails += "i=" + num(i) + ": " + v.why + "; ";
-    }
-    CHECK_EQUAL(std::string(""), fails);
-}
-
-TEST(space_B4_evalAllDersSingle_C2uP2N4)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    Basis b = convert(d);
-    const bool g = guardPeriodic(b, d, false);
-    CHECK(g);
-    if (!g) return;
-    const gsMatrix<real_t> U = samplePoints(d);
-    bool ok;
-    std::string fails;
-    for (index_t i = 0; i != 4; ++i)
-    {
-        gsMatrix<real_t> r;
-        b.evalAllDersSingle_into(i, U, 2, r);
-        for (int k = 0; k <= 2; ++k)
-        {
-            const gsMatrix<real_t> ref = r1Dense(d, U, k, ok);
-            const Verdict v = 0 == k ? valuesClose(r.row(k), ref.row(i))
-                                     : derivsClose(r.row(k), ref.row(i));
-            if (!v.ok) fails += "i=" + num(i) + " k=" + num(k) + ": " + v.why + "; ";
-        }
-    }
-    CHECK_EQUAL(std::string(""), fails);
-}
-
-TEST(space_B5_derivSingle_C2uP2N4)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    Basis b = convert(d);
-    const bool g = guardPeriodic(b, d, false);
-    CHECK(g);
-    if (!g) return;
-    const gsMatrix<real_t> U = samplePoints(d);
-    bool ok;
-    const gsMatrix<real_t> ref = r1Dense(d, U, 1, ok);
-    std::string fails;
-    for (index_t i = 0; i != 4; ++i)
-    {
-        gsMatrix<real_t> r;
-        b.derivSingle_into(i, U, r);
-        const Verdict v = derivsClose(r, ref.row(i));
-        if (!v.ok) fails += "i=" + num(i) + ": " + v.why + "; ";
-    }
-    CHECK_EQUAL(std::string(""), fails);
-}
-
-TEST(space_B5_deriv2Single_C2uP2N4)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    Basis b = convert(d);
-    const bool g = guardPeriodic(b, d, false);
-    CHECK(g);
-    if (!g) return;
-    const gsMatrix<real_t> U = samplePoints(d);
-    bool ok;
-    const gsMatrix<real_t> ref = r1Dense(d, U, 2, ok);
-    std::string fails;
-    for (index_t i = 0; i != 4; ++i)
-    {
-        gsMatrix<real_t> r;
-        b.deriv2Single_into(i, U, r);
-        const Verdict v = derivsClose(r, ref.row(i));
-        if (!v.ok) fails += "i=" + num(i) + ": " + v.why + "; ";
-    }
-    CHECK_EQUAL(std::string(""), fails);
-}
-
-TEST(space_B3_evalDerSingleNonPer_C6)
-{
-    const Basis c6 = makeC6();
-    gsMatrix<real_t> u(1, 2), r, e(1, 2);
-    u << 0.9, 0.1;
-    e << 0, -4.8;
-    c6.evalDerSingle_into(0, u, 1, r);
-    CHECK_EQUAL(std::string(""), whyOf(derivsClose(r, e)));
-
-    gsMatrix<real_t> u1(1, 1), r1, e1(1, 1);
-    u1 << 1.0;
-    e1 << 0;
-    c6.evalDerSingle_into(0, u1, 1, r1);
-    CHECK_EQUAL(std::string(""), whyOf(derivsClose(r1, e1)));
-}
-
-TEST(space_B3_evalAllDersSingleNonPer_C6)
-{
-    const Basis c6 = makeC6();
-    gsMatrix<real_t> u(1, 3), r, e(2, 3);
-    u << 0.9, 0.1, 1.0;
-    e << 0, 0.36, 0,
-         0, -4.8, 0;
-    c6.evalAllDersSingle_into(0, u, 1, r);
-    CHECK_EQUAL(std::string(""), whyOf(derivsClose(r, e)));
-}
-
-// =====================================================================
-// Supports and boundary
-// =====================================================================
-
-TEST(space_B24_isActive_C2uP2N4)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    Basis b = convert(d);
-    const bool g = guardPeriodic(b, d, false);
-    CHECK(g);
-    if (!g) return;
-    std::vector<real_t> us;
-    for (int i = 0; i != 4; ++i)
-        us.push_back((i + 0.5) / 4);
-    for (int k = 4; k <= 8; ++k)
-        us.push_back(1 - 0.25 / real_t(1 << k));
-    std::string fails;
-    for (size_t c = 0; c != us.size(); ++c)
-    {
-        bool ok;
-        const gsMatrix<real_t> ref = r1Dense(d, pointMat(us[c]), 0, ok);
-        gsVector<real_t> uv(1);
-        uv << us[c];
-        for (index_t j = 0; j != 4; ++j)
-            if (b.isActive(j, uv) != fzB(ref(j, 0) > 1e-14))
-                fails += "j=" + num(j) + " u=" + num(us[c]) + "; ";
-    }
-    CHECK_EQUAL(std::string(""), fails);
-}
-
-TEST(space_B25_supportHull_C2uP2N4)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    Basis b = convert(d);
-    const bool g = guardPeriodic(b, d, false);
-    CHECK(g);
-    if (!g) return;
-    const std::vector<real_t> t = stretchedKnots(d);
-    std::string fails;
-    for (index_t j = 0; j != 4; ++j)
-    {
-        gsMatrix<real_t> e(1, 2);
-        if (j < d.m())
-            e << d.a, d.b;
-        else
-            e << (std::max)(d.a, t[j]), (std::min)(d.b, t[j + d.p + 1]);
-        const Verdict v = valuesClose(b.support(j), e);
-        if (!v.ok) fails += "j=" + num(j) + ": " + v.why + "; ";
-    }
-    CHECK_EQUAL(std::string(""), fails);
-}
-
-TEST(space_B25_elementSupport_C2uP2N4)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    Basis b = convert(d);
-    const bool g = guardPeriodic(b, d, false);
-    CHECK(g);
-    if (!g) return;
-    const Basis r1 = makeR1(d);
-    std::string fails;
-    for (index_t j = 0; j != 4; ++j)
-    {
-        gsMatrix<index_t, 1, 2> es, ref;
-        b.elementSupport_into(j, es);
-        if (j < d.m())
-            ref << 0, 4;
-        else
-            r1.elementSupport_into(j, ref);
-        for (int c = 0; c != 2; ++c)
-            if (es(0, c) != fzN(ref(0, c)))
-                fails += "j=" + num(j) + " col " + num(c) + ": got " + num(es(0, c)) +
-                         " expected " + num(ref(0, c)) + "; ";
-    }
-    CHECK_EQUAL(std::string(""), fails);
-}
-
-TEST(space_B25_elementInSupportOf_C2uP2N4)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    Basis b = convert(d);
-    const bool g = guardPeriodic(b, d, false);
-    CHECK(g);
-    if (!g) return;
-    std::string fails;
-    for (index_t j = 0; j != 4; ++j)
-    {
-        const gsMatrix<real_t> e = b.elementInSupportOf(j);
-        const real_t mid = 0.5 * (e(0, 0) + e(0, 1));
-        bool ok;
-        const gsMatrix<real_t> ref = r1Dense(d, pointMat(mid), 0, ok);
-        if (!fzB(ref(j, 0) > 1e-14))
-            fails += "j=" + num(j) + " midpoint " + num(mid) + " outside the support; ";
-    }
-    CHECK_EQUAL(std::string(""), fails);
-}
-
-TEST(space_NEW_allBoundaryEmpty_C2uP2N4)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    Basis b = convert(d);
-    const bool g = guardPeriodic(b, d, false);
-    CHECK(g);
-    if (!g) return;
-    const gsMatrix<index_t> ab = b.allBoundary();
-    CHECK_EQUAL(fzN(0), (index_t)ab.size());
-}
-
-TEST(space_B8_boundaryOffsetRefused_C2uP2N4)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    Basis b = convert(d);
-    const bool g = guardPeriodic(b, d, false);
-    CHECK(g);
-    if (!g) return;
-    refuse(b, [](Basis & x) { x.boundaryOffset(boundary::west, 0); });
-    refuse(b, [](Basis & x) { x.boundaryOffset(boundary::east, 0); });
-}
-
-TEST(space_NEW_functionAtCornerRefused_C2uP2N4)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    Basis b = convert(d);
-    const bool g = guardPeriodic(b, d, false);
-    CHECK(g);
-    if (!g) return;
-    refuse(b, [](Basis & x) { x.functionAtCorner(boxCorner(1)); });
-    refuse(b, [](Basis & x) { x.functionAtCorner(boxCorner(2)); });
-}
-
-TEST(space_NEW_boundaryBasisRefused_C2uP2N4)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    Basis b = convert(d);
-    const bool g = guardPeriodic(b, d, false);
-    CHECK(g);
-    if (!g) return;
-    refuse(b, [](Basis & x) { x.boundaryBasis(boundary::west); });
-}
-
-TEST(space_B28_matchWithRefused_C2uP2N4)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    Basis b = convert(d);
-    const bool g = guardPeriodic(b, d, false);
-    CHECK(g);
-    if (!g) return;
-    const Basis c6 = makeC6();
-    boundaryInterface bi(patchSide(0, boundary::east), patchSide(1, boundary::west),
-                         static_cast<short_t>(1));
-    refuse(b, [&](Basis & x)
-    {
-        gsMatrix<index_t> bt, bo;
-        x.matchWith(bi, c6, bt, bo);
-    });
-}
-
-TEST(space_B28_matchWithOtherPeriodicRefused_C2uP2N4)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    const Basis per = convert(d);
-    if (!guardPeriodic(per, d, false))
-    {
-        CHECK_EQUAL(std::string(""), guardMsg("pre-op guard", per, d));
-        return;
-    }
-    Basis x = makeC6();
-    boundaryInterface bi(patchSide(0, boundary::east), patchSide(1, boundary::west),
-                         static_cast<short_t>(1));
-    refuse(x, [&](Basis & y)
-    {
-        gsMatrix<index_t> bt, bo;
-        y.matchWith(bi, per, bt, bo);
-    });
-}
-
-TEST(space_B28_matchWith5ArgRefused_C2uP2N4)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    Basis b = convert(d);
-    if (!guardPeriodic(b, d, false))
-    {
-        CHECK_EQUAL(std::string(""), guardMsg("pre-op guard", b, d));
-        return;
-    }
-    const Basis c6 = makeC6(), c6b = makeC6();
-    boundaryInterface bi(patchSide(0, boundary::east), patchSide(1, boundary::west),
-                         static_cast<short_t>(1));
-    refuse(b, [&](Basis & y)
-    {
-        gsMatrix<index_t> bt, bo;
-        y.matchWith(bi, c6, bt, bo, 0);
-    });
-    CHECK_EQUAL(fzB(false), throwsRT([&]
-    {
-        gsMatrix<index_t> bt, bo;
-        c6.matchWith(bi, c6b, bt, bo, 0);
-    }));
-}
-
-TEST(space_NEW_ctorRefusedDomain_C1cP2N4)
-{
-    CHECK_THROW((void)Basis(real_t(1), real_t(0), 3u, 2, 1u, true), std::runtime_error);
-    CHECK_EQUAL(fzB(true), throwsRT([&] { (void)Basis(real_t(1), real_t(0), 3u, 2, 1u, true); }));
-    CHECK_THROW((void)Basis(real_t(0), real_t(0), 3u, 2, 1u, true), std::runtime_error);
-    CHECK_EQUAL(fzB(true), throwsRT([&] { (void)Basis(real_t(0), real_t(0), 3u, 2, 1u, true); }));
-
-    const Basis ok(real_t(0), real_t(1), 3u, 2, 1u, true);
-    CHECK_EQUAL(fzB(true), ok.isPeriodic());
-    CHECK_EQUAL(fzN(caseC1c(2, 4).n()), ok.size());
-}
-
-TEST(space_B10_anchorsSeamInDomain_CtorA01B07)
+// The anchors of a periodic basis on [0.1,0.7] (n=5, p=3) lie in [a,b) and are
+// the Greville abscissae of the stretched knots folded into the domain.
+TEST(basis_anchors_seam_in_domain)
 {
     const Basis b(real_t(0.1), real_t(0.7), 4u, 3, 1u, true);
-    const bool guarded = b.isPeriodic() && fzN(5) == b.size();
-    CHECK(guarded);
-    if (!guarded)
-        return;
     const gsMatrix<real_t> A = b.anchors();
-    CHECK_EQUAL(fzN(5), A.cols());
-    if (A.cols() != 5)
-        return;
+    eq(A.cols(), 5, "number of anchors");
     const real_t e[] = {0.58, 0.1, 0.22, 0.34, 0.46};
-    for (index_t j = 0; j != 5; ++j)
+    for (index_t j = 0; j != (std::min)((index_t)5, A.cols()); ++j)
     {
-        CHECK_EQUAL(std::string(""), whyOf(scalarClose(A(0, j), e[j], 0.7)));
-        CHECK(fzB(A(0, j) >= real_t(0.1) && A(0, j) < real_t(0.7)));
         gsMatrix<real_t> r;
         b.anchor_into(j, r);
-        CHECK_EQUAL(std::string(""), whyOf(scalarClose(r(0, 0), e[j], 0.7)));
+        checkNear(A(0, j), e[j], 0.7, "anchor " + std::to_string(j));
+        checkNear(r(0, 0), e[j], 0.7, "anchor_into " + std::to_string(j));
+        eq(A(0, j) >= real_t(0.1) && A(0, j) < real_t(0.7), true, "anchor " + std::to_string(j) + " in [a,b)");
     }
 }
 
-// =====================================================================
-// Refinement table
-// =====================================================================
-
-TEST(space_B2_uniformRefine_C2uP2N4)
+// The single-function routines equal the row of folded R1, also across the seam.  Non-periodic regression: the first function of the
+// clamped quadratic basis on [0,.25,.5,.75,1] is (1-4x)^2 on [0,.25] (value .36, derivative -4.8 at .1, zero at .9 and at the end).
+TEST(basis_single_function_routines)
 {
     const PeriodDesc d = caseC2u(2, 4);
-    rowSuccess(d, uRef(1, 1), opUniformRefine(d, 1, 1));
-}
-
-TEST(space_B2_uniformRefineMul2_C2uP2N4)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    rowSuccess(d, uRef(1, 2), opUniformRefine(d, 1, 2));
-}
-
-TEST(space_B2_uniformRefine_C3n)
-{
-    const PeriodDesc d = caseC3n();
-    rowSuccess(d, uRef(1, 1), opUniformRefine(d, 1, 1));
-}
-
-TEST(space_B2_uniformRefine_C4i)
-{
-    const PeriodDesc d = caseC4i();
-    rowSuccess(d, uRef(1, 1), opUniformRefine(d, 1, 1));
-}
-
-TEST(space_NEW_insertKnotInside_C3n)
-{
-    const PeriodDesc d = caseC3n();
-    rowSuccess(d, insK(2.5), opInsert(d, 2.5));
-}
-
-TEST(space_NEW_insertKnotLeftWin_C3n)
-{
-    const PeriodDesc d = caseC3n();
-    rowSuccess(d, insK(0.25), opInsert(d, 0.25));
-}
-
-TEST(space_NEW_insertKnotRightWin_C3n)
-{
-    const PeriodDesc d = caseC3n();
-    rowSuccess(d, insK(3.75), opInsert(d, 3.75));
-}
-
-TEST(space_NEW_insertKnotOutside_C4o)
-{
-    const PeriodDesc d = caseC4o();
-    rowSuccess(d, insK(3.5), opInsert(d, 3.5));
-}
-
-TEST(space_NEW_insertKnotBelowA_C3n)
-{
-    const PeriodDesc d = caseC3n();
-    rowSuccess(d, insK(-3.75), opInsert(d, 0.25));
-}
-
-TEST(space_NEW_insertKnotAboveB_C3n)
-{
-    const PeriodDesc d = caseC3n();
-    rowSuccess(d, insK(4.25), opInsert(d, 0.25));
-}
-
-TEST(space_NEW_insertKnotsVec_C3n)
-{
-    const PeriodDesc d = caseC3n();
-    rowSuccess(d, insKnotsVec(0.25, 2.5), opInsert(opInsert(d, 0.25), 2.5));
-}
-
-TEST(space_NEW_directKnotsEdit_C3n)
-{
-    const PeriodDesc d = caseC3n();
-    rowSuccess(d, directInsert(0.25), opInsert(d, 0.25));
-}
-
-TEST(space_NEW_insertKnotSeamRefused_C3n)
-{
-    const PeriodDesc d = caseC3n();
-    rowRefusal(d, insK(0.0));
-    rowRefusal(d, insK(4.0));
-    rowRefusal(d, insK(-4.0));
-    rowRefusal(d, insK(8.0));
-}
-
-TEST(space_NEW_insertKnotFarRefused_C3n)
-{
-    const PeriodDesc d = caseC3n();
-    rowRefusal(d, insK(-4.5));
-    rowRefusal(d, insK(8.5));
-}
-
-TEST(space_NEW_insertKnotMultRefused_C3n)
-{
-    rowRefusal(caseC3n(), insK(2.0, 3));
-}
-
-TEST(space_NEW_refineElementsDomainIndex_C3n)
-{
-    const PeriodDesc d = caseC3n();
-    rowSuccess(d, refineElem0(), opInsert(d, 0.25));
-}
-
-TEST(space_B2_removeKnot_C3n)
-{
-    const PeriodDesc d = caseC3n();
-    rowSuccess(d, remK(2.0), opRemove(d, 2.0));
-}
-
-TEST(space_B2_removeKnotWin_C3n)
-{
-    const PeriodDesc d = caseC3n();
-    rowSuccess(d, remK(0.5), opRemove(d, 0.5));
-}
-
-TEST(space_B2_removeKnotWin_C4i)
-{
-    const PeriodDesc d = caseC4i();
-    rowSuccess(d, remK(1.0), opRemove(d, 1.0));
-}
-
-TEST(space_B2_removeSeamRefused_C3n)
-{
-    rowRefusal(caseC3n(), remK(0.0));
-}
-
-TEST(space_B2_removeSeamRefused_E2)
-{
-    rowRefusal(caseE2(), remK(0.0));
-}
-
-TEST(space_B2_removeSmallNRefused_C2uP3N4)
-{
-    rowRefusal(caseC2u(3, 4), remK(0.25));
-}
-
-TEST(space_B2_degreeElevate_C2uP2N4)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    rowSuccess(d, dElev(), opDegreeElevate(d, 1));
-}
-
-TEST(space_B2_degreeElevate_C3n)
-{
-    const PeriodDesc d = caseC3n();
-    rowSuccess(d, dElev(), opDegreeElevate(d, 1));
-}
-
-TEST(space_B2_degreeIncrease_C2uP2N4)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    rowSuccess(d, dInc(), opDegreeIncrease(d, 1));
-}
-
-TEST(space_B2_degreeIncRefused_C2uP3N4)
-{
-    rowRefusal(caseC2u(3, 4), dInc());
-}
-
-TEST(space_B2_degreeReduce_E2)
-{
-    const PeriodDesc d = caseE2();
-    rowSuccess(d, dRed(), opDegreeReduce(d, 1));
-}
-
-TEST(space_B2_degreeRedRefused_C2uP2N4)
-{
-    rowRefusal(caseC2u(2, 4), dRed());
-}
-
-TEST(space_B2_degreeDecrease_C2uP2N4)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    rowSuccess(d, dDec(), opDegreeDecrease(d, 1));
-}
-
-TEST(space_B2_degreeDecRefused_C2uP1N4)
-{
-    rowRefusal(caseC2u(1, 4), dDec());
-}
-
-TEST(space_B2_elevateContinuity_E2)
-{
-    const PeriodDesc d = caseE2();
-    rowSuccess(d, elevCont(), opElevateContinuity(d, 1));
-}
-
-TEST(space_B2_elevContRefused_C2uP2N4)
-{
-    rowRefusal(caseC2u(2, 4), elevCont());
-}
-
-TEST(space_B2_reduceContinuity_C2uP2N4)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    rowSuccess(d, redCont(), opReduceContinuity(d, 1));
-}
-
-TEST(space_B2_uniformCoarsen_C2uP2N8)
-{
-    const PeriodDesc d = caseC2u(2, 8);
-    rowSuccess(d, coarsen1(), opCoarsen(d, 1));
-}
-
-TEST(space_B2_uniformCoarsenRefused_C2uP2N4)
-{
-    rowRefusal(caseC2u(2, 4), coarsen1());
-}
-
-TEST(space_B2_refineKRefused_C2uP2N4)
-{
-    const PeriodDesc d = caseC2u(2, 4), dOther = caseC2u(1, 4);
-    const Basis other = convert(dOther);
-    const bool go = guardPeriodic(other, dOther, false);
-    CHECK(go);
-    if (!go)
-        return;
-    rowRefusal(d, refineK(other));
-}
-
-TEST(space_NEW_reverseDomain_C3n)
-{
-    const PeriodDesc d = caseC3n();
-    Basis b(stretchedKV(d));
-    const std::string pre = preGuard(d, b);
-    CHECK_EQUAL(std::string(""), pre);
-    if (!pre.empty())
-        return;
-    try { b.reverse(); }
-    catch (std::exception & e)
+    const Basis b = convert(d);
+    const gsMatrix<real_t> U = samplePoints(d);
+    gsMatrix<real_t> ref[3], r;
+    for (index_t k = 0; k != 3; ++k) ref[k] = r1Dense(d, U, k);
+    for (index_t i = 0; i != d.n(); ++i)
     {
-        CHECK_EQUAL(std::string(""), std::string("operation threw: ") + e.what());
-        return;
+        const std::string w = "function " + std::to_string(i);
+        b.evalSingle_into(i, U, r);
+        checkMatClose(r, ref[0].row(i), w + " evalSingle");
+        b.evalDerSingle_into(i, U, 1, r);
+        checkMatClose(r, ref[1].row(i), w + " evalDerSingle", TOL_DER);
+        b.derivSingle_into(i, U, r);
+        checkMatClose(r, ref[1].row(i), w + " derivSingle", TOL_DER);
+        b.deriv2Single_into(i, U, r);
+        checkMatClose(r, ref[2].row(i), w + " deriv2Single", TOL_DER);
+        b.evalAllDersSingle_into(i, U, 2, r);
+        for (index_t k = 0; k != 3; ++k)
+            checkMatClose(r.row(k), ref[k].row(i), w + " evalAllDersSingle order " + std::to_string(k), 0 == k ? TOL_VAL : TOL_DER);
     }
-    const std::string post = guardPeriodic(b, d, false) ? std::string()
-                                                         : guardMsg("post-op guard", b, d);
-    CHECK_EQUAL(std::string(""), post);
-    if (!post.empty())
-        return;
-    CHECK_EQUAL(std::string(""), whyOf(scalarClose(b.domainStart(), 0, d.scale())));
-    CHECK_EQUAL(std::string(""), whyOf(scalarClose(b.domainEnd(), 4, d.scale())));
+    const Basis c6(c6Knots());
+    gsMatrix<real_t> u(1, 3), e(1, 3), all, eAll(2, 3);
+    u << 0.9, 0.1, 1.0;
+    e << 0, -4.8, 0;
+    eAll << 0, 0.36, 0,
+            0, -4.8, 0;
+    c6.evalDerSingle_into(0, u, 1, r);
+    checkMatClose(r, e, "non-periodic evalDerSingle", TOL_DER);
+    c6.evalAllDersSingle_into(0, u, 1, all);
+    checkMatClose(all, eAll, "non-periodic evalAllDersSingle", TOL_DER);
 }
 
-TEST(space_NEW_reverseValues_C3n)
+// isActive, support, elementSupport_into and elementInSupportOf agree with folded R1: crossing functions (j < m) support the whole domain,
+// the others the span of their stretched knots clipped to [a,b].
+TEST(basis_supports)
 {
-    reverseValues(caseC3n());
+    const PeriodDesc d = caseC2u(2, 4);
+    const Basis b = convert(d), r1 = makeR1(d);
+    const std::vector<real_t> t = stretchedKnots(d);
+    std::vector<real_t> us;
+    for (index_t i = 0; i != 4; ++i) us.push_back((i + 0.5) / 4);
+    for (index_t k = 4; k <= 8; ++k) us.push_back(1 - 0.25 / real_t(1 << k));
+    for (index_t j = 0; j != d.n(); ++j)
+    {
+        const std::string w = "function " + std::to_string(j);
+        gsMatrix<real_t> e(1, 2);
+        gsMatrix<index_t, 1, 2> es, esRef;
+        if (j < d.m()) { e << d.a, d.b; esRef << 0, 4; }
+        else { e << (std::max)(d.a, t[j]), (std::min)(d.b, t[j + d.p + 1]); r1.elementSupport_into(j, esRef); }
+        checkMatClose(b.support(j), e, w + " support");
+        b.elementSupport_into(j, es);
+        eq(es(0, 0) == esRef(0, 0) && es(0, 1) == esRef(0, 1), true, w + " element support");
+        const gsMatrix<real_t> el = b.elementInSupportOf(j);
+        eq(r1Dense(d, pointMat(0.5 * (el(0, 0) + el(0, 1))))(j, 0) > TOL_KNOT, true, w + " element midpoint inside the support");
+        for (size_t c = 0; c != us.size(); ++c)
+        {
+            gsVector<real_t> uv(1);
+            uv << us[c];
+            eq(b.isActive(j, uv), r1Dense(d, pointMat(us[c]))(j, 0) > TOL_KNOT, w + " isActive at " + std::to_string(us[c]));
+        }
+    }
 }
 
-TEST(space_NEW_reverseValues_C2uP2N4)
+// A periodic basis has no boundary: boundaryOffset, functionAtCorner, boundaryBasis and matchWith (either side periodic) throw; the
+// non-periodic basis still matches with the five-argument matchWith.
+TEST(basis_boundary_ops_refused)
 {
-    reverseValues(caseC2u(2, 4));
+    Basis b = convert(caseC2u(2, 4)), c6(c6Knots());
+    const Basis c6b(c6Knots()), per = b;
+    eq(b.allBoundary().size(), 0, "allBoundary");
+    refuse(b, [](Basis & x) { x.boundaryOffset(boundary::west, 0); }, "boundaryOffset west");
+    refuse(b, [](Basis & x) { x.boundaryOffset(boundary::east, 0); }, "boundaryOffset east");
+    refuse(b, [](Basis & x) { x.functionAtCorner(boxCorner(1)); }, "functionAtCorner 1");
+    refuse(b, [](Basis & x) { x.functionAtCorner(boxCorner(2)); }, "functionAtCorner 2");
+    refuse(b, [](Basis & x) { x.boundaryBasis(boundary::west); }, "boundaryBasis");
+    boundaryInterface bi(patchSide(0, boundary::east), patchSide(1, boundary::west), static_cast<short_t>(1));
+    gsMatrix<index_t> bt, bo;
+    refuse(b, [&](Basis & x) { x.matchWith(bi, c6, bt, bo); }, "matchWith periodic this");
+    refuse(c6, [&](Basis & x) { x.matchWith(bi, per, bt, bo); }, "matchWith periodic other");
+    refuse(b, [&](Basis & x) { x.matchWith(bi, c6, bt, bo, 0); }, "matchWith five arguments");
+    c6.matchWith(bi, c6b, bt, bo, 0);
+}
+
+// twin(i) pairs the crossing functions among the n+m stored ones; perCoefs overwrites ghost rows with their twins, expandCoefs appends
+// them to n reduced rows, trimCoefs drops them.
+TEST(basis_twin_and_coefs_helpers)
+{
+    const PeriodDesc d = caseC2u(2, 4);
+    const Basis b = convert(d);
+    const index_t n = d.n(), m = d.m();
+    for (index_t i = 0; i != n + m; ++i) eq(b.twin(i), i < m ? i + n : (i >= n ? i - n : i), "twin of " + std::to_string(i));
+    eq(b.twin(b.size()), 0, "twin of size()");
+    gsMatrix<real_t> reduced(n, 2), ghosted(n + m, 2), full(n + m, 2);
+    for (index_t r = 0; r != n + m; ++r)
+    {
+        full.row(r) << r + 1, 10 * (r + 1);
+        ghosted.row(r) << (r % n) + 1, 10 * ((r % n) + 1);
+        if (r < n) reduced.row(r) = full.row(r);
+    }
+    gsMatrix<real_t> expanded = reduced, trimmed = ghosted;
+    b.expandCoefs(expanded);
+    b.trimCoefs(trimmed);
+    checkMatClose(b.perCoefs(full), ghosted, "perCoefs");
+    checkMatClose(expanded, ghosted, "expandCoefs");
+    checkMatClose(trimmed, reduced, "trimCoefs");
+}
+
+// Each refinement or degree operation gives the periodic basis of the expected description (sizes, ghost knots, values against folded R1);
+// seam knots, far knots, multiplicity above p+1 and operations leaving no valid periodic space throw and leave the basis unchanged.  Also: hand-computed
+// ghost knots after inserting .25 (insertKnot and direct knot edit); reverse() reflects domain and functions: function j at u is R1 function (m-1-j)
+// mod n at a+b-u, and equals the R1 functions of the reversed description.
+TEST(refine_table)
+{
+    const PeriodDesc u = caseC2u(2, 4), n3 = caseC3n(), i4 = caseC4i(), o4 = caseC4o(), e2 = caseE2(), u8 = caseC2u(2, 8);
+    std::vector<Row> v;
+    v.push_back(Row(u, "uniformRefine", [](Basis & b) { b.uniformRefine(1, 1); }, opUniformRefine(u, 1, 1)));
+    v.push_back(Row(u, "uniformRefine mul 2", [](Basis & b) { b.uniformRefine(1, 2); }, opUniformRefine(u, 1, 2)));
+    v.push_back(Row(n3, "uniformRefine", [](Basis & b) { b.uniformRefine(1, 1); }, opUniformRefine(n3, 1, 1)));
+    v.push_back(Row(i4, "uniformRefine", [](Basis & b) { b.uniformRefine(1, 1); }, opUniformRefine(i4, 1, 1)));
+    // insertKnot: interior, in the left and right window of ghost knots, from below a and above b (wrapped).
+    const real_t kn[][2] = {{2.5, 2.5}, {.25, .25}, {3.75, 3.75}, {-3.75, .25}, {4.25, .25}};
+    for (index_t i = 0; i != 5; ++i)
+    {
+        const real_t x = kn[i][0];
+        v.push_back(Row(n3, "insertKnot " + std::to_string(x), [=](Basis & b) { b.insertKnot(x); }, opInsert(n3, kn[i][1])));
+    }
+    v.push_back(Row(o4, "insertKnot 3.5", [](Basis & b) { b.insertKnot(3.5); }, opInsert(o4, 3.5)));
+    v.push_back(Row(n3, "insertKnots", [](Basis & b) { b.insertKnots(std::vector<std::vector<real_t> >(1, std::vector<real_t>{0.25, 2.5})); },
+                    opInsert(opInsert(n3, 0.25), 2.5)));
+    v.push_back(Row(n3, "refineElements", [](Basis & b) { b.refineElements(std::vector<index_t>(1, 0)); }, opInsert(n3, 0.25)));
+    v.push_back(Row(n3, "knots().insert", [](Basis & b) { b.knots().insert(0.25); }, opInsert(n3, 0.25)));
+    v.push_back(Row(n3, "removeKnot 2", [](Basis & b) { b.removeKnot(2.0); }, opRemove(n3, 2.0)));
+    v.push_back(Row(n3, "removeKnot .5", [](Basis & b) { b.removeKnot(0.5); }, opRemove(n3, 0.5)));
+    v.push_back(Row(i4, "removeKnot 1", [](Basis & b) { b.removeKnot(1.0); }, opRemove(i4, 1.0)));
+    v.push_back(Row(u, "degreeElevate", [](Basis & b) { b.degreeElevate((short_t)1); }, opDegreeElevate(u, 1)));
+    v.push_back(Row(n3, "degreeElevate", [](Basis & b) { b.degreeElevate((short_t)1); }, opDegreeElevate(n3, 1)));
+    v.push_back(Row(u, "degreeIncrease", [](Basis & b) { b.degreeIncrease((short_t)1); }, opDegreeIncrease(u, 1)));
+    v.push_back(Row(e2, "degreeReduce", [](Basis & b) { b.degreeReduce((short_t)1); }, opDegreeReduce(e2, 1)));
+    v.push_back(Row(u, "degreeDecrease", [](Basis & b) { b.degreeDecrease((short_t)1); }, opDegreeDecrease(u, 1)));
+    v.push_back(Row(e2, "elevateContinuity", [](Basis & b) { b.elevateContinuity(1); }, opElevateContinuity(e2, 1)));
+    v.push_back(Row(u, "reduceContinuity", [](Basis & b) { b.reduceContinuity(1); }, opReduceContinuity(u, 1)));
+    v.push_back(Row(u8, "uniformCoarsen", [](Basis & b) { b.uniformCoarsen(1); }, opCoarsen(u8)));
+    // Refusals: seam knots, far knots, multiplicity above p+1, ...
+    const real_t seam[] = {0, 4, -4, 8, -4.5, 8.5};
+    for (index_t i = 0; i != 6; ++i)
+    {
+        const real_t x = seam[i];
+        v.push_back(Row(n3, "refused insertKnot " + std::to_string(x), [=](Basis & b) { b.insertKnot(x); }));
+    }
+    const PeriodDesc u3 = caseC2u(3, 4), u1 = caseC2u(1, 4);
+    const Basis other = convert(u1);
+    v.push_back(Row(n3, "refused insertKnot 2 x3", [](Basis & b) { b.insertKnot(2.0, 3); }));
+    v.push_back(Row(n3, "refused removeKnot 0", [](Basis & b) { b.removeKnot(0.0); }));
+    v.push_back(Row(e2, "refused removeKnot 0", [](Basis & b) { b.removeKnot(0.0); }));
+    v.push_back(Row(u3, "refused removeKnot .25", [](Basis & b) { b.removeKnot(0.25); }));
+    v.push_back(Row(u3, "refused degreeIncrease", [](Basis & b) { b.degreeIncrease((short_t)1); }));
+    v.push_back(Row(u, "refused degreeReduce", [](Basis & b) { b.degreeReduce((short_t)1); }));
+    v.push_back(Row(u1, "refused degreeDecrease", [](Basis & b) { b.degreeDecrease((short_t)1); }));
+    v.push_back(Row(u, "refused elevateContinuity", [](Basis & b) { b.elevateContinuity(1); }));
+    v.push_back(Row(u, "refused uniformCoarsen", [](Basis & b) { b.uniformCoarsen(1); }));
+    v.push_back(Row(u, "refused refine_k with another degree", [other](Basis & b) { b.refine_k(other, 1); }));
+    for (size_t i = 0; i != v.size(); ++i) runRow(v[i]);
+    const PeriodDesc d = caseC3n(), dp = opInsert(d, 0.25);
+    const std::vector<real_t> expected = {-1, -.5, 0, .25, .5, 1.5, 2, 3, 3.5, 4, 4.25, 4.5};
+    Basis a = convert(d), b = convert(d);
+    a.insertKnot(0.25);
+    b.knots().insert(0.25);
+    eq(a.numCrossingFunctions() == dp.m() && b.numCrossingFunctions() == dp.m(), true, "crossing functions after insertion");
+    checkKnots(knotsOf(a.knots()), expected, d.scale(), "insertKnot");
+    checkKnots(knotsOf(b.knots()), expected, d.scale(), "knots().insert");
+    const PeriodDesc cases[] = {caseC3n(), caseC2u(2, 4)};
+    for (index_t i = 0; i != 2; ++i)
+    {
+        const PeriodDesc & c = cases[i], dr = opReverse(c);
+        Basis r = convert(c);
+        r.reverse();
+        if (!checkBasis(r, dr, c.tag + " reversed")) continue;
+        checkNear(r.domainStart(), c.a, c.scale(), c.tag + " domain start");
+        checkNear(r.domainEnd(), c.b, c.scale(), c.tag + " domain end");
+        const gsMatrix<real_t> U = samplePoints(c);
+        gsMatrix<real_t> Ur = U, expectedValues(c.n(), U.cols());
+        for (index_t k = 0; k != U.cols(); ++k) Ur(0, k) = c.a + c.b - U(0, k);
+        const gsMatrix<real_t> got = denseEval(r, U, c.n(), 0, 0), ref = r1Dense(c, Ur);
+        for (index_t j = 0; j != c.n(); ++j) expectedValues.row(j) = ref.row(floorMod(c.m() - 1 - j, c.n()));
+        checkMatClose(got, expectedValues, c.tag + " reflected values");
+        checkMatClose(got, r1Dense(dr, U), c.tag + " values of the reversed description");
+    }
+}
+
+// refine_withTransfer and refine_withCoefs with explicit knot lists (inside, wrapped, repeated, beyond the ghost window), uniformRefine_withCoefs
+// (also multiplicity 2), uniformRefine_withTransfer and uniformCoarsen_withTransfer give the basis of the expected description, and the
+// transfers and coefficients describe the curve of the old basis.
+TEST(transfer_refine_explicit)
+{
+    struct Entry { PeriodDesc d; std::vector<real_t> v, reduced; };
+    const Entry rows[] = {
+        {caseC3n(), {0.25, 2.5, 4.25}, {.25, 2.5, .25}},      {caseC4i(), {-3.5, 0.5, 2.5}, {.5, .5, 2.5}},
+        {caseC4o(), {1.5, 2.5, 3, 7.5}, {1.5, 2.5, 3, 1.5}}, {caseE2(), {0.125, 1.375}, {.125, .375}},
+        {caseC2u(3, 4), {0.125, 1.625}, {.125, .625}},        {caseC2u(5, 8), {-0.4375, 0.0625}, {.5625, .0625}}};
+    for (index_t i = 0; i != 6; ++i)
+    {
+        const PeriodDesc & d = rows[i].d, dp = insertedAll(d, rows[i].reduced);
+        const std::string w = d.tag + " refine_with";
+        Basis bt = convert(d), bc = convert(d);
+        SpM T;
+        bt.refine_withTransfer(T, rows[i].v);
+        checkBasis(bt, dp, w + "Transfer");
+        checkTransfer(d, dp, T, w + "Transfer");
+        const gsMatrix<real_t> cn = crvCoefs(d), U = samplePoints(dp);
+        gsMatrix<real_t> c = cn;
+        bc.refine_withCoefs(c, rows[i].v);
+        checkBasis(bc, dp, w + "Coefs");
+        eq(c.rows(), dp.n(), w + "Coefs rows");
+        if (c.rows() == dp.n())
+        {
+            checkMatClose(curveRef(dp, c, U), curveRef(d, cn, U), w + "Coefs curve");
+            checkMatClose(c, T * cn, w + " coefficients of both routes agree");
+        }
+    }
+    struct MulEntry { PeriodDesc d; index_t mul; };
+    const MulEntry coefs[] = {{caseC3n(), 1}, {caseC2u(3, 4), 1}, {caseC3n(), 2}};
+    for (index_t i = 0; i != 3; ++i)
+    {
+        const PeriodDesc & d = coefs[i].d, dp = opUniformRefine(d, 1, coefs[i].mul);
+        const std::string w = d.tag + " uniformRefine_withCoefs x" + std::to_string(coefs[i].mul);
+        Basis b = convert(d);
+        const gsMatrix<real_t> cn = crvCoefs(d), U = samplePoints(dp);
+        gsMatrix<real_t> c = cn;
+        b.uniformRefine_withCoefs(c, 1, coefs[i].mul);
+        checkBasis(b, dp, w);
+        eq(c.rows(), dp.n(), w + " rows");
+        if (c.rows() == dp.n()) checkMatClose(curveRef(dp, c, U), curveRef(d, cn, U), w + " curve");
+    }
+    const PeriodDesc refined[] = {caseC4o(), caseC2u(5, 8)}, coarsened[] = {caseC2u(2, 8), caseC4o()};
+    for (index_t i = 0; i != 2; ++i)
+    {
+        const PeriodDesc & d = refined[i], dp = opUniformRefine(d, 1, 1), & e = coarsened[i], dc = opCoarsen(e);
+        Basis b = convert(d), c = convert(e);
+        SpM T, Tc;
+        b.uniformRefine_withTransfer(T, 1, 1);
+        c.uniformCoarsen_withTransfer(Tc, 1);
+        checkBasis(b, dp, d.tag + " uniformRefine_withTransfer");
+        checkTransfer(d, dp, T, d.tag + " uniformRefine_withTransfer");
+        checkBasis(c, dc, e.tag + " uniformCoarsen_withTransfer");
+        eq(Tc.rows(), e.n(), e.tag + " coarsen transfer rows");
+        eq(Tc.cols(), dc.n(), e.tag + " coarsen transfer columns");
+        if (Tc.rows() == e.n() && Tc.cols() == dc.n())
+        {
+            const gsMatrix<real_t> cc = crvCoefs(dc), cf = Tc * cc, U = samplePoints(e);
+            checkMatClose(curveRef(e, cf, U), curveRef(dc, cc, U), e.tag + " coarsen transfer curve");
+        }
+    }
+}
+
+// Refused transfers (seam knots and images, repeated knots, non-reduced coefficients, coarsening a coarse basis) throw, keep the basis and
+// leave the output matrices untouched.
+TEST(transfer_refused)
+{
+    const PeriodDesc d = caseC3n();
+    const std::vector<std::vector<real_t> > bad = {{0}, {4}, {-4}, {8}, {10}, {-6}, {2, 2, 2}, {0.25, 4}};
+    for (size_t i = 0; i != bad.size(); ++i)
+    {
+        Basis b = convert(d);
+        SpM T = identity3();
+        refuse(b, [&](Basis & y) { y.refine_withTransfer(T, bad[i]); }, "refine_withTransfer " + std::to_string(i));
+        checkIdentity3(T, "refine_withTransfer " + std::to_string(i));
+    }
+    for (index_t i = 0; i != 2; ++i)
+    {
+        Basis b = convert(d);
+        const std::vector<real_t> v(1, i ? real_t(0) : real_t(0.25));
+        gsMatrix<real_t> c = i ? crvCoefs(d) : expandRows(crvCoefs(d), d.n(), d.m());
+        const gsMatrix<real_t> c0 = c;
+        refuse(b, [&](Basis & y) { y.refine_withCoefs(c, v); }, "refine_withCoefs " + std::to_string(i));
+        checkMatClose(c, c0, "refine_withCoefs " + std::to_string(i) + " coefficients kept", 0);
+    }
+    Basis b = convert(caseC2u(2, 4));
+    SpM T = identity3();
+    refuse(b, [&](Basis & y) { y.uniformCoarsen_withTransfer(T, 1); }, "uniformCoarsen_withTransfer");
+    checkIdentity3(T, "uniformCoarsen_withTransfer");
 }
 
 }

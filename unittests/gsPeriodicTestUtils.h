@@ -2,10 +2,10 @@
 
     @brief Reference helpers for the periodic B-spline unit tests.
 
-    Every expected value is built from a period description (degree,
-    domain, breakpoints with multiplicity) and never from the object under
-    test.  Include this header after gismo_unittest.h.  No helper calls a
-    CHECK macro: each comparison returns a Verdict.
+    Expected values are built from a period description (degree, domain, breakpoints with multiplicity), never from the object under
+    test.  A comparison helper reports one failure per call, naming the label, the offending entry and both values.
+
+    Author(s): Hugo Verhelst
 
     This file is part of the G+Smo library.
 
@@ -16,35 +16,52 @@
 
 #pragma once
 
-#include <cstdlib>
-#include <cstring>
-#include <string>
-#include <sstream>
-#include <vector>
 #include <algorithm>
 #include <functional>
-#include <utility>
+#include <sstream>
+#include <string>
+#include <vector>
 
 namespace gismo {
 namespace periodic_test {
 
-/// Result of a comparison: ok, a magnitude (max error, residual, ...)
-/// and a diagnostic that is non-empty whenever ok is false.
-struct Verdict
-{
-    bool        ok;
-    real_t      value;
-    std::string why;
-};
+typedef gsKnotVector<real_t>             KV;
+typedef gsBSplineBasis<real_t>           Basis;
+typedef gsBSpline<real_t>                Crv;
+typedef gsTensorBSplineBasis<2, real_t>  TB;
+typedef gsTensorBSpline<2, real_t>       TG;
+typedef gsSparseMatrix<real_t, RowMajor> SpM;
 
-inline Verdict mkOk(real_t v = 0)
+// Tolerances in units of the machine epsilon of real_t (the double values in brackets).
+/// Values: sums of at most p+1 basis values of magnitude one (1e-12).
+const real_t TOL_VAL  = 4500 * math::limits::epsilon();
+/// Derivatives up to order p, relative to the largest entry (1e-11).
+const real_t TOL_DER  = 45000 * math::limits::epsilon();
+/// Knots, relative to the period scale (1e-14); the library accepts seam deviations up to 100 eps of it.
+const real_t TOL_KNOT = 45 * math::limits::epsilon();
+/// Approximate operations (degree reduction and the like) interpolate to this relative accuracy (1e-10).
+const real_t TOL_APPROX = 450000 * math::limits::epsilon();
+
+// ---------------------------------------------------------------------
+// Reporting and comparison
+// ---------------------------------------------------------------------
+
+inline void fail(const std::string & msg)
 {
-    Verdict r; r.ok = true; r.value = v; return r;
+    UnitTest::CurrentTest::Results()->OnTestFailure(*UnitTest::CurrentTest::Details(), msg.c_str());
 }
 
-inline Verdict mkBad(real_t v, const std::string & why)
+/// Reports a failure naming what, got and expected unless got == exp.
+template<class T, class U>
+void eq(const T & got, const U & exp, const std::string & what)
 {
-    Verdict r; r.ok = false; r.value = v; r.why = why; return r;
+    if (!(got == exp))
+    {
+        std::ostringstream os;
+        os.precision(12);
+        os << what << ": got " << got << ", expected " << exp;
+        fail(os.str());
+    }
 }
 
 inline std::string num(real_t v)
@@ -55,59 +72,37 @@ inline std::string num(real_t v)
     return os.str();
 }
 
-inline std::string vecStr(const std::vector<real_t> & v)
+/// Entrywise |got-expected| <= tolFactor*max(1,max|expected|); one failure per call.
+inline void checkMatClose(const gsMatrix<real_t> & got, const gsMatrix<real_t> & exp,
+                          const std::string & label, real_t tolFactor = TOL_VAL)
 {
-    std::ostringstream os;
-    os.precision(12);
-    os << "[";
-    for (size_t i = 0; i != v.size(); ++i)
-        os << (i ? ", " : "") << v[i];
-    os << "]";
-    return os.str();
+    if (got.rows() != exp.rows() || got.cols() != exp.cols() || 0 == exp.size())
+        return fail(label + ": shape " + std::to_string(got.rows()) + "x" + std::to_string(got.cols()) +
+                    " vs " + std::to_string(exp.rows()) + "x" + std::to_string(exp.cols()));
+    const real_t tol = tolFactor * (std::max)(real_t(1), exp.cwiseAbs().maxCoeff());
+    for (index_t c = 0; c != exp.cols(); ++c)
+        for (index_t r = 0; r != exp.rows(); ++r)
+            if (!(math::abs(got(r, c) - exp(r, c)) <= tol))
+                return fail(label + ": entry (" + std::to_string(r) + "," + std::to_string(c) + ") got " +
+                            num(got(r, c)) + ", expected " + num(exp(r, c)) + ", tolerance " + num(tol));
 }
 
-// ---------------------------------------------------------------------
-// Falsification switch
-// ---------------------------------------------------------------------
-
-/// True iff the environment variable GISMO_PERIODIC_FALSIFY names the
-/// test that is currently running.
-inline bool falsifying()
+/// Sizes equal and entries within TOL_KNOT*scale.
+inline void checkKnots(const std::vector<real_t> & got, const std::vector<real_t> & exp, real_t scale,
+                       const std::string & label)
 {
-    const char * e = std::getenv("GISMO_PERIODIC_FALSIFY");
-    if (NULL == e)
-        return false;
-    const UnitTest::TestDetails * td = UnitTest::CurrentTest::Details();
-    return (NULL != td) && (0 == std::strcmp(e, td->testName));
+    eq(got.size(), exp.size(), label + " number of knots");
+    for (size_t i = 0; i != (std::min)(got.size(), exp.size()); ++i)
+        if (!(math::abs(got[i] - exp[i]) <= TOL_KNOT * scale)) return eq(got[i], exp[i], label + " knot " + std::to_string(i));
 }
 
-/// Expected integer, shifted by one under falsification.
-inline index_t fzN(index_t v) { return falsifying() ? v + 1 : v; }
-
-/// Expected boolean, negated under falsification.
-inline bool fzB(bool v) { return falsifying() ? !v : v; }
-
-/// Entry (0,0) shifted by rel*max(1,max|e|) under falsification.
-inline gsMatrix<real_t> perturbed(const gsMatrix<real_t> & e, real_t rel = 1e-6)
+inline void checkNear(real_t got, real_t exp, real_t scale, const std::string & label)
 {
-    if (!falsifying() || 0 == e.size())
-        return e;
-    gsMatrix<real_t> r = e;
-    r(0, 0) += rel * (std::max)(real_t(1), e.cwiseAbs().maxCoeff());
-    return r;
+    if (!(math::abs(got - exp) <= TOL_KNOT * scale)) eq(got, exp, label);
 }
 
-inline std::vector<real_t> perturbedVec(const std::vector<real_t> & e)
-{
-    if (!falsifying() || e.empty())
-        return e;
-    std::vector<real_t> r = e;
-    real_t mx = 1;
-    for (size_t i = 0; i != e.size(); ++i)
-        mx = (std::max)(mx, math::abs(e[i]));
-    r[0] += 1e-6 * mx;
-    return r;
-}
+inline gsMatrix<real_t> pointMat(real_t x) { return gsMatrix<real_t>::Constant(1, 1, x); }
+inline std::vector<real_t> knotsOf(const KV & kv) { return std::vector<real_t>(kv.begin(), kv.end()); }
 
 // ---------------------------------------------------------------------
 // Period description and the stretched-knot generator
@@ -119,635 +114,235 @@ struct PeriodDesc
     short_t             p;
     real_t              a, b;
     std::vector<real_t> s; ///< breakpoints of [a,b) with multiplicity, s[0]==a
-
     index_t n()  const { return (index_t)s.size(); }
-    index_t mu() const
-    {
-        index_t c = 0;
-        for (size_t i = 0; i != s.size(); ++i)
-            if (s[i] == a) ++c;
-        return c;
-    }
+    index_t mu() const { return (index_t)std::count(s.begin(), s.end(), a); }
     index_t m()  const { return p + 1 - mu(); }
     real_t  L()  const { return b - a; }
-    real_t  scale() const
-    {
-        return (std::max)((std::max)(math::abs(a), math::abs(b)), L());
-    }
+    real_t  scale() const { return (std::max)((std::max)(math::abs(a), math::abs(b)), L()); }
 };
 
 /// A periodic basis exists iff 1 <= mu <= p and n >= p+1.
-inline bool constructible(const PeriodDesc & d)
-{
-    return d.mu() >= 1 && d.mu() <= d.p && d.n() >= d.p + 1;
-}
+inline bool constructible(const PeriodDesc & d) { return d.mu() >= 1 && d.mu() <= d.p && d.n() >= d.p + 1; }
+inline index_t floorMod(index_t q, index_t n) { return ((q % n) + n) % n; }
 
-inline index_t floorDiv(index_t q, index_t n)
-{
-    index_t r = q / n;
-    if ((q % n != 0) && ((q < 0) != (n < 0)))
-        --r;
-    return r;
-}
-
-inline index_t floorMod(index_t q, index_t n)
-{
-    return q - n * floorDiv(q, n);
-}
-
-/// Stretched knots t_k = s[(k-m) mod n] + L*floor((k-m)/n), k=0..n+m+p.
-/// The copies of b are stored as b itself.
+/// Stretched knots t_k = s[(k-m) mod n] + L*floor((k-m)/n), k=0..n+m+p; the copies of b are stored as b.
 inline std::vector<real_t> stretchedKnots(const PeriodDesc & d)
 {
     const index_t n = d.n(), m = d.m(), p = d.p;
     std::vector<real_t> t(n + m + p + 1);
     for (index_t k = 0; k <= n + m + p; ++k)
     {
-        const index_t q = k - m, f = floorDiv(q, n), r = floorMod(q, n);
+        const index_t q = k - m, r = floorMod(q, n), f = (q - r) / n;
         t[k] = (f == 1 && d.s[r] == d.a) ? d.b : d.s[r] + d.L() * f;
     }
     return t;
 }
 
-inline gsKnotVector<real_t> stretchedKV(const PeriodDesc & d)
+inline KV stretchedKV(const PeriodDesc & d) { return KV(stretchedKnots(d), d.p); }
+
+/// Periodic knot vector of d.
+inline KV convertKV(const PeriodDesc & d) { KV kv = stretchedKV(d); kv.setPeriodic(true); return kv; }
+
+/// Periodic basis of d on its stretched knots.
+inline Basis convert(const PeriodDesc & d) { Basis b(stretchedKV(d)); b.setPeriodic(); return b; }
+
+inline std::vector<real_t> uniqueSorted(std::vector<real_t> v)
 {
-    return gsKnotVector<real_t>(stretchedKnots(d), d.p);
+    std::sort(v.begin(), v.end());
+    std::vector<real_t> r;
+    for (size_t i = 0; i != v.size(); ++i)
+        if (r.empty() || v[i] > r.back()) r.push_back(v[i]);
+    return r;
 }
 
-/// Structural check of a raw stretched vector against a description.
-inline Verdict selfCheck(const PeriodDesc & d, const std::vector<real_t> & t)
+/// Unique breakpoints of [a,b], b included.
+inline std::vector<real_t> breakpoints(const PeriodDesc & d)
 {
-    const index_t n = d.n(), m = d.m(), p = d.p;
-    const real_t tol = 1e-14 * d.scale();
-    if ((index_t)t.size() != n + m + p + 1)
-        return mkBad(0, "size " + num(t.size()) + " != " + num(n + m + p + 1));
-    for (size_t k = 1; k < t.size(); ++k)
-        if (t[k] < t[k - 1])
-            return mkBad(0, "not non-decreasing at " + num(k));
-    if (math::abs(t[p] - d.a) > tol)
-        return mkBad(0, "t[p] != a");
-    if (math::abs(t[n + m] - d.b) > tol)
-        return mkBad(0, "t[n+m] != b");
-    for (index_t k = 0; k <= m + p; ++k)
-        if (math::abs(t[k + n] - (t[k] + d.L())) > tol)
-            return mkBad(0, "t[" + num(k + n) + "] != t[" + num(k) + "]+L");
-    if (!(t[m - 1] < d.a))
-        return mkBad(0, "t[m-1] not below a");
-    return mkOk();
+    std::vector<real_t> br(d.s.begin(), d.s.end());
+    br.push_back(d.b);
+    return uniqueSorted(br);
+}
+
+/// Periodic basis from the clamped knot vector of d (one span per unique breakpoint).
+inline Basis clampedConv(const PeriodDesc & d)
+{
+    Basis b(KV(d.a, d.b, (unsigned)(breakpoints(d).size() - 2), d.p + 1, 1, d.p));
+    b.setPeriodic();
+    return b;
 }
 
 // ---------------------------------------------------------------------
-// Reference bases
+// Reference basis R1: non-periodic B-splines on the stretched knots, folded modulo n
 // ---------------------------------------------------------------------
 
-/// R1: non-periodic basis on the stretched knots (n+m functions).
-inline gsBSplineBasis<real_t> makeR1(const PeriodDesc & d)
-{
-    return gsBSplineBasis<real_t>(stretchedKV(d));
-}
+inline Basis makeR1(const PeriodDesc & d) { return Basis(stretchedKV(d)); }
 
-/// R2: non-periodic basis on enough translated copies of the breakpoints
-/// (built from s only); folded modulo n it spans the periodic space.
-inline gsBSplineBasis<real_t> makeR2(const PeriodDesc & d)
+/// Dense evaluation (nRows x u.cols()) of derivative order der, summing the
+/// active functions of B into row (fold>0 ? index mod fold : index).
+inline gsMatrix<real_t> denseEval(const gsBasis<real_t> & B, const gsMatrix<real_t> & u, index_t nRows,
+                                  index_t fold, int der)
 {
-    const index_t n = d.n();
-    const index_t P = (d.p + n) / n + 1;
-    std::vector<real_t> kn;
-    for (index_t k = -P; k <= P; ++k)
-        for (index_t i = 0; i < n; ++i)
-            kn.push_back(d.s[i] + k * d.L());
-    kn.push_back(d.a + (P + 1) * d.L());
-    return gsBSplineBasis<real_t>(gsKnotVector<real_t>(kn, d.p));
-}
-
-/// Dense evaluation (nRows x u.cols()) of derivative order der, summing
-/// the active functions of B into row (fold>0 ? index mod fold : index).
-inline gsMatrix<real_t> denseEval(const gsBasis<real_t> & B,
-                                  const gsMatrix<real_t> & u,
-                                  index_t nRows, index_t fold, int der,
-                                  bool & inRange)
-{
-    inRange = true;
     gsMatrix<real_t> vals;
     gsMatrix<index_t> act;
-    if (0 == der)      B.eval_into(u, vals);
+    std::vector<gsMatrix<real_t> > all;
+    if (0 == der) B.eval_into(u, vals);
     else if (1 == der) B.deriv_into(u, vals);
     else if (2 == der) B.deriv2_into(u, vals);
-    else
-    {
-        std::vector<gsMatrix<real_t> > all;
-        B.evalAllDers_into(u, der, all);
-        vals = all[der];
-    }
+    else { B.evalAllDers_into(u, der, all); vals = all[der]; }
     B.active_into(u, act);
-
     gsMatrix<real_t> out = gsMatrix<real_t>::Zero(nRows, u.cols());
     for (index_t c = 0; c != act.cols(); ++c)
         for (index_t r = 0; r != act.rows(); ++r)
         {
             const index_t idx = fold > 0 ? floorMod(act(r, c), fold) : act(r, c);
-            if (idx < 0 || idx >= nRows)
+            bool repeated = false;
+            for (index_t r2 = 0; fold <= 0 && r2 != r; ++r2) repeated = repeated || act(r2, c) == act(r, c);
+            if (idx < 0 || idx >= nRows || repeated)
             {
-                inRange = false;
-                continue;
+                fail("denseEval: active index " + std::to_string(act(r, c)) + " outside [0,n) or repeated in its column");
+                return out;
             }
             out(idx, c) += vals(r, c);
         }
     return out;
 }
 
-inline std::vector<real_t> uniqueSorted(std::vector<real_t> v, real_t tol = 0)
+/// Folded R1 values (der-th derivative) of the description at U.
+inline gsMatrix<real_t> r1Dense(const PeriodDesc & d, const gsMatrix<real_t> & U, int der = 0)
 {
-    std::sort(v.begin(), v.end());
-    std::vector<real_t> r;
-    for (size_t i = 0; i != v.size(); ++i)
-        if (r.empty() || v[i] - r.back() > tol)
-            r.push_back(v[i]);
-    return r;
+    return denseEval(makeR1(d), U, d.n(), d.n(), der);
 }
 
-/// Sample points of [a,b] (1 x npts): p+1 Gauss points per span of the
-/// breakpoints of d (plus extraBreaks inside [a,b]), the breakpoints
-/// themselves, and points approaching both domain ends.
-inline gsMatrix<real_t> samplePoints(const PeriodDesc & d,
-                                     const std::vector<real_t> & extraBreaks = std::vector<real_t>())
+/// Sample points of [a,b] (1 x npts): p+1 Gauss points per span, the breakpoints of d, and points approaching both ends.
+inline gsMatrix<real_t> samplePoints(const PeriodDesc & d)
 {
-    std::vector<real_t> br(d.s.begin(), d.s.end());
-    br.push_back(d.b);
-    for (size_t i = 0; i != extraBreaks.size(); ++i)
-        if (extraBreaks[i] >= d.a && extraBreaks[i] <= d.b)
-            br.push_back(extraBreaks[i]);
-    br = uniqueSorted(br, 1e-13 * d.scale());
-
+    const std::vector<real_t> br = breakpoints(d);
     gsGaussRule<real_t> gr(d.p + 1);
     gsMatrix<real_t> nodes;
     gsVector<real_t> w;
     gr.mapToAll(br, nodes, w);
-
-    std::vector<real_t> pts;
-    for (index_t i = 0; i != nodes.cols(); ++i)
-        pts.push_back(nodes(0, i));
-    for (size_t i = 0; i != br.size(); ++i)
-        pts.push_back(br[i]);
+    std::vector<real_t> pts(nodes.data(), nodes.data() + nodes.size());
+    pts.insert(pts.end(), br.begin(), br.end());
     const real_t h = (std::min)(br[1] - br[0], br[br.size() - 1] - br[br.size() - 2]);
-    for (int k = 4; k <= 8; ++k)
+    for (index_t k = 4; k <= 8; ++k)
     {
-        const real_t e = h / real_t(1 << k);
-        pts.push_back(d.a + e);
-        pts.push_back(d.b - e);
+        pts.push_back(d.a + h / real_t(1 << k));
+        pts.push_back(d.b - h / real_t(1 << k));
     }
     gsMatrix<real_t> U(1, pts.size());
-    for (size_t i = 0; i != pts.size(); ++i)
-        U(0, i) = pts[i];
+    for (size_t i = 0; i != pts.size(); ++i) U(0, i) = pts[i];
     return U;
 }
 
-inline gsMatrix<real_t> pointMat(real_t x)
-{
-    gsMatrix<real_t> u(1, 1);
-    u(0, 0) = x;
-    return u;
-}
-
-/// Folded R1 values (der-th derivative) of the description at U.
-inline gsMatrix<real_t> r1Dense(const PeriodDesc & d, const gsMatrix<real_t> & U,
-                                int der, bool & ok)
-{
-    const gsBSplineBasis<real_t> r1 = makeR1(d);
-    return denseEval(r1, U, d.n(), d.n(), der, ok);
-}
-
-/// Left limit at b of the folded der-th derivatives: the polynomial of
-/// the last span is interpolated at p+1 interior points and evaluated
-/// exactly at b (for bases whose evaluation at b returns the right limit).
-inline gsMatrix<real_t> denseEvalLeftAtB(const gsBasis<real_t> & B, const PeriodDesc & d,
-                                         index_t nRows, index_t fold, int der)
-{
-    std::vector<real_t> br(d.s.begin(), d.s.end());
-    br.push_back(d.b);
-    br = uniqueSorted(br);
-    const real_t h = br[br.size() - 1] - br[br.size() - 2];
-    const index_t q = d.p + 1;
-    gsMatrix<real_t> X(1, q);
-    for (index_t j = 0; j != q; ++j)
-        X(0, j) = d.b - h * real_t(j + 1) / real_t(q + 1);
-    bool ok;
-    const gsMatrix<real_t> V = denseEval(B, X, nRows, fold, der, ok);
-    gsVector<real_t> wt(q);
-    for (index_t j = 0; j != q; ++j)
-    {
-        real_t w = 1;
-        for (index_t i = 0; i != q; ++i)
-            if (i != j)
-                w *= (d.b - X(0, i)) / (X(0, j) - X(0, i));
-        wt[j] = w;
-    }
-    return V * wt;
-}
-
-// ---------------------------------------------------------------------
-// Comparison helpers (expected input is perturbed when falsifying)
-// ---------------------------------------------------------------------
-
-inline Verdict valuesClose(const gsMatrix<real_t> & got, const gsMatrix<real_t> & expected)
-{
-    if (got.rows() != expected.rows() || got.cols() != expected.cols())
-        return mkBad(0, "shape " + num(got.rows()) + "x" + num(got.cols()) +
-                     " vs " + num(expected.rows()) + "x" + num(expected.cols()));
-    const gsMatrix<real_t> e = perturbed(expected);
-    const real_t err = (got - e).cwiseAbs().maxCoeff();
-    if (!(err <= 1e-12))
-        return mkBad(err, "max |got-expected| = " + num(err));
-    return mkOk(err);
-}
-
-inline Verdict derivsClose(const gsMatrix<real_t> & got, const gsMatrix<real_t> & expected)
-{
-    if (got.rows() != expected.rows() || got.cols() != expected.cols())
-        return mkBad(0, "shape " + num(got.rows()) + "x" + num(got.cols()) +
-                     " vs " + num(expected.rows()) + "x" + num(expected.cols()));
-    const gsMatrix<real_t> e = perturbed(expected);
-    const real_t err = (got - e).cwiseAbs().maxCoeff();
-    const real_t tol = 1e-11 * (std::max)(real_t(1), e.cwiseAbs().maxCoeff());
-    if (!(err <= tol))
-        return mkBad(err, "max |got-expected| = " + num(err) + " > " + num(tol));
-    return mkOk(err);
-}
-
-/// Finite-difference sanity check, entrywise
-/// |fd-deriv| <= max(absTol, relTol*|deriv|).
-inline Verdict fdClose(const gsMatrix<real_t> & fd, const gsMatrix<real_t> & deriv,
-                       real_t absTol, real_t relTol)
-{
-    if (fd.rows() != deriv.rows() || fd.cols() != deriv.cols())
-        return mkBad(0, "shape mismatch");
-    const gsMatrix<real_t> e = perturbed(deriv, 1e-3);
-    real_t worst = 0;
-    for (index_t c = 0; c != e.cols(); ++c)
-        for (index_t r = 0; r != e.rows(); ++r)
-        {
-            const real_t err = math::abs(fd(r, c) - e(r, c));
-            const real_t tol = (std::max)(absTol, relTol * math::abs(e(r, c)));
-            if (!(err <= tol))
-                return mkBad(err, "fd mismatch " + num(err) + " > " + num(tol) +
-                             " at (" + num(r) + "," + num(c) + ")");
-            worst = (std::max)(worst, err);
-        }
-    return mkOk(worst);
-}
-
-/// Central finite differences of order 1 (h=1e-5) or 2 (h=1e-4) of the
-/// folded dense evaluation.
-inline gsMatrix<real_t> fdMatrix(const gsBasis<real_t> & B, const gsMatrix<real_t> & U,
-                                 index_t nRows, index_t fold, int order)
-{
-    const real_t h = (1 == order) ? 1e-5 : 1e-4;
-    bool ok;
-    gsMatrix<real_t> Up = U, Um = U;
-    Up.array() += h;
-    Um.array() -= h;
-    const gsMatrix<real_t> vp = denseEval(B, Up, nRows, fold, 0, ok);
-    const gsMatrix<real_t> vm = denseEval(B, Um, nRows, fold, 0, ok);
-    if (1 == order)
-        return (vp - vm) / (2 * h);
-    const gsMatrix<real_t> v0 = denseEval(B, U, nRows, fold, 0, ok);
-    return (vp - 2 * v0 + vm) / (h * h);
-}
-
-inline Verdict partitionOfUnity(const gsMatrix<real_t> & vals)
-{
-    const real_t target = falsifying() ? real_t(1) + 1e-6 : real_t(1);
-    real_t worst = 0;
-    for (index_t c = 0; c != vals.cols(); ++c)
-        worst = (std::max)(worst, math::abs(vals.col(c).sum() - target));
-    if (!(worst <= 1e-12))
-        return mkBad(worst, "column sum deviates from 1 by " + num(worst));
-    return mkOk(worst);
-}
-
-typedef std::vector<std::pair<gsMatrix<real_t>, gsMatrix<real_t> > > SeamData;
-
-/// D[k] = (order-k derivatives at a, the same at b), k = 0..p-mu+1.
-/// Continuous up to order p-mu, discontinuous at order p-mu+1.
-inline Verdict seamContinuity(const SeamData & D0, short_t p, index_t mu)
-{
-    SeamData D = D0;
-    if (falsifying() && !D.empty() && D[0].second.size() > 0)
-        D[0].second(0, 0) += 1e-6 * (std::max)(real_t(1), D[0].second.cwiseAbs().maxCoeff());
-    const index_t kmax = p - mu + 1;
-    if ((index_t)D.size() < kmax + 1)
-        return mkBad(0, "too few derivative orders");
-    for (index_t k = 0; k <= kmax; ++k)
-    {
-        const real_t scale = (std::max)(real_t(1),
-            (std::max)(D[k].first.cwiseAbs().maxCoeff(), D[k].second.cwiseAbs().maxCoeff()));
-        const real_t jump = (D[k].first - D[k].second).cwiseAbs().maxCoeff();
-        if (k < kmax)
-        {
-            if (!(jump <= 1e-10 * scale))
-                return mkBad(jump, "order " + num(k) + " jump " + num(jump));
-        }
-        else if (!(jump > 1e-6 * scale))
-            return mkBad(jump, "order " + num(k) + " has no jump (" + num(jump) + ")");
-    }
-    return mkOk();
-}
-
-/// Seam data of a folded basis, evaluating b directly (left limit for a
-/// basis whose domain end is b) or by exact extrapolation from the last span.
-inline SeamData seamData(const gsBasis<real_t> & B, const PeriodDesc & d,
-                         index_t nRows, index_t fold, bool extrapolateB)
-{
-    SeamData D;
-    bool ok;
-    for (index_t k = 0; k <= d.p - d.mu() + 1; ++k)
-    {
-        const gsMatrix<real_t> A = denseEval(B, pointMat(d.a), nRows, fold, (int)k, ok);
-        const gsMatrix<real_t> Bv = extrapolateB
-            ? denseEvalLeftAtB(B, d, nRows, fold, (int)k)
-            : denseEval(B, pointMat(d.b), nRows, fold, (int)k, ok);
-        D.push_back(std::make_pair(A, Bv));
-    }
-    return D;
-}
-
-/// Equality of the spaces spanned by the rows of VA (nA x npts) and VB.
-inline Verdict spanEqual(const gsMatrix<real_t> & VA, const gsMatrix<real_t> & VB0)
-{
-    gsMatrix<real_t> VB = VB0;
-    if (falsifying() && VB.size() > 0)
-        VB(0, 0) += 1e-6 * (std::max)(real_t(1), VB.cwiseAbs().maxCoeff());
-    const gsMatrix<real_t> A = VA.transpose(), B = VB.transpose();
-    if (A.rows() < A.cols() || B.rows() < B.cols())
-        return mkBad(0, "fewer sample points than functions");
-    gsMatrix<real_t>::JacobiSVD svdA = A.jacobiSvd(gsEigen::ComputeThinU | gsEigen::ComputeThinV);
-    gsMatrix<real_t>::JacobiSVD svdB = B.jacobiSvd(gsEigen::ComputeThinU | gsEigen::ComputeThinV);
-    const real_t sA = svdA.singularValues()[svdA.singularValues().size() - 1] / svdA.singularValues()[0];
-    const real_t sB = svdB.singularValues()[svdB.singularValues().size() - 1] / svdB.singularValues()[0];
-    if (!(sA > 1e-10))
-        return mkBad(sA, "rank: first system, sigma_min/sigma_max = " + num(sA));
-    if (!(sB > 1e-10))
-        return mkBad(sB, "rank: second system, sigma_min/sigma_max = " + num(sB));
-    const real_t r1 = (B - A * svdA.solve(B)).norm() / B.norm();
-    const real_t r2 = (A - B * svdB.solve(A)).norm() / A.norm();
-    if (!(r1 <= 1e-10))
-        return mkBad(r1, "second space not inside first, relative residual " + num(r1));
-    if (!(r2 <= 1e-10))
-        return mkBad(r2, "first space not inside second, relative residual " + num(r2));
-    return mkOk((std::max)(r1, r2));
-}
-
-/// Every active index lies in [0,n) and none repeats within a column.
-inline Verdict activeUniqueInRange(const gsMatrix<index_t> & act, index_t n)
-{
-    for (index_t c = 0; c != act.cols(); ++c)
-        for (index_t r = 0; r != act.rows(); ++r)
-        {
-            if (act(r, c) < 0 || act(r, c) >= n)
-                return mkBad(0, "index " + num(act(r, c)) + " out of [0," + num(n) + ")");
-            for (index_t r2 = r + 1; r2 != act.rows(); ++r2)
-                if (act(r2, c) == act(r, c))
-                    return mkBad(0, "duplicate index " + num(act(r, c)) + " in column " + num(c));
-        }
-    return mkOk();
-}
-
-/// Vector comparison of knots, tolerance 1e-14*scale; size is compared exactly.
-inline Verdict knotsClose(const std::vector<real_t> & got, const std::vector<real_t> & expected,
-                          real_t scale)
-{
-    const std::vector<real_t> e = perturbedVec(expected);
-    if (got.size() != e.size())
-        return mkBad(0, "knot count " + num(got.size()) + " vs " + num(e.size()) +
-                     ": got " + vecStr(got) + " expected " + vecStr(expected));
-    real_t err = 0;
-    for (size_t i = 0; i != got.size(); ++i)
-        err = (std::max)(err, math::abs(got[i] - e[i]));
-    if (!(err <= 1e-14 * scale))
-        return mkBad(err, "knots differ by " + num(err) + ": got " + vecStr(got) +
-                     " expected " + vecStr(expected));
-    return mkOk(err);
-}
-
-/// Scalar comparison, tolerance 1e-14*scale on the (perturbed) expectation.
-inline Verdict scalarClose(real_t got, real_t expected, real_t scale)
-{
-    const real_t e = falsifying() ? expected + 1e-6 * (std::max)(real_t(1), math::abs(expected))
-                                  : expected;
-    if (!(math::abs(got - e) <= 1e-14 * scale))
-        return mkBad(math::abs(got - e), "got " + num(got) + " expected " + num(expected));
-    return mkOk();
-}
-
-/// Basis under test is periodic with n functions (and, when ghost, m
-/// crossing functions).  Not falsified.
-inline bool guardPeriodic(const gsBSplineBasis<real_t> & b, const PeriodDesc & d, bool ghost)
-{
-    return b.isPeriodic() && b.size() == d.n() &&
-           (!ghost || b.numCrossingFunctions() == d.m());
-}
-
-inline std::string guardMsg(const char * what, const gsBSplineBasis<real_t> & b, const PeriodDesc & d)
-{
-    std::ostringstream os;
-    os << what << ": periodic=" << (b.isPeriodic() ? 1 : 0) << " size=" << b.size()
-       << " expected n=" << d.n();
-    return os.str();
-}
-
-inline std::vector<real_t> knotsOf(const gsBSplineBasis<real_t> & b)
-{
-    const gsKnotVector<real_t> & kv = b.knots();
-    return std::vector<real_t>(kv.begin(), kv.end());
-}
-
-/// Tested basis (fold 0, d.n() rows) against folded R1 at samplePoints(d),
-/// derivative order der (values: valuesClose, der>0: derivsClose).
-inline Verdict basisVsR1(const gsBasis<real_t> & b, const PeriodDesc & d, int der = 0)
+/// The basis (fold 0, d.n() rows) against folded R1 at samplePoints(d), derivative order der.
+inline void checkBasisVsR1(const gsBasis<real_t> & b, const PeriodDesc & d, const std::string & label, int der = 0)
 {
     const gsMatrix<real_t> U = samplePoints(d);
-    bool ok1, ok2;
-    const gsMatrix<real_t> got = denseEval(b, U, d.n(), 0, der, ok1);
-    const gsMatrix<real_t> ref = r1Dense(d, U, der, ok2);
-    if (!ok1)
-        return mkBad(0, "active index outside [0,n)");
-    return 0 == der ? valuesClose(got, ref) : derivsClose(got, ref);
+    checkMatClose(denseEval(b, U, d.n(), 0, der), r1Dense(d, U, der), label + " order " + std::to_string(der),
+                  0 == der ? TOL_VAL : TOL_DER);
 }
 
 // ---------------------------------------------------------------------
-// Snapshot of a basis for refusal tests
+// Refusals: the operation throws std::runtime_error and leaves the object as it was
 // ---------------------------------------------------------------------
 
-struct BasisSnapshot
-{
-    std::vector<real_t> knots;
-    index_t             size;
-    short_t             degree;
-    bool                periodic;
-};
+inline bool sameState(const KV & a, const KV & b) { return a == b && a.numCrossingFunctions() == b.numCrossingFunctions(); }
 
-inline BasisSnapshot snapshot(const gsBSplineBasis<real_t> & b)
+inline bool sameState(const Basis & a, const Basis & b)
 {
-    BasisSnapshot s;
-    s.knots    = knotsOf(b);
-    s.size     = b.size();
-    s.degree   = b.degree();
-    s.periodic = b.isPeriodic();
-    return s;
+    return knotsOf(a.knots()) == knotsOf(b.knots()) && a.size() == b.size() && a.degree() == b.degree() &&
+           a.isPeriodic() == b.isPeriodic();
 }
 
-/// Exact comparison of knots, size, degree and periodicity.
-inline Verdict unchanged(const BasisSnapshot & before0, const gsBSplineBasis<real_t> & after)
+inline bool sameState(const Crv & a, const Crv & b) { return sameState(a.basis(), b.basis()) && a.coefs() == b.coefs(); }
+
+inline bool sameState(const TB & a, const TB & b)
 {
-    BasisSnapshot before = before0;
-    if (falsifying() && !before.knots.empty())
-        before.knots[0] += 1e-6 * (std::max)(real_t(1), math::abs(before.knots[0]));
-    const std::vector<real_t> k = knotsOf(after);
-    if (k != before.knots)
-        return mkBad(0, "knots changed: " + vecStr(before.knots) + " -> " + vecStr(k));
-    if (after.size() != before.size)
-        return mkBad(0, "size changed: " + num(before.size) + " -> " + num(after.size()));
-    if (after.degree() != before.degree)
-        return mkBad(0, "degree changed");
-    if (after.isPeriodic() != before.periodic)
-        return mkBad(0, "periodic flag changed");
-    return mkOk();
+    return a.knots(0) == b.knots(0) && a.knots(1) == b.knots(1) && a.size() == b.size() &&
+           a.degree(0) == b.degree(0) && a.degree(1) == b.degree(1) && a.periodicDirection() == b.periodicDirection();
+}
+
+inline bool sameState(const TG & a, const TG & b) { return sameState(a.basis(), b.basis()) && a.coefs() == b.coefs(); }
+
+/// op(obj) must throw std::runtime_error and leave obj equal to its copy from before.
+template<class T, class F>
+void refuse(T & obj, F op, const std::string & label)
+{
+    const T before(obj);
+    bool threw = false;
+    try { op(obj); }
+    catch (std::runtime_error &) { threw = true; }
+    catch (std::exception & e) { return fail(label + ": threw a different type: " + e.what()); }
+    if (!threw) fail(label + ": did not throw");
+    if (!sameState(before, obj)) fail(label + ": the refused operation changed the object");
 }
 
 // ---------------------------------------------------------------------
 // Operations on period descriptions (expected results of mutations)
 // ---------------------------------------------------------------------
 
-inline index_t countEq(const std::vector<real_t> & s, real_t x)
-{
-    index_t c = 0;
-    for (size_t i = 0; i != s.size(); ++i)
-        if (s[i] == x) ++c;
-    return c;
-}
-
-inline PeriodDesc withTag(PeriodDesc d, const std::string & suffix)
-{
-    d.tag += suffix;
-    return d;
-}
-
-inline void pushMult(std::vector<real_t> & s, real_t x, index_t mult)
-{
-    for (index_t i = 0; i < mult; ++i)
-        s.push_back(x);
-}
-
-inline PeriodDesc opInsert(PeriodDesc d, real_t x)
-{
-    d.s.push_back(x);
-    std::sort(d.s.begin(), d.s.end());
-    return withTag(d, "+ins");
-}
+inline void pushMult(std::vector<real_t> & s, real_t x, index_t mult) { for (index_t i = 0; i < mult; ++i) s.push_back(x); }
+inline PeriodDesc opInsert(PeriodDesc d, real_t x) { d.s.push_back(x); std::sort(d.s.begin(), d.s.end()); return d; }
 
 inline PeriodDesc opRemove(PeriodDesc d, real_t x)
 {
     std::vector<real_t>::iterator it = std::find(d.s.begin(), d.s.end(), x);
-    if (it != d.s.end())
-        d.s.erase(it);
-    return withTag(d, "-rem");
+    if (it != d.s.end()) d.s.erase(it);
+    return d;
+}
+
+/// d with the multiplicity of every breakpoint replaced by f(isSeam, mult).
+inline PeriodDesc opMult(PeriodDesc d, const std::function<index_t(bool, index_t)> & f)
+{
+    std::vector<real_t> s, u = uniqueSorted(d.s);
+    for (size_t j = 0; j != u.size(); ++j) pushMult(s, u[j], f(u[j] == d.a, std::count(d.s.begin(), d.s.end(), u[j])));
+    d.s = s;
+    return d;
 }
 
 inline PeriodDesc opUniformRefine(PeriodDesc d, index_t numKnots, index_t mul)
 {
-    std::vector<real_t> ub(d.s.begin(), d.s.end());
-    ub.push_back(d.b);
-    ub = uniqueSorted(ub);
+    const std::vector<real_t> ub = breakpoints(d);
     for (size_t i = 0; i + 1 < ub.size(); ++i)
-        for (index_t j = 1; j <= numKnots; ++j)
-            pushMult(d.s, ub[i] + (ub[i + 1] - ub[i]) * real_t(j) / real_t(numKnots + 1), mul);
+        for (index_t j = 1; j <= numKnots; ++j) pushMult(d.s, ub[i] + (ub[i + 1] - ub[i]) * real_t(j) / real_t(numKnots + 1), mul);
     std::sort(d.s.begin(), d.s.end());
-    return withTag(d, "+ref");
+    return d;
 }
+
+inline PeriodDesc opDegreeIncrease(PeriodDesc d, index_t i) { d.p = d.p + (short_t)i; return d; }
+inline PeriodDesc opDegreeDecrease(PeriodDesc d, index_t i) { d.p = d.p - (short_t)i; return d; }
 
 inline PeriodDesc opDegreeElevate(PeriodDesc d, index_t i)
 {
-    std::vector<real_t> u = uniqueSorted(d.s), s;
-    for (size_t j = 0; j != u.size(); ++j)
-        pushMult(s, u[j], countEq(d.s, u[j]) + i);
-    d.s = s;
-    d.p = d.p + (short_t)i;
-    return withTag(d, "+de");
+    return opDegreeIncrease(opMult(d, [=](bool, index_t m) { return m + i; }), i);
 }
 
-inline PeriodDesc opDegreeIncrease(PeriodDesc d, index_t i)
-{
-    d.p = d.p + (short_t)i;
-    return withTag(d, "+di");
-}
-
-inline PeriodDesc opDegreeReduce(PeriodDesc d, index_t i)
-{
-    std::vector<real_t> u = uniqueSorted(d.s), s;
-    for (size_t j = 0; j != u.size(); ++j)
-    {
-        const index_t mult = countEq(d.s, u[j]);
-        pushMult(s, u[j], u[j] == d.a ? (std::max)(index_t(1), mult - i)
-                                      : (std::max)(index_t(0), mult - i));
-    }
-    d.s = s;
-    d.p = d.p - (short_t)i;
-    return withTag(d, "-dr");
-}
-
-inline PeriodDesc opDegreeDecrease(PeriodDesc d, index_t i)
-{
-    d.p = d.p - (short_t)i;
-    return withTag(d, "-dd");
-}
-
+/// Multiplicity lowered by i, but never below one at the seam.
 inline PeriodDesc opElevateContinuity(PeriodDesc d, index_t i)
 {
-    std::vector<real_t> u = uniqueSorted(d.s), s;
-    for (size_t j = 0; j != u.size(); ++j)
-    {
-        const index_t mult = countEq(d.s, u[j]);
-        pushMult(s, u[j], u[j] == d.a ? (std::max)(index_t(1), mult - i)
-                                      : (std::max)(index_t(0), mult - i));
-    }
-    d.s = s;
-    return withTag(d, "+ec");
+    return opMult(d, [=](bool seam, index_t m) { return (std::max)(index_t(seam), m - i); });
 }
+
+inline PeriodDesc opDegreeReduce(PeriodDesc d, index_t i) { return opDegreeDecrease(opElevateContinuity(d, i), i); }
 
 inline PeriodDesc opReduceContinuity(PeriodDesc d, index_t i)
 {
-    std::vector<real_t> u = uniqueSorted(d.s), s;
-    for (size_t j = 0; j != u.size(); ++j)
-    {
-        const index_t mult = countEq(d.s, u[j]);
-        pushMult(s, u[j], u[j] == d.a ? (std::min)(index_t(d.p), mult + i)
-                                      : (std::min)(index_t(d.p) + 1, mult + i));
-    }
-    d.s = s;
-    return withTag(d, "-rc");
+    const index_t p = d.p;
+    return opMult(d, [=](bool seam, index_t m) { return (std::min)(seam ? p : p + 1, m + i); });
 }
 
-/// Walks the distinct breakpoints in (a,b): removes knotRemove (all
-/// copies), keeps knotSkip, and repeats.
-inline PeriodDesc opCoarsen(PeriodDesc d, index_t knotRemove, index_t knotSkip = 1)
+/// Removes every other unique inner breakpoint (all its copies), starting with the first.
+inline PeriodDesc opCoarsen(PeriodDesc d)
 {
-    std::vector<real_t> u = uniqueSorted(d.s), inner, gone;
-    for (size_t j = 0; j != u.size(); ++j)
-        if (u[j] != d.a)
-            inner.push_back(u[j]);
-    size_t i = 0;
-    while (i < inner.size())
-    {
-        for (index_t c = 0; c != knotRemove && i < inner.size(); ++c, ++i)
-            gone.push_back(inner[i]);
-        i += knotSkip;
-    }
-    std::vector<real_t> s;
+    std::vector<real_t> inner, s;
+    const std::vector<real_t> u = uniqueSorted(d.s);
+    for (size_t j = 1; j < u.size(); j += 2)
+        inner.push_back(u[j]);
     for (size_t j = 0; j != d.s.size(); ++j)
-        if (std::find(gone.begin(), gone.end(), d.s[j]) == gone.end())
+        if (std::find(inner.begin(), inner.end(), d.s[j]) == inner.end())
             s.push_back(d.s[j]);
     d.s = s;
-    return withTag(d, "-co");
+    return d;
 }
 
 inline PeriodDesc opReverse(PeriodDesc d)
@@ -755,155 +350,78 @@ inline PeriodDesc opReverse(PeriodDesc d)
     std::vector<real_t> s, rest;
     pushMult(s, d.a, d.mu());
     for (size_t j = 0; j != d.s.size(); ++j)
-        if (d.s[j] != d.a)
-            rest.push_back(d.a + d.b - d.s[j]);
+        if (d.s[j] != d.a) rest.push_back(d.a + d.b - d.s[j]);
     std::sort(rest.begin(), rest.end());
     s.insert(s.end(), rest.begin(), rest.end());
     d.s = s;
-    return withTag(d, "rev");
+    return d;
 }
 
 // ---------------------------------------------------------------------
 // Cases
 // ---------------------------------------------------------------------
 
-inline PeriodDesc mkDesc(const std::string & tag, short_t p, real_t a, real_t b,
-                         const std::vector<real_t> & s)
+inline PeriodDesc mkDesc(const std::string & tag, short_t p, real_t a, real_t b, const std::vector<real_t> & s)
 {
     PeriodDesc d;
     d.tag = tag; d.p = p; d.a = a; d.b = b; d.s = s;
     return d;
 }
 
-inline std::vector<real_t> vec(const real_t * v, size_t k)
+inline std::string tagPN(const std::string & prefix, int p, index_t N)
 {
-    return std::vector<real_t>(v, v + k);
+    return prefix + "P" + std::to_string(p) + "N" + std::to_string(N);
 }
 
-inline std::string tagPN(const char * prefix, int p, int N)
-{
-    std::ostringstream os;
-    os << prefix << "P" << p << "N" << N;
-    return os.str();
-}
-
-inline PeriodDesc caseC2u(short_t p, index_t N)
-{
-    std::vector<real_t> s;
-    for (index_t i = 0; i != N; ++i)
-        s.push_back(real_t(i) / real_t(N));
-    return mkDesc(tagPN("C2u", p, (int)N), p, 0, 1, s);
-}
-
-inline PeriodDesc caseC2a()
-{
-    std::vector<real_t> s;
-    for (int i = 0; i != 4; ++i)
-        s.push_back(-1 + real_t(i) * 7 / 8);
-    return mkDesc("C2a", 2, -1, 2.5, s);
-}
-
-inline PeriodDesc caseC3n()
-{
-    const real_t v[] = {0, .5, 1.5, 2, 3, 3.5};
-    return mkDesc("C3n", 2, 0, 4, vec(v, 6));
-}
-
-inline PeriodDesc caseC3y()
-{
-    const real_t v[] = {0, .5, 1.5, 2.5, 3, 3.5};
-    return mkDesc("C3y", 2, 0, 4, vec(v, 6));
-}
-
-inline PeriodDesc caseC4i()
-{
-    const real_t v[] = {0, 1, 1, 2, 3};
-    return mkDesc("C4i", 2, 0, 4, vec(v, 5));
-}
-
-inline PeriodDesc caseC4o()
-{
-    const real_t v[] = {0, 1, 2, 3, 3, 4, 5};
-    return mkDesc("C4o", 2, 0, 6, vec(v, 7));
-}
-
-inline PeriodDesc caseE2()
-{
-    const real_t v[] = {0, 0, .25, .25, .5, .5, .75, .75};
-    return mkDesc("E2", 3, 0, 1, vec(v, 8));
-}
-
-inline PeriodDesc caseC5a()
-{
-    const real_t v[] = {0, .5};
-    return mkDesc("C5a", 3, 0, 1, vec(v, 2));
-}
-
-inline PeriodDesc caseC5b()
-{
-    const real_t v[] = {0, 1, 2};
-    return mkDesc("C5b", 3, 0, 3, vec(v, 3));
-}
-
-/// Clamped conversion: p copies of 0 followed by i/N, i=1..N-1.
-inline PeriodDesc caseC1k(short_t p, index_t N)
-{
-    std::vector<real_t> s(p, real_t(0));
-    for (index_t i = 1; i != N; ++i)
-        s.push_back(real_t(i) / real_t(N));
-    return mkDesc(tagPN("C1k", p, (int)N), p, 0, 1, s);
-}
-
-inline PeriodDesc caseC1kL4(short_t p)
-{
-    std::vector<real_t> s(p, real_t(0));
-    s.push_back(1); s.push_back(2); s.push_back(3);
-    std::ostringstream os;
-    os << "C1kL4P" << p;
-    return mkDesc(os.str(), p, 0, 4, s);
-}
-
-/// From-scratch constructor: i/N with multiplicity mult.
+/// From-scratch constructor: breakpoints i/N on [0,1) with multiplicity mult.
 inline PeriodDesc caseC1c(short_t p, index_t N, index_t mult = 1)
 {
     std::vector<real_t> s;
-    for (index_t i = 0; i != N; ++i)
-        pushMult(s, real_t(i) / real_t(N), mult);
-    std::string tag = tagPN("C1c", p, (int)N);
-    if (mult != 1)
-        tag += "M" + num(mult);
-    return mkDesc(tag, p, 0, 1, s);
+    for (index_t i = 0; i != N; ++i) pushMult(s, real_t(i) / real_t(N), mult);
+    return mkDesc(tagPN("C1c", p, N) + (1 == mult ? "" : "M" + std::to_string(mult)), p, 0, 1, s);
+}
+
+/// Uniform description of a conversion of stretched knots.
+inline PeriodDesc caseC2u(short_t p, index_t N)
+{
+    PeriodDesc d = caseC1c(p, N);
+    d.tag = tagPN("C2u", p, N);
+    return d;
+}
+
+inline PeriodDesc caseC2a() { return mkDesc("C2a", 2, -1, 2.5, {-1, -.125, .75, 1.625}); }
+inline PeriodDesc caseC3n() { return mkDesc("C3n", 2, 0, 4, {0, .5, 1.5, 2, 3, 3.5}); }
+inline PeriodDesc caseC3y() { return mkDesc("C3y", 2, 0, 4, {0, .5, 1.5, 2.5, 3, 3.5}); }
+inline PeriodDesc caseC4i() { return mkDesc("C4i", 2, 0, 4, {0, 1, 1, 2, 3}); }
+inline PeriodDesc caseC4o() { return mkDesc("C4o", 2, 0, 6, {0, 1, 2, 3, 3, 4, 5}); }
+inline PeriodDesc caseE2()  { return mkDesc("E2", 3, 0, 1, {0, 0, .25, .25, .5, .5, .75, .75}); }
+/// Too few functions for a periodic basis.
+inline PeriodDesc caseC5a() { return mkDesc("C5a", 3, 0, 1, {0, .5}); }
+inline PeriodDesc caseC5b() { return mkDesc("C5b", 3, 0, 3, {0, 1, 2}); }
+
+/// Conversion of a clamped knot vector on [0,L] with N spans: p copies of 0 followed by L*i/N, i=1..N-1.
+inline PeriodDesc caseC1k(short_t p, index_t N, real_t L = 1)
+{
+    std::vector<real_t> s(p, real_t(0));
+    for (index_t i = 1; i != N; ++i) s.push_back(L * real_t(i) / real_t(N));
+    return mkDesc(tagPN("C1k", p, N) + (1 == L ? "" : "L" + std::to_string((int)L)), p, 0, L, s);
+}
+
+/// The uniform families (p,N) in {1,2,3}x{4,8} and (4,8): C2u, or C1c (from-scratch constructor) if fromScratch.
+inline std::vector<PeriodDesc> uniformCases(bool fromScratch)
+{
+    std::vector<PeriodDesc> c;
+    const int pn[7][2] = {{1, 4}, {2, 4}, {3, 4}, {1, 8}, {2, 8}, {3, 8}, {4, 8}};
+    for (index_t i = 0; i != 7; ++i)
+        c.push_back(fromScratch ? caseC1c((short_t)pn[i][0], pn[i][1]) : caseC2u((short_t)pn[i][0], pn[i][1]));
+    return c;
 }
 
 inline std::vector<PeriodDesc> constructibleCases()
 {
-    std::vector<PeriodDesc> c;
-    const int pn[7][2] = {{1,4},{2,4},{3,4},{1,8},{2,8},{3,8},{4,8}};
-    for (int i = 0; i != 7; ++i)
-        c.push_back(caseC2u((short_t)pn[i][0], pn[i][1]));
-    c.push_back(caseC2a());
-    c.push_back(caseC3n());
-    c.push_back(caseC3y());
-    c.push_back(caseC4i());
-    c.push_back(caseC4o());
-    c.push_back(caseE2());
-    return c;
-}
-
-inline std::vector<PeriodDesc> c2uCases()
-{
-    std::vector<PeriodDesc> all = constructibleCases(), c;
-    for (size_t i = 0; i != 7; ++i)
-        c.push_back(all[i]);
-    return c;
-}
-
-inline std::vector<PeriodDesc> c1cCases()
-{
-    std::vector<PeriodDesc> c;
-    const int pn[7][2] = {{1,4},{2,4},{3,4},{1,8},{2,8},{3,8},{4,8}};
-    for (int i = 0; i != 7; ++i)
-        c.push_back(caseC1c((short_t)pn[i][0], pn[i][1]));
+    std::vector<PeriodDesc> c = uniformCases(false);
+    const PeriodDesc more[] = {caseC2a(), caseC3n(), caseC3y(), caseC4i(), caseC4o(), caseE2()};
+    c.insert(c.end(), more, more + 6);
     return c;
 }
 
@@ -912,51 +430,75 @@ inline std::vector<PeriodDesc> c1kCases()
     std::vector<PeriodDesc> c;
     for (short_t p = 1; p <= 4; ++p)
     {
-        c.push_back(caseC1k(p, 4));
-        c.push_back(caseC1k(p, 8));
+        c.push_back(caseC1k(p, 4)); c.push_back(caseC1k(p, 8)); c.push_back(caseC1k(p, 4, 4));
     }
-    for (short_t p = 1; p <= 4; ++p)
-        c.push_back(caseC1kL4(p));
     return c;
 }
 
-/// Non-periodic clamped quadratic basis on [0,.25,.5,.75,1].
-inline gsKnotVector<real_t> c6Knots()
-{
-    const real_t v[] = {0, 0, 0, .25, .5, .75, 1, 1, 1};
-    return gsKnotVector<real_t>(vec(v, 9), 2);
-}
-
-inline gsBSplineBasis<real_t> makeC6()
-{
-    return gsBSplineBasis<real_t>(c6Knots());
-}
+/// Non-periodic clamped quadratic knots on [0,.25,.5,.75,1].
+inline KV c6Knots() { return KV(std::vector<real_t>{0, 0, 0, .25, .5, .75, 1, 1, 1}, 2); }
 
 // ---------------------------------------------------------------------
-// Test drivers
+// Curves and tensor products: n reduced rows, one clamped direction
 // ---------------------------------------------------------------------
 
-/// Runs f on every case; exceptions become failure text.  Returns the
-/// concatenated failures ("" if none).
-inline std::string runCases(const std::vector<PeriodDesc> & cases,
-                            const std::function<std::string(const PeriodDesc &)> & f)
+const real_t  PI  = 3.14159265358979323846;
+/// Number of functions of the clamped, non-periodic direction of the tensor cases.
+const index_t NNP = 5;
+
+/// Clamped quadratic knot vector of the non-periodic direction, NNP functions.
+inline KV npKnots() { return KV(std::vector<real_t>{0, 0, 0, 0.25, 0.5, 1, 1, 1}, 2); }
+
+/// n reduced rows of a generic closed planar curve.
+inline gsMatrix<real_t> crvCoefs(const PeriodDesc & d)
 {
-    std::string fails;
-    for (size_t i = 0; i != cases.size(); ++i)
-    {
-        std::string w;
-        try { w = f(cases[i]); }
-        catch (std::exception & e) { w = std::string("exception: ") + e.what(); }
-        if (!w.empty())
-            fails += cases[i].tag + ": " + w + "; ";
-    }
-    return fails;
+    gsMatrix<real_t> c(d.n(), 2);
+    for (index_t j = 0; j != d.n(); ++j)
+        c.row(j) << math::cos(2 * PI * real_t(j) / real_t(d.n())) + real_t(0.1) * j * j,
+                    math::sin(2 * PI * real_t(j) / real_t(d.n())) - real_t(0.05) * j;
+    return c;
 }
 
-/// Diagnostic of a verdict: empty iff ok.
-inline std::string whyOf(const Verdict & v)
+/// Rows 0..n-1 of cn followed by m ghost rows, row n+j equal to row j.
+inline gsMatrix<real_t> expandRows(const gsMatrix<real_t> & cn, index_t n, index_t m)
 {
-    return v.ok ? std::string() : (v.why.empty() ? std::string("failed") : v.why);
+    gsMatrix<real_t> e(n + m, cn.cols());
+    for (index_t i = 0; i != n + m; ++i) e.row(i) = cn.row(i % n);
+    return e;
+}
+
+/// Reference: x(u) = sum_i c_{i mod n} B^{R1}_i(u), geoDim x npts, der-th derivative.
+inline gsMatrix<real_t> curveRef(const PeriodDesc & d, const gsMatrix<real_t> & cn, const gsMatrix<real_t> & U,
+                                 int der = 0)
+{
+    return cn.transpose() * r1Dense(d, U, der);
+}
+
+/// Periodic curve on the stretched knots of d with the n reduced rows cn.
+inline Crv makeCurve(const PeriodDesc & d, const gsMatrix<real_t> & cn) { return Crv(convert(d), cn); }
+
+/// Direction 0 runs fastest: periodic direction 0 gives iper + inp*nper, periodic direction 1 gives inp + iper*nnp.
+inline index_t gidx(int dir, index_t iper, index_t inp, index_t nper, index_t nnp)
+{
+    return 0 == dir ? iper + inp * nper : inp + iper * nnp;
+}
+
+/// Periodic tensor basis of d, periodic in direction dir, clamped npKnots() otherwise.
+inline TB makeTB(const PeriodDesc & d, int dir)
+{
+    TB tb = (0 == dir) ? TB(stretchedKV(d), npKnots()) : TB(npKnots(), stretchedKV(d));
+    tb.setPeriodic(dir);
+    return tb;
+}
+
+/// (n+m) slices along the periodic direction, ghost slice n+j equal to slice j.
+inline gsMatrix<real_t> expandTG(const gsMatrix<real_t> & cn, const PeriodDesc & d, int dir)
+{
+    const index_t n = d.n(), m = d.m();
+    gsMatrix<real_t> e((n + m) * NNP, cn.cols());
+    for (index_t ip = 0; ip != n + m; ++ip)
+        for (index_t iq = 0; iq != NNP; ++iq) e.row(gidx(dir, ip, iq, n + m, NNP)) = cn.row(gidx(dir, ip % n, iq, n, NNP));
+    return e;
 }
 
 } // namespace periodic_test

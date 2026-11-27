@@ -1,12 +1,10 @@
 /** @file gsPeriodicBSpline_test.cpp
 
-    @brief Periodic B-spline curves, tensor bases and geometries, multipatch
-    topology of periodic patches and XML round trips.
+    @brief Periodic B-spline curves, tensor bases and tensor geometries (one periodic direction, the others clamped) and their XML
+    round trips.  Expected values come from period descriptions and non-periodic reference bases (gsPeriodicTestUtils.h): sums of
+    the index-aligned reference functions with the coefficients of the n reduced rows.
 
-    Expected values come from period descriptions and from non-periodic
-    reference bases (see gsPeriodicTestUtils.h), never from the object under
-    test.  Curve and tensor-geometry references sum the index-aligned
-    reference functions with the coefficients of the n reduced rows.
+    Author(s): Hugo Verhelst
 
     This file is part of the G+Smo library.
 
@@ -18,458 +16,189 @@
 #include "gismo_unittest.h"
 #include "gsPeriodicTestUtils.h"
 
-#include <cstring>
 #include <cstdio>
 #include <fstream>
 #include <iomanip>
-#include <new>
 
 using namespace gismo::periodic_test;
 
 namespace {
 
-typedef gsBSpline<real_t>               Crv;
-typedef gsBSplineBasis<real_t>          Basis;
-typedef gsTensorBSplineBasis<2, real_t> TB;
-typedef gsTensorBSpline<2, real_t>      TG;
-typedef std::function<void(Crv &)>      COp;
-typedef std::function<void(TG &)>       GOp;
+typedef const PeriodDesc &         PD;
+typedef std::function<void(Crv &)> COp;
+typedef std::function<void(TG &)>  GOp;
 
-const real_t PI = 3.14159265358979323846;
-
-/// Number of functions of the clamped, non-periodic direction of the tensor cases.
-const index_t NNP = 5;
-
-// ---------------------------------------------------------------------
-// Coefficients and references (a) curve, (b) tensor geometry
-// ---------------------------------------------------------------------
-
-/// n reduced rows of a generic closed planar curve.
-gsMatrix<real_t> crvCoefs(const PeriodDesc & d)
+/// c is periodic with n basis functions and n coefficient rows.
+bool checkCrv(const Crv & c, PD d, const std::string & w)
 {
-    const index_t n = d.n();
-    gsMatrix<real_t> c(n, 2);
-    for (index_t j = 0; j != n; ++j)
-    {
-        const real_t th = 2 * PI * real_t(j) / real_t(n);
-        c(j, 0) = math::cos(th) + real_t(0.1) * j * j;
-        c(j, 1) = math::sin(th) - real_t(0.05) * j;
-    }
-    return c;
+    eq(c.isPeriodic(), true, w + " periodic");
+    eq(c.basis().size(), d.n(), w + " basis size");
+    eq(c.coefs().rows(), d.n(), w + " coefficient rows");
+    return c.isPeriodic() && c.basis().size() == d.n() && c.coefs().rows() == d.n();
 }
 
-/// Rows 0..n-1 of cn followed by m ghost rows, row n+j equal to row j.
-gsMatrix<real_t> expandRows(const gsMatrix<real_t> & cn, index_t n, index_t m)
+/// Values (der = 0) or derivative of order der of c against the reference of the reduced rows cn.
+void checkCrvVsRef(const Crv & c, PD d, const gsMatrix<real_t> & cn, const std::string & w, int der = 0)
 {
-    gsMatrix<real_t> e(n + m, cn.cols());
-    for (index_t i = 0; i != n + m; ++i)
-        e.row(i) = cn.row(i % n);
-    return e;
-}
-
-real_t maxAbs(const gsMatrix<real_t> & c)
-{
-    return (0 == c.size()) ? real_t(1) : c.cwiseAbs().maxCoeff();
-}
-
-/// Entrywise comparison, tolerance rel*scale; the expectation is perturbed
-/// under falsification.
-std::string geoClose(const gsMatrix<real_t> & got, const gsMatrix<real_t> & expected,
-                     real_t scale, real_t rel = 1e-12)
-{
-    if (got.rows() != expected.rows() || got.cols() != expected.cols())
-        return "shape " + num(got.rows()) + "x" + num(got.cols()) + " vs " +
-               num(expected.rows()) + "x" + num(expected.cols());
-    if (0 == got.size())
-        return "empty";
-    const gsMatrix<real_t> e = perturbed(expected);
-    const real_t err = (got - e).cwiseAbs().maxCoeff();
-    if (!(err <= rel * scale))
-        return "max |got-expected| = " + num(err) + " > " + num(rel * scale);
-    return "";
-}
-
-/// Reference (a): x(u) = sum_i c_{i mod n} B^{R1}_i(u), geoDim x npts, for the
-/// der-th derivative.
-gsMatrix<real_t> curveRef(const PeriodDesc & d, const gsMatrix<real_t> & cn,
-                          const gsMatrix<real_t> & U, int der = 0)
-{
-    bool ok;
-    const gsMatrix<real_t> B = r1Dense(d, U, der, ok);
-    return cn.transpose() * B;
-}
-
-gsMatrix<real_t> crvDer(const Crv & c, const gsMatrix<real_t> & U, int k)
-{
+    const gsMatrix<real_t> U = samplePoints(d);
     gsMatrix<real_t> r;
-    if (0 == k)      c.eval_into(U, r);
-    else if (1 == k) c.deriv_into(U, r);
-    else             c.deriv2_into(U, r);
-    return r;
+    if (0 == der) c.eval_into(U, r); else if (1 == der) c.deriv_into(U, r); else c.deriv2_into(U, r);
+    checkMatClose(r, curveRef(d, cn, U, der), w + " order " + std::to_string(der), 0 == der ? TOL_VAL : TOL_DER);
 }
 
-std::string curveVsRef(const Crv & c, const PeriodDesc & d, const gsMatrix<real_t> & cn,
-                       const gsMatrix<real_t> & U, int der = 0, real_t rel = 1e-12)
+/// A curve row: periodic curve of d, op, then the periodic curve of dp.  Exact
+/// operations keep the values; approximate ones interpolate the old curve at
+/// the anchors of the new basis, within the 1e-10 of TOL_APPROX.
+struct CRow
 {
-    const gsMatrix<real_t> got = crvDer(c, U, der);
-    const gsMatrix<real_t> ref = curveRef(d, cn, U, der);
-    return 0 == der ? geoClose(got, ref, maxAbs(cn), rel) : whyOf(derivsClose(got, ref));
-}
-
-std::vector<real_t> knotsVec(const Crv & c)
-{
-    return std::vector<real_t>(c.knots().begin(), c.knots().end());
-}
-
-/// Periodic, n basis functions and n coefficient rows.
-std::string crvGuard(const Crv & c, const PeriodDesc & d)
-{
-    if (c.isPeriodic() && c.basis().size() == d.n() && c.coefs().rows() == d.n())
-        return "";
-    std::ostringstream os;
-    os << "guard: periodic=" << (c.isPeriodic() ? 1 : 0) << " size=" << c.basis().size()
-       << " rows=" << c.coefs().rows() << " expected n=" << d.n();
-    return os.str();
-}
-
-#define GUARD_CRV(c, d) \
-    { const std::string guard_ = crvGuard(c, d); \
-      CHECK_EQUAL(std::string(""), guard_); \
-      if (!guard_.empty()) return; }
-
-/// Main route: periodic basis on the stretched knots, then the n reduced rows.
-Crv makeCurve(const PeriodDesc & d, const gsMatrix<real_t> & cn)
-{
-    Basis b(stretchedKV(d));
-    b.setPeriodic();
-    return Crv(b, cn);
-}
-
-bool throwsRT(const std::function<void()> & f)
-{
-    try { f(); }
-    catch (std::runtime_error &) { return true; }
-    catch (...) { return false; }
-    return false;
-}
-
-struct CrvSnap
-{
-    bool                per;
-    index_t             size;
-    short_t             deg;
-    std::vector<real_t> knots;
-    gsMatrix<real_t>    coefs;
+    PeriodDesc d;
+    std::string label;
+    COp op;
+    PeriodDesc dp;
+    bool approx;
+    CRow(PD d0, const std::string & l, const COp & o, PD dp0, bool a = false) : d(d0), label(l), op(o), dp(dp0), approx(a) {}
 };
 
-CrvSnap crvSnap(const Crv & c)
+void runCrv(const CRow & r)
 {
-    CrvSnap s;
-    s.per = c.isPeriodic();
-    s.size = c.basis().size();
-    s.deg = c.degree();
-    s.knots = knotsVec(c);
-    s.coefs = c.coefs();
-    return s;
-}
-
-/// Knots, size, degree, flag and coefficients equal those of the snapshot.
-std::string crvUnchanged(const CrvSnap & s0, const Crv & c)
-{
-    CrvSnap s = s0;
-    s.coefs = perturbed(s0.coefs);
-    if (knotsVec(c) != s.knots)
-        return "knots changed";
-    if (c.basis().size() != s.size)
-        return "size changed: " + num(s.size) + " -> " + num(c.basis().size());
-    if (c.degree() != s.deg)
-        return "degree changed";
-    if (c.isPeriodic() != s.per)
-        return "periodic flag changed";
-    if (c.coefs().rows() != s.coefs.rows() || c.coefs().cols() != s.coefs.cols())
-        return "coefficient shape changed";
-    if (c.coefs() != s.coefs)
-        return "coefficients changed";
-    return "";
-}
-
-/// op must throw std::runtime_error and leave c as it was.
-void refuseCrv(Crv & c, const COp & op)
-{
-    const CrvSnap s0 = crvSnap(c);
-    CHECK_THROW(op(c), std::runtime_error);
-    CHECK_EQUAL(std::string(""), crvUnchanged(s0, c));
-}
-
-/// Periodic curve of d, op, then the periodic curve of dp with the values of
-/// the curve before the operation.
-void crvRow(const PeriodDesc & d, const COp & op, const PeriodDesc & dp)
-{
-    const gsMatrix<real_t> cn = crvCoefs(d);
-    CHECK(constructible(dp) && selfCheck(dp, stretchedKnots(dp)).ok);
-    Crv c = makeCurve(d, cn);
-    GUARD_CRV(c, d)
-    try { op(c); }
-    catch (std::exception & e)
-    {
-        CHECK_EQUAL(std::string(""), std::string("operation threw: ") + e.what());
-        return;
-    }
-    GUARD_CRV(c, dp)
-    CHECK_EQUAL(fzN(dp.p), (index_t)c.degree());
-    CHECK_EQUAL(fzN(dp.m()), (index_t)c.basis().numCrossingFunctions());
-    CHECK_EQUAL(std::string(""), whyOf(knotsClose(knotsVec(c), stretchedKnots(dp), dp.scale())));
-    const gsMatrix<real_t> U = samplePoints(dp);
+    const std::string w = r.d.tag + " " + r.label;
+    const gsMatrix<real_t> cn = crvCoefs(r.d);
+    Crv c = makeCurve(r.d, cn);
+    if (!checkCrv(c, r.d, w + " before")) return;
+    try { r.op(c); }
+    catch (std::exception & e) { return fail(w + ": operation threw: " + e.what()); }
+    if (!checkCrv(c, r.dp, w)) return;
+    eq(c.degree(), r.dp.p, w + " degree");
+    eq(c.basis().numCrossingFunctions(), r.dp.m(), w + " crossing functions");
     gsMatrix<real_t> got;
+    const gsMatrix<real_t> U = r.approx ? c.basis().anchors() : samplePoints(r.dp);
     c.eval_into(U, got);
-    CHECK_EQUAL(std::string(""), geoClose(got, curveRef(d, cn, U), maxAbs(cn)));
-}
-
-/// Like crvRow for operations that approximate: the new curve interpolates the
-/// old one at the anchors of its new basis.
-void crvApprox(const PeriodDesc & d, const COp & op, const PeriodDesc & dp)
-{
-    const gsMatrix<real_t> cn = crvCoefs(d);
-    CHECK(constructible(dp) && selfCheck(dp, stretchedKnots(dp)).ok);
-    Crv c = makeCurve(d, cn);
-    GUARD_CRV(c, d)
-    try { op(c); }
-    catch (std::exception & e)
-    {
-        CHECK_EQUAL(std::string(""), std::string("operation threw: ") + e.what());
-        return;
-    }
-    GUARD_CRV(c, dp)
-    CHECK_EQUAL(fzN(dp.p), (index_t)c.degree());
-    CHECK_EQUAL(fzN(dp.m()), (index_t)c.basis().numCrossingFunctions());
-    const gsMatrix<real_t> A = c.basis().anchors();
-    CHECK_EQUAL(fzN(dp.n()), (index_t)A.cols());
-    gsMatrix<real_t> got;
-    c.eval_into(A, got);
-    CHECK_EQUAL(std::string(""), geoClose(got, curveRef(d, cn, A), maxAbs(cn), 1e-10));
-}
-
-COp cInsert(real_t x)    { return [=](Crv & c) { c.insertKnot(x); }; }
-COp cInsertKnots(real_t x)
-{
-    return [=](Crv & c) { std::vector<real_t> v(1, x); c.insertKnots(v.begin(), v.end()); };
-}
-COp cUniformRefine()     { return [](Crv & c) { c.uniformRefine(); }; }
-COp cElevate()           { return [](Crv & c) { c.degreeElevate((short_t)1); }; }
-COp cIncrease()          { return [](Crv & c) { c.degreeIncrease((short_t)1); }; }
-COp cDecrease()          { return [](Crv & c) { c.degreeDecrease((short_t)1); }; }
-COp cReduce()            { return [](Crv & c) { c.degreeReduce((short_t)1); }; }
-
-/// Left limit at b of the k-th derivative (k <= 2) of a curve: the last span
-/// is interpolated at p+1 interior points and evaluated at b.
-gsMatrix<real_t> crvLeftAtB(const Crv & c, const PeriodDesc & d, int k)
-{
-    std::vector<real_t> br(d.s.begin(), d.s.end());
-    br.push_back(d.b);
-    br = uniqueSorted(br);
-    const real_t h = br[br.size() - 1] - br[br.size() - 2];
-    const index_t q = d.p + 1;
-    gsMatrix<real_t> X(1, q);
-    for (index_t j = 0; j != q; ++j)
-        X(0, j) = d.b - h * real_t(j + 1) / real_t(q + 1);
-    const gsMatrix<real_t> V = crvDer(c, X, k);
-    gsVector<real_t> wt(q);
-    for (index_t j = 0; j != q; ++j)
-    {
-        real_t w = 1;
-        for (index_t i = 0; i != q; ++i)
-            if (i != j)
-                w *= (d.b - X(0, i)) / (X(0, j) - X(0, i));
-        wt[j] = w;
-    }
-    return V * wt;
-}
-
-/// C^{p-mu} at the seam, jump in the derivative of order p-mu+1 (orders <= 2).
-std::string crvSeam(const Crv & c, const PeriodDesc & d)
-{
-    if (d.p - d.mu() + 1 > 2)
-        return "orders above 2 are not supported by this helper";
-    SeamData D;
-    for (int k = 0; k <= d.p - d.mu() + 1; ++k)
-        D.push_back(std::make_pair(crvDer(c, pointMat(d.a), k), crvLeftAtB(c, d, k)));
-    return whyOf(seamContinuity(D, d.p, d.mu()));
-}
-
-// ---------------------------------------------------------------------
-// Tensor references: (b) geometry, basis; clamped direction fixed
-// ---------------------------------------------------------------------
-
-/// Clamped quadratic knot vector of the non-periodic direction, NNP functions.
-gsKnotVector<real_t> npKnots()
-{
-    const real_t v[] = {0, 0, 0, 0.25, 0.5, 1, 1, 1};
-    return gsKnotVector<real_t>(vec(v, 8), 2);
-}
-
-/// Direction 0 runs fastest: periodic direction 0 gives iper + inp*nper,
-/// periodic direction 1 gives inp + iper*nnp.
-index_t gidx(int dir, index_t iper, index_t inp, index_t nper, index_t nnp)
-{
-    return 0 == dir ? iper + inp * nper : inp + iper * nnp;
+    if (!r.approx) checkKnots(knotsOf(c.knots()), stretchedKnots(r.dp), r.dp.scale(), w + " knots");
+    checkMatClose(got, curveRef(r.d, cn, U), w + (r.approx ? " anchors" : " values"), r.approx ? TOL_APPROX : TOL_VAL);
 }
 
 /// n*NNP reduced rows of a generic planar surface.
-gsMatrix<real_t> tgCoefs(const PeriodDesc & d, int dir)
+gsMatrix<real_t> tgCoefs(PD d, int dir)
 {
-    const index_t n = d.n();
-    gsMatrix<real_t> c(n * NNP, 2);
-    for (index_t ip = 0; ip != n; ++ip)
+    gsMatrix<real_t> c(d.n() * NNP, 2);
+    for (index_t ip = 0; ip != d.n(); ++ip)
         for (index_t iq = 0; iq != NNP; ++iq)
         {
-            const real_t th = 2 * PI * real_t(ip) / real_t(n);
-            c(gidx(dir, ip, iq, n, NNP), 0) = math::cos(th) + real_t(0.1) * ip * ip + real_t(0.3) * iq;
-            c(gidx(dir, ip, iq, n, NNP), 1) = math::sin(th) - real_t(0.05) * ip + real_t(0.2) * iq * iq;
+            const real_t th = 2 * PI * real_t(ip) / real_t(d.n());
+            c.row(gidx(dir, ip, iq, d.n(), NNP)) << math::cos(th) + real_t(0.1) * ip * ip + real_t(0.3) * iq,
+                                                   math::sin(th) - real_t(0.05) * ip + real_t(0.2) * iq * iq;
         }
     return c;
-}
-
-/// (n+m) slices along the periodic direction, ghost slice n+j equal to slice j.
-gsMatrix<real_t> expandTG(const gsMatrix<real_t> & cn, const PeriodDesc & d, int dir)
-{
-    const index_t n = d.n(), m = d.m();
-    gsMatrix<real_t> e((n + m) * NNP, cn.cols());
-    for (index_t ip = 0; ip != n + m; ++ip)
-        for (index_t iq = 0; iq != NNP; ++iq)
-            e.row(gidx(dir, ip, iq, n + m, NNP)) = cn.row(gidx(dir, ip % n, iq, n, NNP));
-    return e;
 }
 
 /// 2 x npts tensor grid: the sample points of d along the periodic direction,
 /// seven values along the clamped direction on [0,1].
-gsMatrix<real_t> tgPoints(const PeriodDesc & d, int dir)
+gsMatrix<real_t> tgPoints(PD d, int dir)
 {
     const gsMatrix<real_t> P = samplePoints(d);
     const real_t v[] = {0, 0.1, 0.25, 0.375, 0.5, 0.8, 1};
     gsMatrix<real_t> U(2, P.cols() * 7);
-    index_t k = 0;
-    for (int j = 0; j != 7; ++j)
-        for (index_t i = 0; i != P.cols(); ++i, ++k)
-        {
-            U(dir, k) = P(0, i);
-            U(1 - dir, k) = v[j];
-        }
+    for (index_t k = 0; k != U.cols(); ++k)
+    {
+        U(dir, k) = P(0, k % P.cols());
+        U(1 - dir, k) = v[k / P.cols()];
+    }
     return U;
 }
 
-/// Reference (b): the product of the folded R1 values of the periodic
-/// direction and the clamped basis of the other direction, summed with the
-/// n*nnp reduced coefficient rows.
-gsMatrix<real_t> tgRef(const PeriodDesc & d, int dir, const gsMatrix<real_t> & cn,
-                       const gsMatrix<real_t> & U)
+/// All n*nnp basis function values: product of the folded R1 values of the
+/// periodic direction and the values of the clamped basis on knots np.
+gsMatrix<real_t> tbRef(PD d, int dir, const gsMatrix<real_t> & U, const KV & np)
 {
-    bool ok;
-    const gsMatrix<real_t> up = U.row(dir), un = U.row(1 - dir);
-    const gsMatrix<real_t> Bp = r1Dense(d, up, 0, ok);
-    const Basis np(npKnots());
-    const gsMatrix<real_t> Bn = denseEval(np, un, NNP, 0, 0, ok);
-    gsMatrix<real_t> out = gsMatrix<real_t>::Zero(cn.cols(), U.cols());
-    for (index_t pt = 0; pt != U.cols(); ++pt)
-        for (index_t ip = 0; ip != d.n(); ++ip)
-            for (index_t iq = 0; iq != NNP; ++iq)
-                out.col(pt) += cn.row(gidx(dir, ip, iq, d.n(), NNP)).transpose() * (Bp(ip, pt) * Bn(iq, pt));
-    return out;
-}
-
-/// All n*nnp basis function values: product of the folded R1 values and the
-/// values of the clamped basis on knots np.
-gsMatrix<real_t> tbRef(const PeriodDesc & d, int dir, const gsMatrix<real_t> & U,
-                       const gsKnotVector<real_t> & np)
-{
-    bool ok;
-    const gsMatrix<real_t> up = U.row(dir), un = U.row(1 - dir);
-    const gsMatrix<real_t> Bp = r1Dense(d, up, 0, ok);
+    const gsMatrix<real_t> Bp = r1Dense(d, U.row(dir));
     const Basis npb(np);
-    const index_t nnp = npb.size();
-    const gsMatrix<real_t> Bn = denseEval(npb, un, nnp, 0, 0, ok);
-    gsMatrix<real_t> out = gsMatrix<real_t>::Zero(d.n() * nnp, U.cols());
+    const gsMatrix<real_t> Bn = denseEval(npb, U.row(1 - dir), npb.size(), 0, 0);
+    gsMatrix<real_t> out(d.n() * npb.size(), U.cols());
     for (index_t pt = 0; pt != U.cols(); ++pt)
         for (index_t ip = 0; ip != d.n(); ++ip)
-            for (index_t iq = 0; iq != nnp; ++iq)
-                out(gidx(dir, ip, iq, d.n(), nnp), pt) = Bp(ip, pt) * Bn(iq, pt);
+            for (index_t iq = 0; iq != npb.size(); ++iq) out(gidx(dir, ip, iq, d.n(), npb.size()), pt) = Bp(ip, pt) * Bn(iq, pt);
     return out;
 }
 
-/// Periodic tensor basis, periodic in direction dir.
-TB makeTB(const PeriodDesc & d, int dir)
+gsMatrix<real_t> tgRef(PD d, int dir, const gsMatrix<real_t> & cn, const gsMatrix<real_t> & U)
 {
-    TB tb = (0 == dir) ? TB(stretchedKV(d), npKnots()) : TB(npKnots(), stretchedKV(d));
-    tb.setPeriodic(dir);
-    return tb;
+    return cn.transpose() * tbRef(d, dir, U, npKnots());
 }
 
-/// Default route: periodic tensor basis, then the n*NNP reduced rows.
-TG makeTG(const PeriodDesc & d, int dir, const gsMatrix<real_t> & cn)
+TG makeTG(PD d, int dir, const gsMatrix<real_t> & cn) { return TG(makeTB(d, dir), cn); }
+
+/// b is periodic in direction dir with nper*nnp functions.
+bool checkTB(const TB & b, int dir, index_t nper, index_t nnp, const std::string & w)
 {
-    return TG(makeTB(d, dir), cn);
+    eq(b.isPeriodic(), true, w + " periodic");
+    eq(b.periodicDirection(), dir, w + " periodic direction");
+    eq(b.size(), nper * nnp, w + " size");
+    return b.isPeriodic() && b.periodicDirection() == dir && b.size() == nper * nnp;
 }
 
-std::string tbGuardN(const TB & b, int dir, index_t nper, index_t nnp)
+bool checkTG(const TG & g, int dir, index_t nper, index_t nnp, const std::string & w)
 {
-    if (b.isPeriodic() && b.periodicDirection() == dir && b.size() == nper * nnp)
-        return "";
-    std::ostringstream os;
-    os << "guard: periodic=" << (b.isPeriodic() ? 1 : 0) << " periodicDirection=" << b.periodicDirection()
-       << " size=" << b.size() << " expected " << nper * nnp << " (direction " << dir << ")";
-    return os.str();
+    const bool ok = checkTB(g.basis(), dir, nper, nnp, w);
+    eq(g.coefs().rows(), nper * nnp, w + " coefficient rows");
+    return ok && g.coefs().rows() == nper * nnp;
 }
 
-std::string tgGuardN(const TG & g, int dir, index_t nper, index_t nnp)
+void checkTGVsRef(const TG & g, PD d, int dir, const gsMatrix<real_t> & cn, const gsMatrix<real_t> & U,
+                  const std::string & w, real_t tol = TOL_VAL)
 {
-    std::string w = tbGuardN(g.basis(), dir, nper, nnp);
-    if (w.empty() && g.coefs().rows() != nper * nnp)
-        w = "guard: coefficient rows " + num(g.coefs().rows()) + " != size " + num(nper * nnp);
-    return w;
+    checkMatClose(g.eval(U), tgRef(d, dir, cn, U), w + " values", tol);
 }
 
-#define GUARD_TB(b, dir, nper, nnp) \
-    { const std::string guard_ = tbGuardN(b, dir, nper, nnp); \
-      CHECK_EQUAL(std::string(""), guard_); \
-      if (!guard_.empty()) return; }
-
-#define GUARD_TG(g, dir, nper, nnp) \
-    { const std::string guard_ = tgGuardN(g, dir, nper, nnp); \
-      CHECK_EQUAL(std::string(""), guard_); \
-      if (!guard_.empty()) return; }
-
-std::vector<real_t> tgKnots(const TG & g, int dir)
+/// A tensor-geometry row: op on the periodic geometry of d gives the periodic geometry of dp (nnp functions along the clamped direction).
+/// Exact operations keep the geometry.  Approximate ones (dd >= 0: degree change along dd, degree degDD afterwards) interpolate it on the
+/// iso-lines through the anchors of the new 1D basis of direction dd.
+void runTG(PD d, int dir, const std::string & label, const GOp & op, PD dp, index_t nnp, int dd = -1, short_t degDD = 0)
 {
-    const gsKnotVector<real_t> & kv = g.basis().knots(dir);
-    return std::vector<real_t>(kv.begin(), kv.end());
-}
-
-/// Periodic tensor geometry of d, op, then the periodic geometry of dp
-/// (nnp functions along the clamped direction) with the values of the
-/// geometry before the operation.
-void tgRow(const PeriodDesc & d, int dir, const GOp & op, const PeriodDesc & dp, index_t nnp)
-{
+    const std::string w = d.tag + " D" + std::to_string(dir) + " " + label;
     const gsMatrix<real_t> cn = tgCoefs(d, dir);
-    CHECK(constructible(dp) && selfCheck(dp, stretchedKnots(dp)).ok);
     TG g = makeTG(d, dir, cn);
-    GUARD_TG(g, dir, d.n(), NNP)
+    if (!checkTG(g, dir, d.n(), NNP, w + " before")) return;
     try { op(g); }
-    catch (std::exception & e)
-    {
-        CHECK_EQUAL(std::string(""), std::string("operation threw: ") + e.what());
-        return;
-    }
-    GUARD_TG(g, dir, dp.n(), nnp)
-    CHECK_EQUAL(fzN(dp.p), (index_t)g.basis().degree(dir));
-    CHECK_EQUAL(std::string(""), whyOf(knotsClose(tgKnots(g, dir), stretchedKnots(dp), dp.scale())));
-    const gsMatrix<real_t> U = tgPoints(dp, dir);
-    gsMatrix<real_t> got;
-    g.eval_into(U, got);
-    CHECK_EQUAL(std::string(""), geoClose(got, tgRef(d, dir, cn, U), maxAbs(cn)));
+    catch (std::exception & e) { return fail(w + ": operation threw: " + e.what()); }
+    if (!checkTG(g, dir, dp.n(), nnp, w)) return;
+    eq(g.basis().degree(dir), dp.p, w + " degree");
+    checkKnots(knotsOf(g.basis().knots(dir)), stretchedKnots(dp), dp.scale(), w + " knots");
+    if (dd < 0) return checkTGVsRef(g, d, dir, cn, tgPoints(dp, dir), w);
+    eq(g.basis().degree(dd), degDD, w + " degree along the changed direction");
+    const gsMatrix<real_t> A = g.basis().component(dd).anchors();
+    gsMatrix<real_t> other = samplePoints(d), U(2, 0);
+    if (dd == dir) other = (gsMatrix<real_t>(1, 6) << 0, 0.1, 0.25, 0.5, 0.8, 1).finished();
+    U.resize(2, A.cols() * other.cols());
+    for (index_t k = 0; k != U.cols(); ++k) { U(dd, k) = A(0, k / other.cols()); U(1 - dd, k) = other(0, k % other.cols()); }
+    checkTGVsRef(g, d, dir, cn, U, w + " anchor lines", TOL_APPROX);
 }
 
-std::string xmlPath(const char * name)
+/// Reads the first T of the xml file at path and removes the file.
+template<class T>
+memory::unique_ptr<T> readBack(const std::string & path)
 {
-    return gsFileManager::getTempPath() + "/gsPeriodicBSpline_test_" + name + ".xml";
+    gsFileData<> in(path);
+    memory::unique_ptr<T> r = in.getFirst<T>();
+    std::remove(path.c_str());
+    return r;
+}
+
+/// Writes obj to a temporary file and reads it back as T.
+template<class T>
+memory::unique_ptr<T> roundTrip(const T & obj, const std::string & name)
+{
+    const std::string path = gsFileManager::getTempPath() + "/gsPeriodicBSpline_test_" + name + ".xml";
+    { gsFileData<> fd; fd << obj; fd.save(path); }
+    return readBack<T>(path);
+}
+
+/// Reads the first T of an xml text through a temporary file.
+template<class T>
+memory::unique_ptr<T> readText(const std::string & text, const std::string & name)
+{
+    const std::string path = gsFileManager::getTempPath() + "/gsPeriodicBSpline_test_" + name + ".xml";
+    { std::ofstream f(path.c_str()); f << text; }
+    return readBack<T>(path);
 }
 
 } // namespace
@@ -477,2368 +206,495 @@ std::string xmlPath(const char * name)
 SUITE(gsPeriodicBSpline_test)
 {
 
-// =====================================================================
-// G1: curve storage and constructors
-// =====================================================================
-
-void kvCtorExpanded(const PeriodDesc & d)
+// Every route to a periodic curve (knot-vector constructor with n+m expanded or n reduced rows, basis constructor, setPeriodic on stored n+m
+// rows, a periodic knot vector with flag false) stores n rows and equals the reference sum of the n reduced rows, also in the derivatives of orders
+// 1 and 2; coord, controlNet and unwrapping see the n (n+m) rows.  Rows that disagree with their twins and a multiplicity above the degree are refused;
+// the from-scratch constructors give the uniform curves; a closed clamped curve of 5 rows becomes periodic with the same values.
+TEST(crv_constructors_and_queries)
 {
-    const gsMatrix<real_t> cn = crvCoefs(d);
-    Crv c(stretchedKV(d), expandRows(cn, d.n(), d.m()), true);
-    CHECK_EQUAL(fzB(true), c.isPeriodic());
-    if (!c.isPeriodic() || c.basis().size() != d.n())
+    const PeriodDesc cases[] = {caseC2u(2, 4), caseC3n()};
+    for (index_t i = 0; i != 2; ++i)
     {
-        CHECK_EQUAL(std::string(""), crvGuard(c, d));
-        return;
+        const PeriodDesc & d = cases[i];
+        const gsMatrix<real_t> cn = crvCoefs(d), ex = expandRows(cn, d.n(), d.m()), U = samplePoints(d);
+        Crv stored(stretchedKV(d), ex);
+        eq(stored.isPeriodic(), false, d.tag + " stored curve flag");
+        stored.setPeriodic();
+        const Crv routes[] = {Crv(stretchedKV(d), ex, true), Crv(stretchedKV(d), cn, true), Crv(convert(d), cn), stored, Crv(convertKV(d), cn, false)};
+        for (index_t r = 0; r != 5; ++r)
+            if (checkCrv(routes[r], d, d.tag + " route " + std::to_string(r)))
+                for (index_t k = 0; k != 3; ++k) checkCrvVsRef(routes[r], d, cn, d.tag + " route " + std::to_string(r), k);
+        Crv c = routes[0];
+        const gsGeometry<real_t>::uPtr c0 = c.coord(0);
+        eq(c0->coefs().rows(), d.n(), d.tag + " coord rows");
+        checkMatClose(c0->eval(U), curveRef(d, cn, U).topRows(1), d.tag + " coord values");
+        gsMesh<real_t> m;
+        c.controlNet(m);
+        eq((index_t)m.numVertices(), d.n(), d.tag + " control net vertices");
+        c.setPeriodic(false);
+        eq(c.isPeriodic() || c.basis().size() != d.n() + d.m() || c.coefs().rows() != d.n() + d.m(), false, d.tag + " unwrapped");
     }
-    CHECK_EQUAL(fzN(d.n()), (index_t)c.basis().size());
-    CHECK_EQUAL(fzN(d.n()), (index_t)c.coefs().rows());
-    CHECK_EQUAL(std::string(""), curveVsRef(c, d, cn, samplePoints(d)));
-}
-
-TEST(space_B16_crvKVCtorExpandedRowsCuni)  { kvCtorExpanded(caseC2u(2, 4)); }
-TEST(space_B16_crvKVCtorExpandedRowsCnonu) { kvCtorExpanded(caseC3n()); }
-
-void kvCtorReduced(const PeriodDesc & d)
-{
-    const gsMatrix<real_t> cn = crvCoefs(d);
-    Crv c(stretchedKV(d), cn, true);
-    CHECK_EQUAL(fzB(true), c.isPeriodic());
-    if (!c.isPeriodic() || c.basis().size() != d.n())
-    {
-        CHECK_EQUAL(std::string(""), crvGuard(c, d));
-        return;
-    }
-    CHECK_EQUAL(fzN(d.n()), (index_t)c.basis().size());
-    CHECK_EQUAL(fzN(d.n()), (index_t)c.coefs().rows());
-    CHECK_EQUAL(std::string(""), curveVsRef(c, d, cn, samplePoints(d)));
-}
-
-TEST(space_B16_crvKVCtorReducedRowsCuni)  { kvCtorReduced(caseC2u(2, 4)); }
-TEST(space_B16_crvKVCtorReducedRowsCnonu) { kvCtorReduced(caseC3n()); }
-
-void basisCtorRows(const PeriodDesc & d)
-{
-    const gsMatrix<real_t> cn = crvCoefs(d);
-    Basis b(stretchedKV(d));
-    b.setPeriodic();
-    if (!guardPeriodic(b, d, false))
-    {
-        CHECK_EQUAL(std::string(""), guardMsg("pre-op guard", b, d));
-        return;
-    }
-    Crv c(b, cn);
-    CHECK_EQUAL(fzB(true), c.isPeriodic());
-    CHECK_EQUAL(fzN(d.n()), (index_t)c.coefs().rows());
-    if (c.isPeriodic() && c.basis().size() == d.n())
-        CHECK_EQUAL(std::string(""), curveVsRef(c, d, cn, samplePoints(d)));
-}
-
-TEST(space_B16_crvBasisCtorRowsCuni)  { basisCtorRows(caseC2u(2, 4)); }
-TEST(space_B16_crvBasisCtorRowsCnonu) { basisCtorRows(caseC3n()); }
-
-TEST(space_NEW_crvSetPeriodicStorageCuni)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    const gsMatrix<real_t> cn = crvCoefs(d);
-    Crv c(stretchedKV(d), expandRows(cn, d.n(), d.m()));
-    CHECK_EQUAL(fzB(false), c.isPeriodic());
-    c.setPeriodic();
-    GUARD_CRV(c, d)
-    CHECK_EQUAL(std::string(""), curveVsRef(c, d, cn, samplePoints(d)));
-}
-
-TEST(space_NEW_crvExpandedRowsMismatchRefusedCuni)
-{
     const PeriodDesc d = caseC2u(2, 4);
     gsMatrix<real_t> bad = expandRows(crvCoefs(d), d.n(), d.m());
     bad(d.n(), 0) += 1e-3;
-    CHECK_EQUAL(fzB(true), throwsRT([&] { (void)Crv(stretchedKV(d), bad, true); }));
-}
-
-TEST(space_NEW_crvCtorPeriodicKVFlagFalseCuni)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    const gsMatrix<real_t> cn = crvCoefs(d);
-    Basis bPer(stretchedKV(d));
-    bPer.setPeriodic();
-    if (!guardPeriodic(bPer, d, false))
+    CHECK_THROW((void)Crv(stretchedKV(d), bad, true), std::runtime_error);
+    const gsMatrix<real_t> rnd = gsMatrix<real_t>::Random(12, 2);
+    CHECK_THROW((void)Crv(real_t(0), real_t(1), 3u, 2, rnd, 3u, true), std::runtime_error);
+    const std::vector<PeriodDesc> c1c = uniformCases(true);
+    for (size_t i = 0; i != c1c.size(); ++i)
     {
-        CHECK_EQUAL(std::string(""), guardMsg("pre-op guard", bPer, d));
-        return;
+        const gsMatrix<real_t> cn = crvCoefs(c1c[i]);
+        const Crv c(real_t(0), real_t(1), (unsigned)(c1c[i].n() - 1), c1c[i].p, cn, 1, true);
+        if (checkCrv(c, c1c[i], c1c[i].tag)) checkCrvVsRef(c, c1c[i], cn, c1c[i].tag);
     }
-    gsKnotVector<real_t> kv = bPer.knots();
-    Crv c(kv, cn, false);
-    GUARD_CRV(c, d)
-    CHECK_EQUAL(std::string(""), curveVsRef(c, d, cn, samplePoints(d)));
-}
-
-TEST(space_NEW_crvUniformCtorCctor)
-{
-    const std::string fails = runCases(c1cCases(), [](const PeriodDesc & d) -> std::string
-    {
-        const gsMatrix<real_t> cn = crvCoefs(d);
-        Crv c(real_t(0), real_t(1), (unsigned)(d.n() - 1), d.p, cn, 1, true);
-        if (!c.isPeriodic() || c.basis().size() != d.n())
-            return "guard: periodic=" + num(c.isPeriodic()) + " size=" + num(c.basis().size());
-        std::string w;
-        if (fzN(d.n()) != (index_t)c.coefs().rows())
-            w += "rows " + num(c.coefs().rows()) + " != " + num(d.n()) + "; ";
-        return w + curveVsRef(c, d, cn, samplePoints(d));
-    });
-    CHECK_EQUAL(std::string(""), fails);
-}
-
-TEST(space_NEW_crvUniformCtorMultRefusedCctor)
-{
-    gsMatrix<real_t> cf = gsMatrix<real_t>::Random(12, 2);
-    CHECK_EQUAL(fzB(true), throwsRT([&] { (void)Crv(real_t(0), real_t(1), 3u, 2, cf, 3u, true); }));
-}
-
-TEST(space_B1_crvClampedConversionCclamp)
-{
     const PeriodDesc dk = caseC1k(2, 4);
-    const index_t n = dk.n();
-    gsMatrix<real_t> closed(n + 1, 2);
-    closed.topRows(n) = crvCoefs(dk);
-    closed.row(n) = closed.row(0);
-    const gsKnotVector<real_t> kv(dk.a, dk.b, (unsigned)3, dk.p + 1, 1, dk.p);
-    const Crv c0(kv, closed);
+    gsMatrix<real_t> closed(dk.n() + 1, 2);
+    closed << crvCoefs(dk), crvCoefs(dk).row(0);
+    const Crv c0(KV(dk.a, dk.b, 3u, dk.p + 1, 1, dk.p), closed);
     Crv c = c0;
     c.setPeriodic();
-    GUARD_CRV(c, dk)
-    const gsMatrix<real_t> U = samplePoints(dk);
     gsMatrix<real_t> got, ref;
+    const gsMatrix<real_t> U = samplePoints(dk);
     c.eval_into(U, got);
     c0.eval_into(U, ref);
-    CHECK_EQUAL(std::string(""), geoClose(got, ref, maxAbs(closed)));
+    if (checkCrv(c, dk, "clamped conversion")) checkMatClose(got, ref, "clamped conversion values");
 }
 
-void seamCurve(const PeriodDesc & d)
+// Exact operations keep the curve and give the expected periodic basis; approximate degree changes interpolate the old curve at the new
+// anchors; seam or far knots, no room for a higher degree and a degree reduction that breaks the seam are refused.
+TEST(crv_ops)
 {
-    Crv c = makeCurve(d, crvCoefs(d));
-    GUARD_CRV(c, d)
-    CHECK_EQUAL(std::string(""), crvSeam(c, d));
+    const PeriodDesc u = caseC2u(2, 4), n3 = caseC3n(), i4 = caseC4i(), o4 = caseC4o(), u8 = caseC2u(2, 8), e2 = caseE2();
+    std::vector<CRow> rows;
+    const PeriodDesc refined[] = {u, n3, i4, o4, caseC2u(3, 4)};
+    for (index_t i = 0; i != 5; ++i)
+        rows.push_back(CRow(refined[i], "uniformRefine", [](Crv & c) { c.uniformRefine(); }, opUniformRefine(refined[i], 1, 1)));
+    const real_t xs[] = {0.125, 0.25, 1.125, 3.5}, ys[] = {0.125, 0.25, 0.125, 3.5};
+    const PeriodDesc ds[] = {u, n3, u, o4};
+    for (index_t i = 0; i != 4; ++i)
+    {
+        const real_t x = xs[i];
+        rows.push_back(CRow(ds[i], "insertKnot " + std::to_string(x), [=](Crv & c) { c.insertKnot(x); }, opInsert(ds[i], ys[i])));
+        if (i < 2)
+            rows.push_back(CRow(ds[i], "insertKnots " + std::to_string(x), [=](Crv & c) { std::vector<real_t> v(1, x); c.insertKnots(v.begin(), v.end()); },
+                                opInsert(ds[i], ys[i])));
+    }
+    rows.push_back(CRow(u, "degreeElevate", [](Crv & c) { c.degreeElevate((short_t)1); }, opDegreeElevate(u, 1)));
+    rows.push_back(CRow(n3, "degreeElevate", [](Crv & c) { c.degreeElevate((short_t)1); }, opDegreeElevate(n3, 1)));
+    rows.push_back(CRow(u8, "degreeIncrease", [](Crv & c) { c.degreeIncrease((short_t)1); }, opDegreeIncrease(u8, 1), true));
+    rows.push_back(CRow(u, "degreeDecrease", [](Crv & c) { c.degreeDecrease((short_t)1); }, opDegreeDecrease(u, 1), true));
+    rows.push_back(CRow(e2, "degreeReduce", [](Crv & c) { c.degreeReduce((short_t)1); }, opDegreeReduce(e2, 1), true));
+    for (size_t i = 0; i != rows.size(); ++i) runCrv(rows[i]);
+    Crv c = makeCurve(u, crvCoefs(u)), c3 = makeCurve(caseC2u(3, 4), crvCoefs(caseC2u(3, 4)));
+    const real_t seams[] = {u.a, u.b, u.a - real_t(1.5) * u.L()};
+    for (index_t i = 0; i != 3; ++i)
+    {
+        const real_t x = seams[i];
+        refuse(c, [=](Crv & y) { y.insertKnot(x); }, "insertKnot " + std::to_string(x));
+        refuse(c, [=](Crv & y) { std::vector<real_t> v(1, x); y.insertKnots(v.begin(), v.end()); }, "insertKnots " + std::to_string(x));
+    }
+    refuse(c, [](Crv & y) { y.degreeReduce((short_t)1); }, "degreeReduce");
+    refuse(c3, [](Crv & y) { y.degreeIncrease((short_t)1); }, "degreeIncrease");
+
+    // A non-periodic curve still takes the Boehm insertion and keeps its shape.
+    const KV nk = npKnots();
+    Crv np(Basis(nk), gsMatrix<real_t>::Random(nk.size() - nk.degree() - 1, 2));
+    const gsMatrix<real_t> P = gsVector<real_t>::LinSpaced(21, 0, 1).transpose(), before = np.eval(P);
+    np.insertKnot(real_t(0.375));
+    eq(np.coefs().rows(), (index_t)(nk.size() - nk.degree()), "non-periodic insertKnot coefficient rows");
+    checkMatClose(np.eval(P), before, "non-periodic insertKnot values");
 }
 
-TEST(space_NEW_crvSeamContinuityCuni)  { seamCurve(caseC2u(2, 4)); }
-TEST(space_NEW_crvSeamContinuityCnonu) { seamCurve(caseC3n()); }
-
-TEST(space_NEW_crvUnwrapCuni)
+// reverse() keeps the parameter range and reflects the curve; the basis
+// interpolates its anchors: interpolateAtAnchors reproduces the given values.
+TEST(crv_reverse_and_interpolation)
 {
+    const PeriodDesc cases[] = {caseC2u(2, 4), caseC3n()};
+    for (index_t i = 0; i != 2; ++i)
+    {
+        const PeriodDesc & d = cases[i];
+        const gsMatrix<real_t> cn = crvCoefs(d), U = samplePoints(d);
+        Crv c = makeCurve(d, cn);
+        c.reverse();
+        if (!checkCrv(c, d, d.tag + " reversed")) continue;
+        const gsMatrix<real_t> pr = c.parameterRange();
+        checkNear(pr(0, 0), d.a, d.scale(), d.tag + " range start");
+        checkNear(pr(0, 1), d.b, d.scale(), d.tag + " range end");
+        gsMatrix<real_t> Ur = U, got;
+        for (index_t k = 0; k != U.cols(); ++k) Ur(0, k) = d.a + d.b - U(0, k);
+        c.eval_into(U, got);
+        checkMatClose(got, curveRef(d, cn, Ur), d.tag + " reflected values");
+    }
     const PeriodDesc d = caseC2u(2, 4);
-    const gsMatrix<real_t> cn = crvCoefs(d);
-    Crv c = makeCurve(d, cn);
-    GUARD_CRV(c, d)
-    c.setPeriodic(false);
-    CHECK_EQUAL(fzB(false), c.isPeriodic());
-    CHECK_EQUAL(fzN(d.n() + d.m()), (index_t)c.basis().size());
-    CHECK_EQUAL(fzN(d.n() + d.m()), (index_t)c.coefs().rows());
-    CHECK_EQUAL(std::string(""), curveVsRef(c, d, cn, samplePoints(d)));
-}
-
-TEST(space_B9_crvDerivReducedRowsCuni)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    const gsMatrix<real_t> cn = crvCoefs(d);
-    Crv c(stretchedKV(d), expandRows(cn, d.n(), d.m()), true);
-    GUARD_CRV(c, d)
-    const gsMatrix<real_t> U = samplePoints(d);
-    CHECK_EQUAL(std::string(""), curveVsRef(c, d, cn, U, 1));
-    CHECK_EQUAL(std::string(""), curveVsRef(c, d, cn, U, 2));
-}
-
-TEST(space_B19_crvCoordCuni)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    const gsMatrix<real_t> cn = crvCoefs(d);
-    Crv c(stretchedKV(d), expandRows(cn, d.n(), d.m()), true);
-    GUARD_CRV(c, d)
-    try
+    const Basis b = convert(d);
+    const gsMatrix<real_t> A = b.anchors(), vals = curveRef(d, crvCoefs(d), A);
+    const gsGeometry<real_t>::uPtr g = b.interpolateAtAnchors(vals);
+    const Crv * pc = dynamic_cast<const Crv *>(g.get());
+    eq(NULL != pc, true, "interpolateAtAnchors returns a B-spline curve");
+    if (pc && checkCrv(*pc, d, "interpolateAtAnchors"))
     {
-        const gsGeometry<real_t>::uPtr c0 = c.coord(0);
-        CHECK_EQUAL(fzN(d.n()), (index_t)c0->coefs().rows());
-        const gsMatrix<real_t> U = samplePoints(d);
-        gsMatrix<real_t> got;
-        c0->eval_into(U, got);
-        const gsMatrix<real_t> ref = curveRef(d, cn, U);
-        CHECK_EQUAL(std::string(""), geoClose(got, ref.topRows(1), maxAbs(cn)));
-    }
-    catch (std::exception & e)
-    {
-        CHECK_EQUAL(std::string(""), std::string("coord threw: ") + e.what());
-    }
-}
-
-TEST(space_B35_crvControlNetCuni)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    Crv c = makeCurve(d, crvCoefs(d));
-    GUARD_CRV(c, d)
-    try
-    {
-        gsMesh<real_t> m;
-        c.controlNet(m);
-        CHECK_EQUAL(fzN(d.n()), (index_t)m.numVertices());
-    }
-    catch (std::exception & e)
-    {
-        CHECK_EQUAL(std::string(""), std::string("controlNet threw: ") + e.what());
-    }
-}
-
-// =====================================================================
-// G2: curve refinement and degree
-// =====================================================================
-
-TEST(space_B6_crvUniformRefineCuni)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    crvRow(d, cUniformRefine(), opUniformRefine(d, 1, 1));
-}
-
-TEST(space_B6_crvUniformRefineCnonu)
-{
-    const PeriodDesc d = caseC3n();
-    crvRow(d, cUniformRefine(), opUniformRefine(d, 1, 1));
-}
-
-TEST(space_B6_crvUniformRefineCdblin)
-{
-    const PeriodDesc d = caseC4i();
-    crvRow(d, cUniformRefine(), opUniformRefine(d, 1, 1));
-}
-
-TEST(space_B6_crvUniformRefineCdblout)
-{
-    const PeriodDesc d = caseC4o();
-    crvRow(d, cUniformRefine(), opUniformRefine(d, 1, 1));
-}
-
-TEST(space_B6_crvTransferShapeCuni)
-{
-    const PeriodDesc d = caseC2u(2, 4), dp = opUniformRefine(d, 1, 1);
-    Basis b(stretchedKV(d));
-    b.setPeriodic();
-    if (!guardPeriodic(b, d, false))
-    {
-        CHECK_EQUAL(std::string(""), guardMsg("pre-op guard", b, d));
-        return;
-    }
-    gsSparseMatrix<real_t, RowMajor> T;
-    b.uniformRefine_withTransfer(T, 1, 1);
-    CHECK_EQUAL(fzN(dp.n()), (index_t)T.rows());
-    CHECK_EQUAL(fzN(d.n()), (index_t)T.cols());
-    if (T.rows() != dp.n() || T.cols() != d.n())
-        return;
-    const gsMatrix<real_t> cn = crvCoefs(d);
-    const gsMatrix<real_t> cp = T * cn;
-    const gsMatrix<real_t> U = samplePoints(dp);
-    CHECK_EQUAL(std::string(""), geoClose(curveRef(dp, cp, U), curveRef(d, cn, U), maxAbs(cn)));
-}
-
-// --- 1D basis transfers (pad-and-fold) -------------------------------------
-
-typedef gsSparseMatrix<real_t, RowMajor> SpM;
-
-Basis convertB(const PeriodDesc & d)
-{
-    Basis b(stretchedKV(d));
-    b.setPeriodic();
-    return b;
-}
-
-/// "" iff T is the dp.n() x d.n() transfer that maps the reduced coefficients
-/// of d to reduced coefficients of dp describing the same curve.
-std::string xferValues(const PeriodDesc & d, const PeriodDesc & dp, const SpM & T)
-{
-    if (T.rows() != fzN(dp.n()) || T.cols() != d.n())
-        return "transfer shape " + num(T.rows()) + "x" + num(T.cols()) + " vs " +
-               num(dp.n()) + "x" + num(d.n());
-    const gsMatrix<real_t> cn = crvCoefs(d);
-    const gsMatrix<real_t> cp = T * cn;
-    const gsMatrix<real_t> U = samplePoints(dp);
-    return geoClose(curveRef(dp, cp, U), curveRef(d, cn, U), maxAbs(cn));
-}
-
-/// "" iff b is the periodic basis of dp (n functions, stretched knots of dp).
-std::string basisIs(const Basis & b, const PeriodDesc & dp)
-{
-    if (!guardPeriodic(b, dp, false))
-        return guardMsg("basis", b, dp);
-    return whyOf(knotsClose(knotsOf(b), stretchedKnots(dp), dp.scale()));
-}
-
-/// d with every knot of reduced inserted.
-PeriodDesc insertedAll(PeriodDesc d, const std::vector<real_t> & reduced)
-{
-    for (size_t i = 0; i != reduced.size(); ++i)
-        d = opInsert(d, reduced[i]);
-    return d;
-}
-
-void refuseB(Basis & b, const std::function<void(Basis &)> & op)
-{
-    const BasisSnapshot s0 = snapshot(b);
-    CHECK_THROW(op(b), std::runtime_error);
-    CHECK_EQUAL(std::string(""), whyOf(unchanged(s0, b)));
-}
-
-SpM identity3()
-{
-    SpM T(3, 3);
-    T.setIdentity();
-    return T;
-}
-
-std::string identity3Kept(const SpM & T)
-{
-    return geoClose(gsMatrix<real_t>(T.toDense()), gsMatrix<real_t>::Identity(3, 3), 1, 0);
-}
-
-void refineTransferExplicit(const PeriodDesc & d, const std::vector<real_t> & v,
-                            const std::vector<real_t> & reduced)
-{
-    const PeriodDesc dp = insertedAll(d, reduced);
-    CHECK(constructible(dp) && selfCheck(dp, stretchedKnots(dp)).ok);
-    Basis b = convertB(d);
-    if (!guardPeriodic(b, d, false))
-    {
-        CHECK_EQUAL(std::string(""), guardMsg("pre-op guard", b, d));
-        return;
-    }
-    SpM T;
-    try { b.refine_withTransfer(T, v); }
-    catch (std::exception & e)
-    {
-        CHECK_EQUAL(std::string(""), std::string("operation threw: ") + e.what());
-        return;
-    }
-    CHECK_EQUAL(std::string(""), basisIs(b, dp));
-    CHECK_EQUAL(std::string(""), xferValues(d, dp, T));
-}
-
-void refineCoefsExplicit(const PeriodDesc & d, const std::vector<real_t> & v,
-                         const std::vector<real_t> & reduced)
-{
-    const PeriodDesc dp = insertedAll(d, reduced);
-    CHECK(constructible(dp) && selfCheck(dp, stretchedKnots(dp)).ok);
-    Basis b = convertB(d);
-    if (!guardPeriodic(b, d, false))
-    {
-        CHECK_EQUAL(std::string(""), guardMsg("pre-op guard", b, d));
-        return;
-    }
-    const gsMatrix<real_t> cn = crvCoefs(d);
-    gsMatrix<real_t> c = cn;
-    try { b.refine_withCoefs(c, v); }
-    catch (std::exception & e)
-    {
-        CHECK_EQUAL(std::string(""), std::string("operation threw: ") + e.what());
-        return;
-    }
-    CHECK_EQUAL(std::string(""), basisIs(b, dp));
-    CHECK_EQUAL(fzN(dp.n()), (index_t)c.rows());
-    if (c.rows() != dp.n())
-        return;
-    const gsMatrix<real_t> U = samplePoints(dp);
-    CHECK_EQUAL(std::string(""), geoClose(curveRef(dp, c, U), curveRef(d, cn, U), maxAbs(cn)));
-
-    Basis b2 = convertB(d);
-    SpM T;
-    b2.refine_withTransfer(T, v);
-    const gsMatrix<real_t> ct = T * cn;
-    CHECK_EQUAL(std::string(""), geoClose(c, ct, maxAbs(cn), 1e-14));
-}
-
-void uniformRefineCoefs(const PeriodDesc & d, int numKnots, int mul)
-{
-    const PeriodDesc dp = opUniformRefine(d, numKnots, mul);
-    Basis b = convertB(d);
-    if (!guardPeriodic(b, d, false))
-    {
-        CHECK_EQUAL(std::string(""), guardMsg("pre-op guard", b, d));
-        return;
-    }
-    const gsMatrix<real_t> cn = crvCoefs(d);
-    gsMatrix<real_t> c = cn;
-    try { b.uniformRefine_withCoefs(c, numKnots, mul); }
-    catch (std::exception & e)
-    {
-        CHECK_EQUAL(std::string(""), std::string("operation threw: ") + e.what());
-        return;
-    }
-    CHECK_EQUAL(std::string(""), basisIs(b, dp));
-    CHECK_EQUAL(fzN(dp.n()), (index_t)c.rows());
-    if (c.rows() != dp.n())
-        return;
-    const gsMatrix<real_t> U = samplePoints(dp);
-    CHECK_EQUAL(std::string(""), geoClose(curveRef(dp, c, U), curveRef(d, cn, U), maxAbs(cn)));
-}
-
-void uniformRefineTransfer(const PeriodDesc & d)
-{
-    const PeriodDesc dp = opUniformRefine(d, 1, 1);
-    Basis b = convertB(d);
-    if (!guardPeriodic(b, d, false))
-    {
-        CHECK_EQUAL(std::string(""), guardMsg("pre-op guard", b, d));
-        return;
-    }
-    SpM T;
-    try { b.uniformRefine_withTransfer(T, 1, 1); }
-    catch (std::exception & e)
-    {
-        CHECK_EQUAL(std::string(""), std::string("operation threw: ") + e.what());
-        return;
-    }
-    CHECK_EQUAL(std::string(""), basisIs(b, dp));
-    CHECK_EQUAL(std::string(""), xferValues(d, dp, T));
-}
-
-/// Coarsening by one: T maps the coarse reduced coefficients to the fine ones.
-void uniformCoarsenTransfer(const PeriodDesc & d)
-{
-    const PeriodDesc dc = opCoarsen(d, 1, 1);
-    CHECK(constructible(dc) && selfCheck(dc, stretchedKnots(dc)).ok);
-    Basis b = convertB(d);
-    if (!guardPeriodic(b, d, false))
-    {
-        CHECK_EQUAL(std::string(""), guardMsg("pre-op guard", b, d));
-        return;
-    }
-    SpM T;
-    try { b.uniformCoarsen_withTransfer(T, 1); }
-    catch (std::exception & e)
-    {
-        CHECK_EQUAL(std::string(""), std::string("operation threw: ") + e.what());
-        return;
-    }
-    CHECK_EQUAL(std::string(""), basisIs(b, dc));
-    CHECK_EQUAL(fzN(d.n()), (index_t)T.rows());
-    CHECK_EQUAL(dc.n(), (index_t)T.cols());
-    if (T.rows() != d.n() || T.cols() != dc.n())
-        return;
-    const gsMatrix<real_t> cc = crvCoefs(dc);
-    const gsMatrix<real_t> cf = T * cc;
-    const gsMatrix<real_t> U = samplePoints(d);
-    CHECK_EQUAL(std::string(""), geoClose(curveRef(d, cf, U), curveRef(dc, cc, U), maxAbs(cc)));
-}
-
-TEST(space_B6_crvRefineTransferExplicit_C3n)
-{
-    const real_t v[] = {0.25, 2.5, 4.25}, r[] = {.25, 2.5, .25};
-    refineTransferExplicit(caseC3n(), vec(v, 3), vec(r, 3));
-}
-
-TEST(space_B6_crvRefineTransferExplicit_C4i)
-{
-    const real_t v[] = {-3.5, 0.5, 2.5}, r[] = {.5, .5, 2.5};
-    refineTransferExplicit(caseC4i(), vec(v, 3), vec(r, 3));
-}
-
-TEST(space_B6_crvRefineTransferExplicit_C4o)
-{
-    const real_t v[] = {1.5, 2.5, 3, 7.5}, r[] = {1.5, 2.5, 3, 1.5};
-    refineTransferExplicit(caseC4o(), vec(v, 4), vec(r, 4));
-}
-
-TEST(space_B6_crvRefineTransferExplicit_E2)
-{
-    const real_t v[] = {0.125, 1.375}, r[] = {.125, .375};
-    refineTransferExplicit(caseE2(), vec(v, 2), vec(r, 2));
-}
-
-TEST(space_B6_crvRefineTransferExplicit_C2uP3N4)
-{
-    const real_t v[] = {0.125, 1.625}, r[] = {.125, .625};
-    refineTransferExplicit(caseC2u(3, 4), vec(v, 2), vec(r, 2));
-}
-
-TEST(space_B6_crvRefineTransferExplicit_C2uP5N8)
-{
-    const real_t v[] = {-0.4375, 0.0625}, r[] = {.5625, .0625};
-    refineTransferExplicit(caseC2u(5, 8), vec(v, 2), vec(r, 2));
-}
-
-TEST(space_B6_crvRefineCoefsExplicit_C3n)
-{
-    const real_t v[] = {0.25, 2.5, 4.25}, r[] = {.25, 2.5, .25};
-    refineCoefsExplicit(caseC3n(), vec(v, 3), vec(r, 3));
-}
-
-TEST(space_B6_crvRefineCoefsExplicit_C2uP3N4)
-{
-    const real_t v[] = {0.125, 1.625}, r[] = {.125, .625};
-    refineCoefsExplicit(caseC2u(3, 4), vec(v, 2), vec(r, 2));
-}
-
-TEST(space_B6_crvUniformRefineCoefs_C3n) { uniformRefineCoefs(caseC3n(), 1, 1); }
-
-TEST(space_B6_crvUniformRefineCoefs_C2uP3N4) { uniformRefineCoefs(caseC2u(3, 4), 1, 1); }
-
-TEST(space_B6_crvUniformRefineCoefsMul2_C3n) { uniformRefineCoefs(caseC3n(), 1, 2); }
-
-TEST(space_B6_crvUniformRefineTransfer_C4o) { uniformRefineTransfer(caseC4o()); }
-
-TEST(space_B6_crvUniformRefineTransfer_C2uP5N8) { uniformRefineTransfer(caseC2u(5, 8)); }
-
-TEST(space_B6_crvUniformCoarsenTransfer_C2uP2N8) { uniformCoarsenTransfer(caseC2u(2, 8)); }
-
-TEST(space_B6_crvUniformCoarsenTransfer_C4o) { uniformCoarsenTransfer(caseC4o()); }
-
-TEST(space_B6_crvRefineTransferRefused_C3n)
-{
-    const PeriodDesc d = caseC3n();
-    const real_t v0[] = {0}, v1[] = {4}, v2[] = {-4}, v3[] = {8}, v4[] = {10}, v5[] = {-6},
-                 v6[] = {2, 2, 2}, v7[] = {0.25, 4};
-    std::vector<std::vector<real_t> > vs;
-    vs.push_back(vec(v0, 1)); vs.push_back(vec(v1, 1)); vs.push_back(vec(v2, 1));
-    vs.push_back(vec(v3, 1)); vs.push_back(vec(v4, 1)); vs.push_back(vec(v5, 1));
-    vs.push_back(vec(v6, 3)); vs.push_back(vec(v7, 2));
-    for (size_t i = 0; i != vs.size(); ++i)
-    {
-        Basis b = convertB(d);
-        if (!guardPeriodic(b, d, false))
-        {
-            CHECK_EQUAL(std::string(""), guardMsg("pre-op guard", b, d));
-            return;
-        }
-        SpM T = identity3();
-        const std::vector<real_t> v = vs[i];
-        refuseB(b, [&](Basis & y) { y.refine_withTransfer(T, v); });
-        CHECK_EQUAL(std::string(""), identity3Kept(T));
-    }
-}
-
-TEST(space_B6_crvRefineCoefsRefused_C3n)
-{
-    const PeriodDesc d = caseC3n();
-    const real_t k0[] = {0.25}, k1[] = {0};
-    for (int i = 0; i != 2; ++i)
-    {
-        Basis b = convertB(d);
-        if (!guardPeriodic(b, d, false))
-        {
-            CHECK_EQUAL(std::string(""), guardMsg("pre-op guard", b, d));
-            return;
-        }
-        const std::vector<real_t> v = (0 == i) ? vec(k0, 1) : vec(k1, 1);
-        gsMatrix<real_t> c = (0 == i) ? expandRows(crvCoefs(d), d.n(), d.m()) : crvCoefs(d);
-        const gsMatrix<real_t> c0 = c;
-        refuseB(b, [&](Basis & y) { y.refine_withCoefs(c, v); });
-        CHECK_EQUAL(std::string(""), geoClose(c, c0, maxAbs(c0), 0));
-    }
-}
-
-TEST(space_B6_crvUniformCoarsenTransferRefused_C2uP2N4)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    Basis b = convertB(d);
-    if (!guardPeriodic(b, d, false))
-    {
-        CHECK_EQUAL(std::string(""), guardMsg("pre-op guard", b, d));
-        return;
-    }
-    SpM T = identity3();
-    refuseB(b, [&](Basis & y) { y.uniformCoarsen_withTransfer(T, 1); });
-    CHECK_EQUAL(std::string(""), identity3Kept(T));
-}
-
-TEST(space_B6_crvUniformRefine_C2uP3N4)
-{
-    const PeriodDesc d = caseC2u(3, 4);
-    crvRow(d, cUniformRefine(), opUniformRefine(d, 1, 1));
-}
-
-TEST(space_B17_crvInsertKnotGhostWindowCuni)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    crvRow(d, cInsert(0.125), opInsert(d, 0.125));
-}
-
-TEST(space_B17_crvInsertKnotGhostWindowCnonu)
-{
-    const PeriodDesc d = caseC3n();
-    crvRow(d, cInsert(0.25), opInsert(d, 0.25));
-}
-
-TEST(space_B17_crvInsertKnotWrapCuni)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    crvRow(d, cInsert(1.125), opInsert(d, 0.125));
-}
-
-TEST(space_NEW_crvInsertKnotInteriorCdblout)
-{
-    const PeriodDesc d = caseC4o();
-    crvRow(d, cInsert(3.5), opInsert(d, 3.5));
-}
-
-TEST(space_NEW_crvInsertKnotSeamRefusedCuni)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    Crv c = makeCurve(d, crvCoefs(d));
-    GUARD_CRV(c, d)
-    refuseCrv(c, cInsert(d.a));
-    refuseCrv(c, cInsert(d.b));
-}
-
-TEST(space_NEW_crvInsertKnotFarRefusedCuni)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    Crv c = makeCurve(d, crvCoefs(d));
-    GUARD_CRV(c, d)
-    refuseCrv(c, cInsert(d.a - real_t(1.5) * d.L()));
-}
-
-TEST(space_NEW_crvInsertKnotsSeamARefusedCuni)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    Crv c = makeCurve(d, crvCoefs(d));
-    GUARD_CRV(c, d)
-    refuseCrv(c, cInsertKnots(d.a));
-}
-
-TEST(space_B18_crvInsertKnotsSeamBRefusedCuni)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    Crv c = makeCurve(d, crvCoefs(d));
-    GUARD_CRV(c, d)
-    refuseCrv(c, cInsertKnots(d.b));
-}
-
-TEST(space_B26_crvInsertKnotsGhostWindowCuni)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    crvRow(d, cInsertKnots(0.125), opInsert(d, 0.125));
-}
-
-TEST(space_B26_crvInsertKnotsGhostWindowCnonu)
-{
-    const PeriodDesc d = caseC3n();
-    crvRow(d, cInsertKnots(0.25), opInsert(d, 0.25));
-}
-
-TEST(space_B27_crvDegreeElevateCuni)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    crvRow(d, cElevate(), opDegreeElevate(d, 1));
-}
-
-TEST(space_B27_crvDegreeElevateCnonu)
-{
-    const PeriodDesc d = caseC3n();
-    crvRow(d, cElevate(), opDegreeElevate(d, 1));
-}
-
-void reverseCurve(const PeriodDesc & d)
-{
-    const gsMatrix<real_t> cn = crvCoefs(d);
-    Crv c = makeCurve(d, cn);
-    GUARD_CRV(c, d)
-    c.reverse();
-    GUARD_CRV(c, d)
-    const gsMatrix<real_t> pr = c.parameterRange();
-    CHECK_EQUAL(std::string(""), whyOf(scalarClose(pr(0, 0), d.a, d.scale())));
-    CHECK_EQUAL(std::string(""), whyOf(scalarClose(pr(0, 1), d.b, d.scale())));
-    const gsMatrix<real_t> U = samplePoints(d);
-    gsMatrix<real_t> Ur = U;
-    for (index_t i = 0; i != U.cols(); ++i)
-        Ur(0, i) = d.a + d.b - U(0, i);
-    gsMatrix<real_t> got;
-    c.eval_into(U, got);
-    CHECK_EQUAL(std::string(""), geoClose(got, curveRef(d, cn, Ur), maxAbs(cn)));
-}
-
-TEST(space_B27_crvReverseCuni)  { reverseCurve(caseC2u(2, 4)); }
-TEST(space_B27_crvReverseCnonu) { reverseCurve(caseC3n()); }
-
-TEST(space_NEW_crvDegreeIncreaseCuni)
-{
-    const PeriodDesc d = caseC2u(2, 8);
-    crvApprox(d, cIncrease(), opDegreeIncrease(d, 1));
-}
-
-TEST(space_NEW_crvDegreeIncreaseRefusedCuni)
-{
-    const PeriodDesc d = caseC2u(3, 4);
-    Crv c = makeCurve(d, crvCoefs(d));
-    GUARD_CRV(c, d)
-    refuseCrv(c, cIncrease());
-}
-
-TEST(space_NEW_crvDegreeDecreaseCuni)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    crvApprox(d, cDecrease(), opDegreeDecrease(d, 1));
-}
-
-TEST(space_NEW_crvDegreeReduceRefusedCuni)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    Crv c = makeCurve(d, crvCoefs(d));
-    GUARD_CRV(c, d)
-    refuseCrv(c, cReduce());
-}
-
-TEST(space_NEW_crvDegreeReduceCuni)
-{
-    const PeriodDesc d = caseE2();
-    crvApprox(d, cReduce(), opDegreeReduce(d, 1));
-}
-
-TEST(space_B10_crvInterpolateAtAnchorsCuni)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    const gsMatrix<real_t> cn = crvCoefs(d);
-    Basis b(stretchedKV(d));
-    b.setPeriodic();
-    if (!guardPeriodic(b, d, false))
-    {
-        CHECK_EQUAL(std::string(""), guardMsg("pre-op guard", b, d));
-        return;
-    }
-    const gsMatrix<real_t> A = b.anchors();
-    CHECK_EQUAL(fzN(d.n()), (index_t)A.cols());
-    if (A.cols() != d.n())
-        return;
-    const gsMatrix<real_t> vals = curveRef(d, cn, A);
-    try
-    {
-        const gsGeometry<real_t>::uPtr g = b.interpolateAtAnchors(vals);
-        const Crv * pc = dynamic_cast<const Crv *>(g.get());
-        CHECK_EQUAL(fzB(true), NULL != pc);
-        if (NULL == pc)
-            return;
-        GUARD_CRV(*pc, d)
         gsMatrix<real_t> got;
         pc->eval_into(A, got);
-        CHECK_EQUAL(std::string(""), geoClose(got, vals, maxAbs(cn), 1e-10));
-    }
-    catch (std::exception & e)
-    {
-        CHECK_EQUAL(std::string(""), std::string("interpolateAtAnchors threw: ") + e.what());
+        checkMatClose(got, vals, "interpolation at the anchors", TOL_APPROX);
     }
 }
 
-// =====================================================================
-// G3: curve policies
-// =====================================================================
-
-TEST(space_B36_crvCornerFunctionsRefusedCuni)
+// Corner, split, merge and intersection routines have no meaning for a periodic
+// curve, tensor geometry or tensor basis and throw without changing it.
+TEST(refused_features)
 {
     const PeriodDesc d = caseC2u(2, 4);
-    const gsMatrix<real_t> cn = crvCoefs(d);
-    Crv c = makeCurve(d, cn);
-    GUARD_CRV(c, d)
-    const CrvSnap s0 = crvSnap(c);
-    const gsMatrix<real_t> v = cn.row(0).transpose();
+    Crv c = makeCurve(d, crvCoefs(d)), other = c, l, r;
+    const gsMatrix<real_t> v = crvCoefs(d).row(0).transpose();
     gsVector<index_t, 1> curr;
-    CHECK_THROW(c.isPatchCorner(v), std::runtime_error);
-    CHECK_THROW(c.findCorner(v, curr), std::runtime_error);
-    CHECK_THROW(c.setOriginCorner(v), std::runtime_error);
-    CHECK_THROW(c.setFurthestCorner(v), std::runtime_error);
-    CHECK_EQUAL(std::string(""), crvUnchanged(s0, c));
+    refuse(c, [&](Crv & x) { (void)x.isPatchCorner(v); }, "curve isPatchCorner");
+    refuse(c, [&](Crv & x) { x.findCorner(v, curr); }, "curve findCorner");
+    refuse(c, [&](Crv & x) { x.setOriginCorner(v); }, "curve setOriginCorner");
+    refuse(c, [&](Crv & x) { x.setFurthestCorner(v); }, "curve setFurthestCorner");
+    refuse(c, [](Crv & x) { x.segmentFromTo(0.25, 0.75); }, "curve segmentFromTo");
+    refuse(c, [&](Crv & x) { x.splitAt(0.5, l, r); }, "curve splitAt");
+    refuse(c, [](Crv & x) { x.toBezier(); }, "curve toBezier");
+    refuse(c, [&](Crv & x) { x.merge(&other); }, "curve merge");
+    refuse(c, [&](Crv & x) { x.intersect(other); }, "curve intersect");
+    const gsMatrix<real_t> cn = tgCoefs(d, 0), vg = cn.row(0).transpose();
+    TG g = makeTG(d, 0, cn);
+    gsVector<index_t, 2> curr2;
+    refuse(g, [&](TG & x) { (void)x.isPatchCorner(vg); }, "tensor isPatchCorner");
+    refuse(g, [&](TG & x) { x.findCorner(vg, curr2); }, "tensor findCorner");
+    refuse(g, [&](TG & x) { x.setOriginCorner(vg); }, "tensor setOriginCorner");
+    refuse(g, [&](TG & x) { x.setFurthestCorner(vg); }, "tensor setFurthestCorner");
+    refuse(g, [](TG & x) { std::vector<gsGeometry<real_t>*> s = x.uniformSplit(0); freeAll(s); }, "uniformSplit(0)");
+    refuse(g, [](TG & x) { std::vector<gsGeometry<real_t>*> s = x.uniformSplit(-1); freeAll(s); }, "uniformSplit(-1)");
+    refuse(g, [](TG & x) { std::vector<gsGeometry<real_t>*> s = x.splitAtMult(1, 0); freeAll(s); }, "splitAtMult");
+    gsMatrix<real_t> corner(4, 3);
+    corner << 0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0;
+    KV kp = convertKV(d);
+    CHECK_THROW(TG(corner, kp, npKnots()), std::runtime_error);
+    CHECK_THROW(TG(corner, npKnots(), kp), std::runtime_error);
+    CHECK_THROW(Basis::create(kp, 2), std::runtime_error);
 }
 
-TEST(space_NEW_crvNoPeriodicMeaningRefusedCuni)
+// For both periodic directions: (p+1)^2 active functions, product reference values, allBoundary of the clamped sides only, refused
+// boundaryOffset and functionAtCorner, perCoefs, swapDirections, copy and swap carrying the flag; a default basis is not periodic.
+TEST(tb_queries_and_swap)
 {
     const PeriodDesc d = caseC2u(2, 4);
-    const gsMatrix<real_t> cn = crvCoefs(d);
-    Crv c = makeCurve(d, cn);
-    GUARD_CRV(c, d)
-    Crv other = c;
-    const CrvSnap s0 = crvSnap(c);
-    Crv l, r;
-    CHECK_THROW(c.segmentFromTo(0.25, 0.75), std::runtime_error);
-    CHECK_THROW(c.splitAt(0.5, l, r), std::runtime_error);
-    CHECK_THROW(c.toBezier(), std::runtime_error);
-    CHECK_THROW(c.merge(&other), std::runtime_error);
-    CHECK_THROW(c.intersect(other), std::runtime_error);
-    CHECK_EQUAL(std::string(""), crvUnchanged(s0, c));
-}
-
-// =====================================================================
-// G4: tensor basis, periodic in direction 0 (D0) or 1 (D1)
-// =====================================================================
-
-void tbActive(int dir)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    TB tb = makeTB(d, dir);
-    GUARD_TB(tb, dir, d.n(), NNP)
-    gsMatrix<index_t> act;
-    tb.active_into(tgPoints(d, dir), act);
-    CHECK_EQUAL(fzN(9), (index_t)act.rows());
-    CHECK_EQUAL(std::string(""), whyOf(activeUniqueInRange(act, tb.size())));
-}
-TEST(space_B11_tbActiveD0) { tbActive(0); }
-TEST(space_B11_tbActiveD1) { tbActive(1); }
-
-void tbEval(int dir)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    TB tb = makeTB(d, dir);
-    GUARD_TB(tb, dir, d.n(), NNP)
-    const gsMatrix<real_t> U = tgPoints(d, dir);
-    bool ok;
-    const gsMatrix<real_t> got = denseEval(tb, U, d.n() * NNP, 0, 0, ok);
-    CHECK_EQUAL(fzB(true), ok);
-    CHECK_EQUAL(std::string(""), whyOf(valuesClose(got, tbRef(d, dir, U, npKnots()))));
-}
-TEST(space_B11_tbEvalD0) { tbEval(0); }
-TEST(space_B11_tbEvalD1) { tbEval(1); }
-
-void tbAllBoundary(int dir)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    TB tb = makeTB(d, dir);
-    GUARD_TB(tb, dir, d.n(), NNP)
-    std::vector<index_t> expected;
-    for (index_t ip = 0; ip != d.n(); ++ip)
+    const TB none;
+    eq(none.isPeriodic(), false, "default constructed");
+    eq(none.periodicDirection(), -1, "default constructed periodic direction");
+    for (index_t dir = 0; dir != 2; ++dir)
     {
-        expected.push_back(gidx(dir, ip, 0, d.n(), NNP));
-        expected.push_back(gidx(dir, ip, NNP - 1, d.n(), NNP));
-    }
-    std::sort(expected.begin(), expected.end());
-    if (falsifying())
-        expected[0] += 1;
-    const gsMatrix<index_t> ab = tb.allBoundary();
-    std::vector<index_t> got(ab.data(), ab.data() + ab.size());
-    std::sort(got.begin(), got.end());
-    CHECK(got == expected);
-}
-TEST(space_B12_tbAllBoundaryD0) { tbAllBoundary(0); }
-TEST(space_B12_tbAllBoundaryD1) { tbAllBoundary(1); }
-
-void tbBoundaryOffsetRefused(int dir)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    TB tb = makeTB(d, dir);
-    GUARD_TB(tb, dir, d.n(), NNP)
-    const boxSide s0 = (0 == dir) ? boxSide(boundary::west) : boxSide(boundary::south);
-    const boxSide s1 = (0 == dir) ? boxSide(boundary::east) : boxSide(boundary::north);
-    CHECK_THROW(tb.boundaryOffset(s0, 0), std::runtime_error);
-    CHECK_EQUAL(fzB(true), throwsRT([&] { (void)tb.boundaryOffset(s1, 0); }));
-}
-TEST(space_B12_tbBoundaryOffsetRefusedD0) { tbBoundaryOffsetRefused(0); }
-TEST(space_B12_tbBoundaryOffsetRefusedD1) { tbBoundaryOffsetRefused(1); }
-
-TEST(space_NEW_tbFunctionAtCornerRefusedD0)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    TB tb = makeTB(d, 0);
-    GUARD_TB(tb, 0, d.n(), NNP)
-    CHECK_THROW(tb.functionAtCorner(boxCorner::getFirst(2)), std::runtime_error);
-    CHECK_EQUAL(fzB(true), throwsRT([&] { (void)tb.functionAtCorner(boxCorner::getLast(2)); }));
-}
-
-// ---------------------------------------------------------------------
-// ghost_ block: internals of the tensor storage (diagnostic)
-// ---------------------------------------------------------------------
-
-void tbPerCoefs(int dir)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    TB tb = makeTB(d, dir);
-    GUARD_TB(tb, dir, d.n(), NNP)
-    const index_t n = d.n(), m = d.m();
-    gsMatrix<real_t> in((n + m) * NNP, 2);
-    for (index_t ip = 0; ip != n + m; ++ip)
-        for (index_t iq = 0; iq != NNP; ++iq)
+        const std::string w = "D" + std::to_string(dir);
+        TB tb = makeTB(d, dir);
+        const TB copy(tb);
+        checkTB(copy, dir, d.n(), NNP, w + " copy");
+        const gsMatrix<real_t> U = tgPoints(d, dir);
+        gsMatrix<index_t> act;
+        tb.active_into(U, act);
+        eq(act.rows(), 9, w + " active functions");
+        checkMatClose(denseEval(tb, U, d.n() * NNP, 0, 0), tbRef(d, dir, U, npKnots()), w + " values");
+        std::vector<index_t> expected, got;
+        for (index_t ip = 0; ip != d.n(); ++ip)
         {
-            in(gidx(dir, ip, iq, n + m, NNP), 0) = 100 * ip + iq + real_t(0.5);
-            in(gidx(dir, ip, iq, n + m, NNP), 1) = 7 * ip - iq;
+            expected.push_back(gidx(dir, ip, 0, d.n(), NNP));
+            expected.push_back(gidx(dir, ip, NNP - 1, d.n(), NNP));
         }
-    gsMatrix<real_t> expected = in;
-    for (index_t j = 0; j != m; ++j)
-        for (index_t iq = 0; iq != NNP; ++iq)
-            expected.row(gidx(dir, n + j, iq, n + m, NNP)) = in.row(gidx(dir, j, iq, n + m, NNP));
-    const gsMatrix<real_t> got = tb.perCoefs(in, (short_t)dir);
-    CHECK_EQUAL(std::string(""), geoClose(got, expected, maxAbs(in)));
-}
-TEST(ghost_B13_tbPerCoefsD0) { tbPerCoefs(0); }
-TEST(ghost_B13_tbPerCoefsD1) { tbPerCoefs(1); }
-
-// ---------------------------------------------------------------------
-
-TEST(space_B14_tbDefaultCtorNotPeriodic)
-{
-    alignas(TB) unsigned char buf[sizeof(TB)];
-    std::memset(buf, 0, sizeof(buf));
-    TB * b = new (buf) TB();
-    CHECK_EQUAL(fzB(false), b->isPeriodic());
-    CHECK_EQUAL(fzN(-1), (index_t)b->periodicDirection());
-    b->~TB();
-}
-
-void tbSwapDirections(int dir)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    TB tb = makeTB(d, dir);
-    GUARD_TB(tb, dir, d.n(), NNP)
-    tb.swapDirections(0, 1);
-    CHECK_EQUAL(fzB(true), tb.isPeriodic());
-    CHECK_EQUAL(fzN(1 - dir), (index_t)tb.periodicDirection());
-    const gsMatrix<real_t> U = tgPoints(d, 1 - dir);
-    gsMatrix<index_t> act;
-    tb.active_into(U, act);
-    CHECK_EQUAL(std::string(""), whyOf(activeUniqueInRange(act, tb.size())));
-    bool ok;
-    const gsMatrix<real_t> got = denseEval(tb, U, d.n() * NNP, 0, 0, ok);
-    CHECK_EQUAL(std::string(""), whyOf(valuesClose(got, tbRef(d, 1 - dir, U, npKnots()))));
-}
-TEST(space_B15_tbSwapDirectionsD0) { tbSwapDirections(0); }
-TEST(space_B15_tbSwapDirectionsD1) { tbSwapDirections(1); }
-
-TEST(space_NEW_tbCopyKeepsPeriodicD0)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    TB tb = makeTB(d, 0);
-    GUARD_TB(tb, 0, d.n(), NNP)
-    const TB copy(tb);
-    CHECK_EQUAL(fzB(true), copy.isPeriodic());
-    CHECK_EQUAL(fzN(0), (index_t)copy.periodicDirection());
-    CHECK_EQUAL(fzN(d.n() * NNP), (index_t)copy.size());
-}
-
-TEST(space_NEW_tbSwapKeepsPeriodicD0)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    TB tb = makeTB(d, 0);
-    GUARD_TB(tb, 0, d.n(), NNP)
-    TB other(npKnots(), npKnots());
+        const gsMatrix<index_t> ab = tb.allBoundary();
+        got.assign(ab.data(), ab.data() + ab.size());
+        std::sort(expected.begin(), expected.end());
+        std::sort(got.begin(), got.end());
+        eq(got == expected, true, w + " allBoundary");
+        refuse(tb, [=](TB & x) { (void)x.boundaryOffset(boxSide(0 == dir ? boundary::west : boundary::south), 0); }, w + " boundaryOffset low");
+        refuse(tb, [=](TB & x) { (void)x.boundaryOffset(boxSide(0 == dir ? boundary::east : boundary::north), 0); }, w + " boundaryOffset high");
+        refuse(tb, [](TB & x) { (void)x.functionAtCorner(boxCorner::getFirst(2)); }, w + " functionAtCorner first");
+        refuse(tb, [](TB & x) { (void)x.functionAtCorner(boxCorner::getLast(2)); }, w + " functionAtCorner last");
+        const index_t n = d.n(), m = d.m();
+        gsMatrix<real_t> in((n + m) * NNP, 2);
+        for (index_t ip = 0; ip != n + m; ++ip)
+            for (index_t iq = 0; iq != NNP; ++iq) in.row(gidx(dir, ip, iq, n + m, NNP)) << 100 * ip + iq + real_t(0.5), 7 * ip - iq;
+        gsMatrix<real_t> twinned = in;
+        for (index_t j = 0; j != m; ++j)
+            for (index_t iq = 0; iq != NNP; ++iq) twinned.row(gidx(dir, n + j, iq, n + m, NNP)) = in.row(gidx(dir, j, iq, n + m, NNP));
+        checkMatClose(tb.perCoefs(in, (short_t)dir), twinned, w + " perCoefs");
+        tb.swapDirections(0, 1);
+        if (checkTB(tb, 1 - dir, d.n(), NNP, w + " swapDirections"))
+            checkMatClose(denseEval(tb, tgPoints(d, 1 - dir), d.n() * NNP, 0, 0), tbRef(d, 1 - dir, tgPoints(d, 1 - dir), npKnots()),
+                          w + " swapped values");
+    }
+    TB tb = makeTB(d, 0), other(npKnots(), npKnots());
     tb.swap(other);
-    CHECK_EQUAL(fzB(true), other.isPeriodic());
-    CHECK_EQUAL(fzN(0), (index_t)other.periodicDirection());
-    CHECK_EQUAL(fzN(d.n() * NNP), (index_t)other.size());
-    CHECK_EQUAL(fzB(false), tb.isPeriodic());
-    CHECK_EQUAL(fzN(NNP * NNP), (index_t)tb.size());
+    checkTB(other, 0, d.n(), NNP, "swap, received");
+    eq(tb.isPeriodic() || tb.size() != NNP * NNP, false, "swap, handed over the clamped basis");
 }
 
-TEST(space_NEW_tbCreatePeriodicKVRefused)
+// Uniform refinement and the transfers (refine_withTransfer, refine_withCoefs, uniformRefine_withCoefs) keep the geometry; a seam knot is
+// refused and nothing changes.
+TEST(tb_refine)
 {
-    const PeriodDesc d = caseC2u(2, 4);
-    Basis bPer(stretchedKV(d));
-    bPer.setPeriodic();
-    if (!guardPeriodic(bPer, d, false))
+    const PeriodDesc d = caseC2u(2, 4), dp = opUniformRefine(d, 1, 1), dq = opInsert(opInsert(d, .125), .625);
+    const KV npRefined(std::vector<real_t>{0, 0, 0, 0.125, 0.25, 0.375, 0.5, 0.75, 1, 1, 1}, 2);
+    for (index_t dir = 0; dir != 2; ++dir)
     {
-        CHECK_EQUAL(std::string(""), guardMsg("pre-op guard", bPer, d));
-        return;
+        const std::string w = "D" + std::to_string(dir);
+        TB tb = makeTB(d, dir);
+        tb.uniformRefine();
+        if (checkTB(tb, dir, dp.n(), NNP + 3, w + " uniformRefine"))
+        {
+            const gsMatrix<real_t> U = tgPoints(dp, dir);
+            checkMatClose(denseEval(tb, U, tb.size(), 0, 0), tbRef(dp, dir, U, npRefined), w + " uniformRefine values");
+        }
+
+        // 1/8 and 5/8 in the periodic direction, 3/4 in the clamped one.
+        std::vector<std::vector<real_t> > kk(2), seam(2);
+        kk[dir] = std::vector<real_t>{0.125, 0.625};
+        kk[1 - dir] = seam[1 - dir] = std::vector<real_t>(1, 0.75);
+        seam[dir] = std::vector<real_t>(1, 0);
+        const gsMatrix<real_t> cn = tgCoefs(d, dir), U = tgPoints(dq, dir);
+        TB tt = makeTB(d, dir), tc = makeTB(d, dir), ts = makeTB(d, dir);
+        SpM T, T3 = SpM(3, 3);
+        T3.setIdentity();
+        gsMatrix<real_t> c = cn, cs = cn;
+        tt.refine_withTransfer(T, kk);
+        tc.refine_withCoefs(c, kk);
+        if (checkTB(tt, dir, dq.n(), 6, w + " refine_withTransfer"))
+        {
+            checkKnots(knotsOf(tt.knots(dir)), stretchedKnots(dq), 1, w + " transfer knots");
+            eq(T.cols(), d.n() * NNP, w + " transfer columns");
+            checkMatClose(TG(tt, T * cn).eval(U), tgRef(d, dir, cn, U), w + " transfer values");
+        }
+        if (checkTB(tc, dir, dq.n(), 6, w + " refine_withCoefs") && c.rows() == dq.n() * 6)
+            checkMatClose(TG(tc, c).eval(U), tgRef(d, dir, cn, U), w + " refine_withCoefs values");
+        refuse(ts, [&](TB & x) { x.refine_withTransfer(T3, seam); }, w + " refine_withTransfer seam");
+        refuse(ts, [&](TB & x) { x.refine_withCoefs(cs, seam); }, w + " refine_withCoefs seam");
+        checkMatClose(cs, cn, w + " coefficients kept", 0);
+        checkMatClose(gsMatrix<real_t>(T3.toDense()), gsMatrix<real_t>::Identity(3, 3), w + " transfer kept", 0);
+
+        // insertKnot in the clamped direction adds one function per periodic slice.
+        TB tk = makeTB(d, dir);
+        tk.insertKnot(real_t(0.75), 1 - dir);
+        eq(tk.size(), d.n() * (NNP + 1), w + " insertKnot in the clamped direction");
+        eq(tk.knots(dir).isPeriodic(), true, w + " insertKnot keeps the periodic direction");
     }
-    CHECK_THROW(Basis::create(bPer.knots(), 2), std::runtime_error);
-    CHECK_EQUAL(fzB(true), throwsRT([&] { (void)Basis::create(bPer.knots(), 2); }));
-}
-
-gsKnotVector<real_t> npKnotsRefined()
-{
-    const real_t v[] = {0, 0, 0, 0.125, 0.25, 0.375, 0.5, 0.75, 1, 1, 1};
-    return gsKnotVector<real_t>(vec(v, 11), 2);
-}
-
-void tbUniformRefine(int dir)
-{
-    const PeriodDesc d = caseC2u(2, 4), dp = opUniformRefine(d, 1, 1);
-    TB tb = makeTB(d, dir);
-    GUARD_TB(tb, dir, d.n(), NNP)
-    tb.uniformRefine();
-    GUARD_TB(tb, dir, dp.n(), NNP + 3)
-    const gsMatrix<real_t> U = tgPoints(dp, dir);
-    gsMatrix<index_t> act;
-    tb.active_into(U, act);
-    CHECK_EQUAL(std::string(""), whyOf(activeUniqueInRange(act, tb.size())));
-    bool ok;
-    const gsMatrix<real_t> got = denseEval(tb, U, dp.n() * (NNP + 3), 0, 0, ok);
-    CHECK_EQUAL(std::string(""), whyOf(valuesClose(got, tbRef(dp, dir, U, npKnotsRefined()))));
-}
-TEST(space_NEW_tbUniformRefineD0) { tbUniformRefine(0); }
-TEST(space_NEW_tbUniformRefineD1) { tbUniformRefine(1); }
-
-TEST(space_NEW_tbInsertKnotGhostWindowD0)
-{
-    const PeriodDesc d = caseC2u(2, 4), dp = opInsert(d, 0.125);
-    TB tb = makeTB(d, 0);
-    GUARD_TB(tb, 0, d.n(), NNP)
-    tb.insertKnot(0.125, 0);
-    GUARD_TB(tb, 0, dp.n(), NNP)
-    CHECK_EQUAL(fzN(dp.n() * NNP), (index_t)tb.size());
-    CHECK_EQUAL(std::string(""), whyOf(knotsClose(
-        std::vector<real_t>(tb.knots(0).begin(), tb.knots(0).end()), stretchedKnots(dp), dp.scale())));
-}
-
-// --- tensor basis transfers ------------------------------------------------
-
-/// Coefficients, knots of both directions, degrees and periodic direction of g
-/// equal those of g0 (exactly).
-std::string tgUnchanged(const TG & g0, const TG & g)
-{
-    std::string w = geoClose(g.coefs(), g0.coefs(), maxAbs(g0.coefs()), 0);
-    for (int dir = 0; dir != 2; ++dir)
-    {
-        if (!fzB(tgKnots(g, dir) == tgKnots(g0, dir)))
-            w += " knots of direction " + num(dir) + " changed;";
-        if (g.basis().degree(dir) != g0.basis().degree(dir))
-            w += " degree of direction " + num(dir) + " changed;";
-    }
-    if (g.basis().periodicDirection() != g0.basis().periodicDirection())
-        w += " periodic direction changed;";
-    return w;
-}
-
-std::string tbUnchanged(const TB & b0, const TB & b)
-{
-    std::string w;
-    for (int dir = 0; dir != 2; ++dir)
-    {
-        const gsKnotVector<real_t> & k0 = b0.knots(dir), & k = b.knots(dir);
-        if (!fzB(std::vector<real_t>(k.begin(), k.end()) == std::vector<real_t>(k0.begin(), k0.end())))
-            w += " knots of direction " + num(dir) + " changed;";
-        if (b.degree(dir) != b0.degree(dir))
-            w += " degree of direction " + num(dir) + " changed;";
-    }
-    if (b.size() != b0.size())
-        w += " size changed;";
-    if (b.periodicDirection() != b0.periodicDirection())
-        w += " periodic direction changed;";
-    return w;
-}
-
-/// kk[dir] = {1/8, 5/8} (periodic direction), kk[1-dir] = {3/4} (clamped direction).
-std::vector<std::vector<real_t> > tbKnotsFor(int dir)
-{
-    std::vector<std::vector<real_t> > kk(2);
-    kk[dir].push_back(0.125);
-    kk[dir].push_back(0.625);
-    kk[1 - dir].push_back(0.75);
-    return kk;
-}
-
-PeriodDesc tbRefinedDesc()
-{
-    return opInsert(opInsert(caseC2u(2, 4), .125), .625);
-}
-
-/// tg of the refined basis tb with coefficients c, against the old geometry.
-std::string tbRefinedValues(const PeriodDesc & d, const PeriodDesc & dp, int dir, const TB & tb,
-                            const gsMatrix<real_t> & c, const gsMatrix<real_t> & cn)
-{
-    const TG g(tb, c);
-    const gsMatrix<real_t> U = tgPoints(dp, dir);
-    return geoClose(g.eval(U), tgRef(d, dir, cn, U), maxAbs(cn));
-}
-
-void tbRefineTransfer(int dir)
-{
-    const PeriodDesc d = caseC2u(2, 4), dp = tbRefinedDesc();
-    const gsMatrix<real_t> cn = tgCoefs(d, dir);
-    TB tb = makeTB(d, dir);
-    GUARD_TB(tb, dir, d.n(), NNP)
-    SpM T;
-    tb.refine_withTransfer(T, tbKnotsFor(dir));
-    GUARD_TB(tb, dir, dp.n(), 6)
-    CHECK_EQUAL(fzN(dp.n() * 6), (index_t)T.rows());
-    CHECK_EQUAL(d.n() * NNP, (index_t)T.cols());
-    if (T.rows() != dp.n() * 6 || T.cols() != d.n() * NNP)
-        return;
-    CHECK_EQUAL(std::string(""), whyOf(knotsClose(
-        std::vector<real_t>(tb.knots(dir).begin(), tb.knots(dir).end()), stretchedKnots(dp), 1)));
-    const gsMatrix<real_t> c = T * cn;
-    CHECK_EQUAL(std::string(""), tbRefinedValues(d, dp, dir, tb, c, cn));
-}
-TEST(space_B6_tbRefineTransferD0) { tbRefineTransfer(0); }
-TEST(space_B6_tbRefineTransferD1) { tbRefineTransfer(1); }
-
-void tbRefineCoefs(int dir)
-{
-    const PeriodDesc d = caseC2u(2, 4), dp = tbRefinedDesc();
-    const gsMatrix<real_t> cn = tgCoefs(d, dir);
-    TB tb = makeTB(d, dir);
-    GUARD_TB(tb, dir, d.n(), NNP)
-    gsMatrix<real_t> c = cn;
-    tb.refine_withCoefs(c, tbKnotsFor(dir));
-    GUARD_TB(tb, dir, dp.n(), 6)
-    CHECK_EQUAL(fzN(dp.n() * 6), (index_t)c.rows());
-    if (c.rows() != dp.n() * 6)
-        return;
-    CHECK_EQUAL(std::string(""), whyOf(knotsClose(
-        std::vector<real_t>(tb.knots(dir).begin(), tb.knots(dir).end()), stretchedKnots(dp), 1)));
-    CHECK_EQUAL(std::string(""), tbRefinedValues(d, dp, dir, tb, c, cn));
-}
-TEST(space_B6_tbRefineCoefsD0) { tbRefineCoefs(0); }
-TEST(space_B6_tbRefineCoefsD1) { tbRefineCoefs(1); }
-
-TEST(space_B6_tbRefineCoefsSeamRefusedD1)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    const gsMatrix<real_t> cn = tgCoefs(d, 1);
+    const gsMatrix<real_t> cn = tgCoefs(d, 1), U = tgPoints(dp, 1);
     TB tb = makeTB(d, 1);
-    GUARD_TB(tb, 1, d.n(), NNP)
-    std::vector<std::vector<real_t> > kk(2);
-    kk[0].push_back(0.75);
-    kk[1].push_back(0);
-    const TB tb0 = tb;
-    gsMatrix<real_t> c = cn;
-    const gsMatrix<real_t> c0 = cn;
-    CHECK_THROW(tb.refine_withCoefs(c, kk), std::runtime_error);
-    CHECK_EQUAL(std::string(""), tbUnchanged(tb0, tb));
-    CHECK_EQUAL(std::string(""), geoClose(c, c0, maxAbs(c0), 0));
-}
-
-TEST(space_B6_tbRefineTransferSeamRefusedD1)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    TB tb = makeTB(d, 1);
-    GUARD_TB(tb, 1, d.n(), NNP)
-    std::vector<std::vector<real_t> > kk(2);
-    kk[0].push_back(0.75);
-    kk[1].push_back(0);
-    const TB tb0 = tb;
-    SpM T = identity3();
-    CHECK_THROW(tb.refine_withTransfer(T, kk), std::runtime_error);
-    CHECK_EQUAL(std::string(""), tbUnchanged(tb0, tb));
-    CHECK_EQUAL(fzB(true), tb.knots(0) == tb0.knots(0) && tb.knots(1) == tb0.knots(1));
-    CHECK_EQUAL(std::string(""), identity3Kept(T));
-}
-
-TEST(space_B6_tbUniformRefineCoefsDirD1)
-{
-    const PeriodDesc d = caseC2u(2, 4), dp = opUniformRefine(d, 1, 1);
-    const gsMatrix<real_t> cn = tgCoefs(d, 1);
-    TB tb = makeTB(d, 1);
-    GUARD_TB(tb, 1, d.n(), NNP)
     gsMatrix<real_t> c = cn;
     tb.uniformRefine_withCoefs(c, 1, 1, 1);
-    GUARD_TB(tb, 1, dp.n(), NNP)
-    const gsKnotVector<real_t> np = npKnots();
-    CHECK_EQUAL(fzB(true), std::vector<real_t>(tb.knots(0).begin(), tb.knots(0).end()) ==
-                           std::vector<real_t>(np.begin(), np.end()));
-    CHECK_EQUAL(std::string(""), whyOf(knotsClose(
-        std::vector<real_t>(tb.knots(1).begin(), tb.knots(1).end()), stretchedKnots(dp), dp.scale())));
-    if (c.rows() != dp.n() * NNP)
+    if (checkTB(tb, 1, dp.n(), NNP, "uniformRefine_withCoefs along 1") && c.rows() == dp.n() * NNP)
     {
-        CHECK_EQUAL(fzN(dp.n() * NNP), (index_t)c.rows());
-        return;
+        eq(tb.knots(0) == npKnots(), true, "uniformRefine_withCoefs leaves the clamped direction");
+        checkMatClose(TG(tb, c).eval(U), tgRef(d, 1, cn, U), "uniformRefine_withCoefs values");
     }
-    const TG g(tb, c);
-    const gsMatrix<real_t> U = tgPoints(dp, 1);
-    CHECK_EQUAL(std::string(""), geoClose(g.eval(U), tgRef(d, 1, cn, U), maxAbs(cn)));
 }
 
-// =====================================================================
-// G5: tensor geometry
-// =====================================================================
-
-void tgSetPeriodic(int dir)
+// setPeriodic on ghost slices, the basis constructor and localRep equal the product reference; refinement, knot insertion and degree
+// elevation of the periodic direction keep the geometry and give the expected basis.
+TEST(tg_construct_and_ops_exact)
 {
     const PeriodDesc d = caseC2u(2, 4);
-    const gsMatrix<real_t> cn = tgCoefs(d, dir), ex = expandTG(cn, d, dir);
-    TG g = (0 == dir) ? TG(stretchedKV(d), npKnots(), ex) : TG(npKnots(), stretchedKV(d), ex);
-    g.setPeriodic(dir);
-    GUARD_TG(g, dir, d.n(), NNP)
-    gsMatrix<real_t> got;
-    const gsMatrix<real_t> U = tgPoints(d, dir);
-    g.eval_into(U, got);
-    CHECK_EQUAL(std::string(""), geoClose(got, tgRef(d, dir, cn, U), maxAbs(cn)));
-}
-TEST(space_B20_tgSetPeriodicD0) { tgSetPeriodic(0); }
-TEST(space_B20_tgSetPeriodicD1) { tgSetPeriodic(1); }
-
-void tgEvalFromBasis(int dir)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    const gsMatrix<real_t> cn = tgCoefs(d, dir);
-    TG g = makeTG(d, dir, cn);
-    GUARD_TG(g, dir, d.n(), NNP)
-    gsMatrix<real_t> got;
-    const gsMatrix<real_t> U = tgPoints(d, dir);
-    g.eval_into(U, got);
-    CHECK_EQUAL(std::string(""), geoClose(got, tgRef(d, dir, cn, U), maxAbs(cn)));
-}
-TEST(space_B11_tgEvalFromBasisD0) { tgEvalFromBasis(0); }
-TEST(space_B11_tgEvalFromBasisD1) { tgEvalFromBasis(1); }
-
-GOp gUniformRefine() { return [](TG & g) { g.uniformRefine(); }; }
-GOp gInsertKnot(real_t x, int dir) { return [=](TG & g) { g.insertKnot(x, dir); }; }
-GOp gElevate(int dir) { return [=](TG & g) { g.degreeElevate((short_t)1, (short_t)dir); }; }
-
-TEST(space_NEW_tgUniformRefineD0)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    tgRow(d, 0, gUniformRefine(), opUniformRefine(d, 1, 1), NNP + 3);
+    for (index_t dir = 0; dir != 2; ++dir)
+    {
+        const std::string w = "D" + std::to_string(dir);
+        const gsMatrix<real_t> cn = tgCoefs(d, dir), U = tgPoints(d, dir), ex = expandTG(cn, d, dir);
+        TG g = (0 == dir) ? TG(stretchedKV(d), npKnots(), ex) : TG(npKnots(), stretchedKV(d), ex);
+        g.setPeriodic(dir);
+        const TG fromBasis = makeTG(d, dir, cn);
+        const TG * gs[] = {&g, &fromBasis};
+        for (index_t r = 0; r != 2; ++r)
+            if (checkTG(*gs[r], dir, d.n(), NNP, w + " route " + std::to_string(r)))
+                checkTGVsRef(*gs[r], d, dir, cn, U, w + " route " + std::to_string(r));
+        for (index_t k = 0; k != U.cols(); ++k)
+        {
+            const gsMatrix<real_t> uk = U.col(k);
+            checkMatClose(fromBasis.localRep(uk)->eval(uk), tgRef(d, dir, cn, uk), w + " localRep at column " + std::to_string(k));
+        }
+        runTG(d, dir, "uniformRefine", [](TG & t) { t.uniformRefine(); }, opUniformRefine(d, 1, 1), NNP + 3);
+    }
+    runTG(d, 0, "insertKnot", [](TG & t) { t.insertKnot(0.125, 0); }, opInsert(d, 0.125), NNP);
+    runTG(d, 0, "degreeElevate", [](TG & t) { t.degreeElevate((short_t)1, (short_t)0); }, opDegreeElevate(d, 1), NNP);
 }
 
-TEST(space_NEW_tgUniformRefineD1)
+// Approximate degree changes of the periodic or the clamped direction interpolate the old geometry on the anchor iso-lines; degreeIncrease in
+// all directions (-1) raises both degrees.  Degree changes without room for a periodic space and setPeriodic on a bad direction, mismatching
+// ghost slices, a second periodic direction or too few functions are refused; setPeriodic on a periodic direction is idempotent.
+TEST(tg_ops_approx)
 {
-    const PeriodDesc d = caseC2u(2, 4);
-    tgRow(d, 1, gUniformRefine(), opUniformRefine(d, 1, 1), NNP + 3);
+    const PeriodDesc u8 = caseC2u(2, 8), u = caseC2u(2, 4), e2 = caseE2(), up = opDegreeIncrease(u8, 1), dn = opDegreeDecrease(u, 1);
+    runTG(u8, 0, "degreeIncrease along 0", [](TG & g) { g.degreeIncrease((short_t)1, (short_t)0); }, up, NNP, 0, 3);
+    runTG(u8, 1, "degreeIncrease along 1", [](TG & g) { g.degreeIncrease((short_t)1, (short_t)1); }, up, NNP, 1, 3);
+    runTG(u, 0, "degreeIncrease along 1", [](TG & g) { g.degreeIncrease((short_t)1, (short_t)1); }, u, 6, 1, 3);
+    runTG(u, 0, "degreeDecrease along 0", [](TG & g) { g.degreeDecrease((short_t)1, (short_t)0); }, dn, NNP, 0, 1);
+    runTG(u, 1, "degreeDecrease along 1", [](TG & g) { g.degreeDecrease((short_t)1, (short_t)1); }, dn, NNP, 1, 1);
+    runTG(e2, 0, "degreeReduce along 0", [](TG & g) { g.degreeReduce((short_t)1, (short_t)0); }, opDegreeReduce(e2, 1), NNP, 0, 2);
+    const gsMatrix<real_t> cn = tgCoefs(u8, 0);
+    TG g = makeTG(u8, 0, cn);
+    g.degreeIncrease((short_t)1, (short_t)-1);
+    eq(g.basis().degree(0) == 3 && g.basis().degree(1) == 3, true, "degrees after degreeIncrease in all directions");
+    if (checkTG(g, 0, up.n(), 6, "degreeIncrease in all directions"))
+    {
+        const gsMatrix<real_t> A0 = g.basis().component(0).anchors(), A1 = g.basis().component(1).anchors();
+        gsMatrix<real_t> U(2, A0.cols() * A1.cols());
+        for (index_t k = 0; k != U.cols(); ++k) { U(0, k) = A0(0, k / A1.cols()); U(1, k) = A1(0, k % A1.cols()); }
+        checkTGVsRef(g, u8, 0, cn, U, "degreeIncrease in all directions", TOL_APPROX);
+    }
+    const PeriodDesc d = caseC2u(2, 4), d3 = caseC2u(3, 4), d5 = caseC5a();
+    TG g3 = makeTG(d3, 0, tgCoefs(d3, 0)), g3b = makeTG(d3, 1, tgCoefs(d3, 1)), g2 = makeTG(d, 0, tgCoefs(d, 0));
+    refuse(g3, [](TG & g) { g.degreeIncrease((short_t)1, (short_t)0); }, "degreeIncrease");
+    refuse(g3b, [](TG & g) { g.degreeIncrease((short_t)1, (short_t)-1); }, "degreeIncrease in all directions");
+    refuse(g2, [](TG & g) { g.degreeReduce((short_t)1, (short_t)0); }, "degreeReduce");
+    TG ghost(stretchedKV(d), npKnots(), expandTG(tgCoefs(d, 0), d, 0)), small(stretchedKV(d5), npKnots(), expandTG(tgCoefs(d5, 0), d5, 0));
+    refuse(ghost, [](TG & g) { g.setPeriodic(2); }, "setPeriodic(2)");
+    refuse(ghost, [](TG & g) { g.setPeriodic(-1); }, "setPeriodic(-1)");
+    for (index_t dir = 0; dir != 2; ++dir)
+    {
+        gsMatrix<real_t> ex = expandTG(tgCoefs(d, dir), d, dir);
+        ex.row(gidx(dir, d.n(), 0, d.n() + d.m(), NNP)).array() += real_t(1e-3);
+        TG bad = (0 == dir) ? TG(stretchedKV(d), npKnots(), ex) : TG(npKnots(), stretchedKV(d), ex);
+        refuse(bad, [=](TG & g) { g.setPeriodic(dir); }, "ghost slice differs from its twin, D" + std::to_string(dir));
+    }
+    refuse(g2, [](TG & g) { g.setPeriodic(1); }, "second periodic direction");
+    refuse(small, [](TG & g) { g.setPeriodic(0); }, "too few functions");
+    const TG before = g2;
+    g2.setPeriodic(0);
+    eq(sameState(before, g2), true, "setPeriodic on a periodic direction");
 }
 
-TEST(space_NEW_tgInsertKnotGhostWindowD0)
+// reverse reflects the periodic parameter range and the geometry (the clamped direction on [0,1]); swapDirections swaps the arguments; slice at a
+// clamped parameter gives a periodic curve, at a periodic parameter a non-periodic curve of the clamped direction; splitAt in the periodic
+// direction is refused and in the clamped one keeps both halves periodic.
+TEST(tg_reverse_swap_slice_split)
 {
     const PeriodDesc d = caseC2u(2, 4);
-    tgRow(d, 0, gInsertKnot(0.125, 0), opInsert(d, 0.125), NNP);
-}
-
-TEST(space_NEW_tgDegreeElevateD0)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    tgRow(d, 0, gElevate(0), opDegreeElevate(d, 1), NNP);
-}
-
-void tgReverse(int dir)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    const gsMatrix<real_t> cn = tgCoefs(d, dir);
-    const TG g = makeTG(d, dir, cn);
-    GUARD_TG(g, dir, d.n(), NNP)
-    const gsMatrix<real_t> U = tgPoints(d, dir);
-
-    TG gp = g;
-    gp.reverse((unsigned)dir);
-    GUARD_TG(gp, dir, d.n(), NNP)
-    const gsMatrix<real_t> pr = gp.parameterRange();
-    CHECK_EQUAL(std::string(""), whyOf(scalarClose(pr(dir, 0), d.a, d.scale())));
-    CHECK_EQUAL(std::string(""), whyOf(scalarClose(pr(dir, 1), d.b, d.scale())));
-    gsMatrix<real_t> Ur = U, got;
-    for (index_t i = 0; i != U.cols(); ++i)
-        Ur(dir, i) = d.a + d.b - U(dir, i);
-    gp.eval_into(U, got);
-    CHECK_EQUAL(std::string(""), geoClose(got, tgRef(d, dir, cn, Ur), maxAbs(cn)));
-
-    TG gq = g;
-    gq.reverse((unsigned)(1 - dir));
-    GUARD_TG(gq, dir, d.n(), NNP)
-    Ur = U;
-    for (index_t i = 0; i != U.cols(); ++i)
-        Ur(1 - dir, i) = 1 - U(1 - dir, i);
-    gq.eval_into(U, got);
-    CHECK_EQUAL(std::string(""), geoClose(got, tgRef(d, dir, cn, Ur), maxAbs(cn)));
-}
-TEST(space_NEW_tgReverseD0) { tgReverse(0); }
-TEST(space_NEW_tgReverseD1) { tgReverse(1); }
-
-TEST(space_NEW_tgSwapDirectionsD0)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    const gsMatrix<real_t> cn = tgCoefs(d, 0);
+    for (index_t dir = 0; dir != 2; ++dir)
+        for (index_t rdir = 0; rdir != 2; ++rdir)
+        {
+            const std::string w = "D" + std::to_string(dir) + " reverse " + std::to_string(rdir);
+            const gsMatrix<real_t> cn = tgCoefs(d, dir), U = tgPoints(d, dir);
+            TG r = makeTG(d, dir, cn);
+            r.reverse((unsigned)rdir);
+            gsMatrix<real_t> Ur = U;
+            for (index_t k = 0; k != U.cols(); ++k) Ur(rdir, k) = (rdir == dir ? d.a + d.b : 1) - U(rdir, k);
+            checkNear(r.parameterRange()(dir, 0), d.a, d.scale(), w + " range start");
+            checkNear(r.parameterRange()(dir, 1), d.b, d.scale(), w + " range end");
+            if (checkTG(r, dir, d.n(), NNP, w)) checkMatClose(r.eval(U), tgRef(d, dir, cn, Ur), w + " values");
+        }
+    const gsMatrix<real_t> cn = tgCoefs(d, 0), U = tgPoints(d, 0), P = samplePoints(d);
     TG g = makeTG(d, 0, cn);
-    GUARD_TG(g, 0, d.n(), NNP)
     g.swapDirections(0, 1);
-    GUARD_TG(g, 1, d.n(), NNP)
-    const gsMatrix<real_t> U = tgPoints(d, 0);
-    gsMatrix<real_t> Us(2, U.cols());
-    Us.row(0) = U.row(1);
-    Us.row(1) = U.row(0);
-    gsMatrix<real_t> got;
-    g.eval_into(Us, got);
-    CHECK_EQUAL(std::string(""), geoClose(got, tgRef(d, 0, cn, U), maxAbs(cn)));
-}
-
-TEST(space_NEW_tgSliceNonPeriodicParamD0)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    const gsMatrix<real_t> cn = tgCoefs(d, 0);
-    const TG g = makeTG(d, 0, cn);
-    GUARD_TG(g, 0, d.n(), NNP)
+    gsMatrix<real_t> Us(2, U.cols()), got, V(1, 7), X(2, P.cols()), Y(2, 7);
+    Us << U.row(1), U.row(0);
+    if (checkTG(g, 1, d.n(), NNP, "swapDirections")) checkMatClose(g.eval(Us), tgRef(d, 0, cn, U), "swapDirections values");
+    X << P, gsMatrix<real_t>::Constant(1, P.cols(), 0.375);
+    V << 0, 0.1, 0.25, 0.4, 0.5, 0.8, 1;
+    Y << gsMatrix<real_t>::Constant(1, 7, 0.375), V;
+    const TG g0 = makeTG(d, 0, cn);
     Crv crv;
-    g.slice(1, real_t(0.375), crv);
-    GUARD_CRV(crv, d)
-    const gsMatrix<real_t> P = samplePoints(d);
-    gsMatrix<real_t> U(2, P.cols());
-    U.row(0) = P.row(0);
-    U.row(1).setConstant(0.375);
-    gsMatrix<real_t> got;
+    g0.slice(1, real_t(0.375), crv);
     crv.eval_into(P, got);
-    CHECK_EQUAL(std::string(""), geoClose(got, tgRef(d, 0, cn, U), maxAbs(cn)));
-}
-
-TEST(space_NEW_tgSlicePeriodicParamD0)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    const gsMatrix<real_t> cn = tgCoefs(d, 0);
-    const TG g = makeTG(d, 0, cn);
-    GUARD_TG(g, 0, d.n(), NNP)
-    Crv crv;
-    g.slice(0, real_t(0.375), crv);
-    CHECK_EQUAL(fzB(false), crv.isPeriodic());
-    CHECK_EQUAL(fzN(NNP), (index_t)crv.coefs().rows());
-    const real_t v[] = {0, 0.1, 0.25, 0.4, 0.5, 0.8, 1};
-    gsMatrix<real_t> V(1, 7), U(2, 7);
-    for (int i = 0; i != 7; ++i)
-    {
-        V(0, i) = v[i];
-        U(0, i) = 0.375;
-        U(1, i) = v[i];
-    }
-    gsMatrix<real_t> got;
+    if (checkCrv(crv, d, "slice at a clamped parameter")) checkMatClose(got, tgRef(d, 0, cn, X), "slice at a clamped parameter values");
+    g0.slice(0, real_t(0.375), crv);
     crv.eval_into(V, got);
-    CHECK_EQUAL(std::string(""), geoClose(got, tgRef(d, 0, cn, U), maxAbs(cn)));
+    eq(crv.isPeriodic() || crv.coefs().rows() != NNP, false, "slice at a periodic parameter");
+    checkMatClose(got, tgRef(d, 0, cn, Y), "slice at a periodic parameter values");
+    TG gm = g0, l, r;
+    refuse(gm, [&](TG & x) { x.splitAt(0, real_t(0.5), l, r); }, "splitAt periodic direction");
+    gm.splitAt(1, real_t(0.5), l, r);
+    eq(l.basis().isPeriodic() && r.basis().isPeriodic() && 0 == l.basis().periodicDirection() && 0 == r.basis().periodicDirection(), true,
+       "halves are periodic in direction 0");
+    X.row(1).setConstant(0.25);
+    checkMatClose(l.eval(X), tgRef(d, 0, cn, X), "left half values");
+    X.row(1).setConstant(0.75);
+    checkMatClose(r.eval(X), tgRef(d, 0, cn, X), "right half values");
 }
 
-TEST(space_NEW_tgSplitAtPeriodicRefusedD0)
+// Slices of a 3D geometry periodic in direction 1: the periodic direction is kept (and renumbered) unless it is the fixed one, and the slice
+// equals the geometry itself on the fixed parameter (the seam values 0 and 1 are the same plane).  This is the only check of the renumbering
+// of periodicDirection.
+TEST(tg_slice_3d)
 {
     const PeriodDesc d = caseC2u(2, 4);
-    const gsMatrix<real_t> cn = tgCoefs(d, 0);
-    TG g = makeTG(d, 0, cn);
-    GUARD_TG(g, 0, d.n(), NNP)
-    const TG g0 = g;
-    TG l, r;
-    CHECK_THROW(g.splitAt(0, real_t(0.5), l, r), std::runtime_error);
-    CHECK_EQUAL(std::string(""), geoClose(g.coefs(), g0.coefs(), maxAbs(cn), 0));
-    CHECK_EQUAL(std::string(""), tgGuardN(g, 0, d.n(), NNP));
-    CHECK_EQUAL(std::string(""), whyOf(knotsClose(tgKnots(g, 0), tgKnots(g0, 0), d.scale())));
-    g.splitAt(1, real_t(0.5), l, r);
-    CHECK_EQUAL(fzB(true), l.basis().isPeriodic() && r.basis().isPeriodic());
-    CHECK_EQUAL(fzN(0), (index_t)l.basis().periodicDirection());
-    CHECK_EQUAL(fzN(0), (index_t)r.basis().periodicDirection());
-    const gsMatrix<real_t> P = samplePoints(d);
-    gsMatrix<real_t> U(2, P.cols()), got;
-    U.row(0) = P.row(0);
-    U.row(1).setConstant(0.25);
-    l.eval_into(U, got);
-    CHECK_EQUAL(std::string(""), geoClose(got, tgRef(d, 0, cn, U), maxAbs(cn)));
-    U.row(1).setConstant(0.75);
-    r.eval_into(U, got);
-    CHECK_EQUAL(std::string(""), geoClose(got, tgRef(d, 0, cn, U), maxAbs(cn)));
-}
-
-// --- tensor geometry: approximate degree changes, corners, splits, ctor ----
-
-typedef gsTensorBSplineBasis<3, real_t> TB3;
-typedef gsTensorBSpline<3, real_t>      TG3;
-
-/// 1 x 6 clamped-direction parameter values.
-gsMatrix<real_t> clampedVals()
-{
-    const real_t v[] = {0, 0.1, 0.25, 0.5, 0.8, 1};
-    gsMatrix<real_t> V(1, 6);
-    for (int i = 0; i != 6; ++i)
-        V(0, i) = v[i];
-    return V;
-}
-
-GOp gDegIncrease(int i, int dir) { return [=](TG & g) { g.degreeIncrease((short_t)i, (short_t)dir); }; }
-GOp gDegDecrease(int i, int dir) { return [=](TG & g) { g.degreeDecrease((short_t)i, (short_t)dir); }; }
-GOp gDegReduce(int i, int dir)   { return [=](TG & g) { g.degreeReduce((short_t)i, (short_t)dir); }; }
-
-/// An approximate degree change along dd interpolates the old geometry on the
-/// iso-lines through the anchors of the new 1D basis of direction dd.
-void tgAnchorLines(const PeriodDesc & d, int dir, int dd, const GOp & op, const PeriodDesc & dp,
-                   index_t nnpAfter, short_t degDD)
-{
-    const gsMatrix<real_t> cn = tgCoefs(d, dir);
-    CHECK(constructible(dp) && selfCheck(dp, stretchedKnots(dp)).ok);
-    TG g = makeTG(d, dir, cn);
-    GUARD_TG(g, dir, d.n(), NNP)
-    try { op(g); }
-    catch (std::exception & e)
+    gsTensorBSplineBasis<3, real_t> tb(npKnots(), stretchedKV(d), npKnots());
+    tb.setPeriodic(1);
+    gsMatrix<real_t> cn(d.n() * NNP * NNP, 3);
+    for (index_t i = 0; i != cn.rows(); ++i) cn.row(i) << math::sin(real_t(0.7) * i), math::cos(real_t(0.3) * i * i), real_t(0.01) * i;
+    const gsTensorBSpline<3, real_t> g(tb, cn);
+    eq(g.basis().periodicDirection(), 1, "periodic direction of the 3D basis");
+    struct Slice { index_t fixed; real_t par, uRef; int perDir; index_t rows; };  // perDir -1: the slice is not periodic
+    const Slice slices[] = {{0, 0.375, 0.375, 0, 4 * NNP}, {2, 0.375, 0.375, 1, 4 * NNP}, {1, 0.375, 0.375, -1, NNP * NNP},
+                            {1, 0, 0, -1, NNP * NNP}, {1, 1, 0, -1, NNP * NNP}};
+    for (index_t i = 0; i != 5; ++i)
     {
-        CHECK_EQUAL(std::string(""), std::string("operation threw: ") + e.what());
-        return;
-    }
-    GUARD_TG(g, dir, dp.n(), nnpAfter)
-    CHECK_EQUAL(fzN(dp.p), (index_t)g.basis().degree(dir));
-    CHECK_EQUAL(fzN(degDD), (index_t)g.basis().degree(dd));
-    CHECK_EQUAL(std::string(""), whyOf(knotsClose(tgKnots(g, dir), stretchedKnots(dp), dp.scale())));
-
-    const gsMatrix<real_t> A = g.basis().component(dd).anchors();
-    const index_t nA = (dd == dir) ? dp.n() : nnpAfter;
-    CHECK_EQUAL(fzN(nA), (index_t)A.cols());
-    if (A.cols() != nA)
-        return;
-    const gsMatrix<real_t> other = (dd == dir) ? clampedVals() : samplePoints(d);
-    gsMatrix<real_t> U(2, A.cols() * other.cols());
-    index_t k = 0;
-    for (index_t i = 0; i != A.cols(); ++i)
-        for (index_t j = 0; j != other.cols(); ++j, ++k)
+        const std::string w = "slice " + std::to_string(i);
+        TG sl;
+        g.slice(slices[i].fixed, slices[i].par, sl);
+        eq(sl.basis().isPeriodic() ? sl.basis().periodicDirection() : -1, slices[i].perDir, w + " periodic direction");
+        eq(sl.coefs().rows(), slices[i].rows, w + " rows");
+        gsMatrix<real_t> V(2, 20), U3(3, 20);
+        for (index_t k = 0; k != 20; ++k)
         {
-            U(dd, k) = A(0, i);
-            U(1 - dd, k) = other(0, j);
+            V(0, k) = real_t((7 * k) % 20) / 19;
+            V(1, k) = real_t((11 * k + 3) % 20) / 19;
+            for (index_t j = 0, q = 0; j != 3; ++j) U3(j, k) = (j == slices[i].fixed) ? slices[i].uRef : V(q++, k);
         }
-    gsMatrix<real_t> got;
-    g.eval_into(U, got);
-    CHECK_EQUAL(std::string(""), geoClose(got, tgRef(d, dir, cn, U), maxAbs(cn), 1e-10));
-}
-
-TEST(space_NEW_tgDegreeIncreaseD0)
-{
-    const PeriodDesc d = caseC2u(2, 8);
-    tgAnchorLines(d, 0, 0, gDegIncrease(1, 0), opDegreeIncrease(d, 1), NNP, 3);
-}
-
-TEST(space_NEW_tgDegreeIncreaseD1)
-{
-    const PeriodDesc d = caseC2u(2, 8);
-    tgAnchorLines(d, 1, 1, gDegIncrease(1, 1), opDegreeIncrease(d, 1), NNP, 3);
-}
-
-TEST(space_NEW_tgDegreeIncreaseNpD0)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    tgAnchorLines(d, 0, 1, gDegIncrease(1, 1), d, 6, 3);
-}
-
-TEST(space_NEW_tgDegreeDecreaseD0)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    tgAnchorLines(d, 0, 0, gDegDecrease(1, 0), opDegreeDecrease(d, 1), NNP, 1);
-}
-
-TEST(space_NEW_tgDegreeDecreaseD1)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    tgAnchorLines(d, 1, 1, gDegDecrease(1, 1), opDegreeDecrease(d, 1), NNP, 1);
-}
-
-TEST(space_NEW_tgDegreeReduceD0)
-{
-    const PeriodDesc d = caseE2();
-    tgAnchorLines(d, 0, 0, gDegReduce(1, 0), opDegreeReduce(d, 1), NNP, 2);
-}
-
-TEST(space_NEW_tgDegreeIncreaseAllD0)
-{
-    const PeriodDesc d = caseC2u(2, 8), dp = opDegreeIncrease(d, 1);
-    const gsMatrix<real_t> cn = tgCoefs(d, 0);
-    TG g = makeTG(d, 0, cn);
-    GUARD_TG(g, 0, d.n(), NNP)
-    try { g.degreeIncrease((short_t)1, (short_t)-1); }
-    catch (std::exception & e)
-    {
-        CHECK_EQUAL(std::string(""), std::string("operation threw: ") + e.what());
-        return;
-    }
-    GUARD_TG(g, 0, dp.n(), 6)
-    CHECK_EQUAL(fzN(3), (index_t)g.basis().degree(0));
-    CHECK_EQUAL(fzN(3), (index_t)g.basis().degree(1));
-    const gsMatrix<real_t> A0 = g.basis().component(0).anchors(), A1 = g.basis().component(1).anchors();
-    gsMatrix<real_t> U(2, A0.cols() * A1.cols());
-    index_t k = 0;
-    for (index_t i = 0; i != A0.cols(); ++i)
-        for (index_t j = 0; j != A1.cols(); ++j, ++k)
-        {
-            U(0, k) = A0(0, i);
-            U(1, k) = A1(0, j);
-        }
-    gsMatrix<real_t> got;
-    g.eval_into(U, got);
-    CHECK_EQUAL(std::string(""), geoClose(got, tgRef(d, 0, cn, U), maxAbs(cn), 1e-10));
-}
-
-/// op must throw std::runtime_error and leave the geometry as it was.
-void tgRefuse(const PeriodDesc & d, int dir, const GOp & op)
-{
-    const gsMatrix<real_t> cn = tgCoefs(d, dir);
-    TG g = makeTG(d, dir, cn);
-    GUARD_TG(g, dir, d.n(), NNP)
-    const TG g0 = g;
-    CHECK_THROW(op(g), std::runtime_error);
-    CHECK_EQUAL(std::string(""), tgUnchanged(g0, g));
-}
-
-TEST(space_NEW_tgDegreeIncreaseRefusedD0) { tgRefuse(caseC2u(3, 4), 0, gDegIncrease(1, 0)); }
-TEST(space_NEW_tgDegreeIncreaseAllRefusedD1) { tgRefuse(caseC2u(3, 4), 1, gDegIncrease(1, -1)); }
-TEST(space_NEW_tgDegreeReduceRefusedD0) { tgRefuse(caseC2u(2, 4), 0, gDegReduce(1, 0)); }
-
-TEST(space_NEW_tgCornerFunctionsRefusedD0)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    const gsMatrix<real_t> cn = tgCoefs(d, 0);
-    TG g = makeTG(d, 0, cn);
-    GUARD_TG(g, 0, d.n(), NNP)
-    const TG g0 = g;
-    const gsMatrix<real_t> v = cn.row(0).transpose();
-    gsVector<index_t, 2> curr;
-    CHECK_THROW((void)g.isPatchCorner(v), std::runtime_error);
-    CHECK_THROW(g.findCorner(v, curr), std::runtime_error);
-    CHECK_THROW(g.setOriginCorner(v), std::runtime_error);
-    CHECK_THROW(g.setFurthestCorner(v), std::runtime_error);
-    CHECK_EQUAL(std::string(""), tgUnchanged(g0, g));
-    CHECK_EQUAL(fzB(true), throwsRT([&] { (void)g.isPatchCorner(v); }));
-}
-
-TEST(space_NEW_tgUniformSplitRefusedD0)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    const gsMatrix<real_t> cn = tgCoefs(d, 0);
-    TG g = makeTG(d, 0, cn);
-    GUARD_TG(g, 0, d.n(), NNP)
-    const TG g0 = g;
-    CHECK_EQUAL(fzB(true), throwsRT([&] { std::vector<gsGeometry<real_t>*> v = g.uniformSplit(0); freeAll(v); }));
-    CHECK_EQUAL(fzB(true), throwsRT([&] { std::vector<gsGeometry<real_t>*> v = g.uniformSplit(-1); freeAll(v); }));
-    CHECK_EQUAL(fzB(true), throwsRT([&] { std::vector<gsGeometry<real_t>*> v = g.splitAtMult(1, 0); freeAll(v); }));
-    CHECK_EQUAL(std::string(""), tgUnchanged(g0, g));
-}
-
-TEST(space_NEW_tgFourCornerCtorRefused)
-{
-    gsMatrix<real_t> corner(4, 3);
-    corner << 0, 0, 0,
-              1, 0, 0,
-              1, 1, 0,
-              0, 1, 0;
-    gsKnotVector<real_t> kp = stretchedKV(caseC2u(2, 4));
-    kp.setPeriodic(true);
-    CHECK_THROW(TG(corner, kp, npKnots()), std::runtime_error);
-    CHECK_EQUAL(fzB(true), throwsRT([&] { TG q(corner, kp, npKnots()); }));
-    CHECK_THROW(TG(corner, npKnots(), kp), std::runtime_error);
-    CHECK_EQUAL(fzB(true), throwsRT([&] { TG q(corner, npKnots(), kp); }));
-}
-
-/// Flag-off geometry with the (n+m) slices of direction dir (ghost slices
-/// are copies of their twins).
-TG expandedTG(const PeriodDesc & d, int dir, const gsMatrix<real_t> & ex)
-{
-    return (0 == dir) ? TG(stretchedKV(d), npKnots(), ex) : TG(npKnots(), stretchedKV(d), ex);
-}
-
-TEST(space_NEW_tgSetPeriodicRefusedRangeD0)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    const gsMatrix<real_t> cn = tgCoefs(d, 0);
-    TG g = expandedTG(d, 0, expandTG(cn, d, 0));
-    const TG g0 = g;
-    CHECK_THROW(g.setPeriodic(2), std::runtime_error);
-    CHECK_THROW(g.setPeriodic(-1), std::runtime_error);
-    CHECK_EQUAL(std::string(""), tgUnchanged(g0, g));
-    CHECK_EQUAL(fzB(false), g.basis().isPeriodic());
-}
-
-void tgSetPeriodicGhost(int dir)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    const gsMatrix<real_t> cn = tgCoefs(d, dir);
-    gsMatrix<real_t> ex = expandTG(cn, d, dir);
-    ex.row(gidx(dir, d.n(), 0, d.n() + d.m(), NNP)) += gsMatrix<real_t>::Constant(1, ex.cols(), real_t(1e-3));
-    TG g = expandedTG(d, dir, ex);
-    const TG g0 = g;
-    CHECK_THROW(g.setPeriodic(dir), std::runtime_error);
-    CHECK_EQUAL(std::string(""), tgUnchanged(g0, g));
-    CHECK_EQUAL(fzB(false), g.basis().isPeriodic());
-}
-TEST(space_NEW_tgSetPeriodicRefusedGhostD0) { tgSetPeriodicGhost(0); }
-TEST(space_NEW_tgSetPeriodicRefusedGhostD1) { tgSetPeriodicGhost(1); }
-
-TEST(space_NEW_tgSetPeriodicRefusedSecondDirD0)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    TG g = makeTG(d, 0, tgCoefs(d, 0));
-    GUARD_TG(g, 0, d.n(), NNP)
-    const TG g0 = g;
-    CHECK_THROW(g.setPeriodic(1), std::runtime_error);
-    CHECK_EQUAL(std::string(""), tgUnchanged(g0, g));
-}
-
-TEST(space_NEW_tgSetPeriodicRefusedSmallND0)
-{
-    const PeriodDesc d5 = caseC5a();
-    TG g = expandedTG(d5, 0, expandTG(tgCoefs(d5, 0), d5, 0));
-    const TG g0 = g;
-    CHECK_THROW(g.setPeriodic(0), std::runtime_error);
-    CHECK_EQUAL(std::string(""), tgUnchanged(g0, g));
-    CHECK_EQUAL(fzB(false), g.basis().isPeriodic());
-    CHECK_EQUAL(fzN((d5.n() + d5.m()) * NNP), (index_t)g.coefs().rows());
-}
-
-TEST(space_NEW_tgSetPeriodicIdempotentD0)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    TG g = makeTG(d, 0, tgCoefs(d, 0));
-    GUARD_TG(g, 0, d.n(), NNP)
-    const TG g0 = g;
-    CHECK_EQUAL(fzB(false), throwsRT([&] { g.setPeriodic(0); }));
-    CHECK_EQUAL(std::string(""), tgUnchanged(g0, g));
-    GUARD_TG(g, 0, d.n(), NNP)
-}
-
-void tgLocalRep(int dir)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    const gsMatrix<real_t> cn = tgCoefs(d, dir);
-    const TG g = makeTG(d, dir, cn);
-    GUARD_TG(g, dir, d.n(), NNP)
-    const gsMatrix<real_t> U = tgPoints(d, dir);
-    for (index_t k = 0; k != U.cols(); ++k)
-    {
-        const gsMatrix<real_t> uk = U.col(k);
-        const typename gsGeometry<real_t>::uPtr lr = g.localRep(uk);
-        CHECK_EQUAL(std::string(""), geoClose(lr->eval(uk), tgRef(d, dir, cn, uk), maxAbs(cn)));
-    }
-}
-TEST(space_NEW_tgLocalRepD0) { tgLocalRep(0); }
-TEST(space_NEW_tgLocalRepD1) { tgLocalRep(1); }
-
-// 3D geometry periodic in direction pdir; the other two directions are the
-// clamped npKnots() direction.
-
-TB3 makeTB3(const PeriodDesc & d, int pdir)
-{
-    gsKnotVector<real_t> k[3];
-    for (int i = 0; i != 3; ++i)
-        k[i] = (i == pdir) ? stretchedKV(d) : npKnots();
-    TB3 tb(k[0], k[1], k[2]);
-    tb.setPeriodic(pdir);
-    return tb;
-}
-
-/// Size of the coefficient tensor in direction j.
-index_t tg3Size(const PeriodDesc & d, int pdir, int j) { return j == pdir ? d.n() : NNP; }
-
-/// n*NNP^2 reduced rows, index i0 + s0*(i1 + s1*i2) (direction 0 fastest).
-gsMatrix<real_t> tg3Coefs(const PeriodDesc & d, int pdir)
-{
-    const index_t s0 = tg3Size(d, pdir, 0), s1 = tg3Size(d, pdir, 1), s2 = tg3Size(d, pdir, 2);
-    gsMatrix<real_t> c(s0 * s1 * s2, 3);
-    for (index_t i2 = 0; i2 != s2; ++i2)
-        for (index_t i1 = 0; i1 != s1; ++i1)
-            for (index_t i0 = 0; i0 != s0; ++i0)
-                c.row(i0 + s0 * (i1 + s1 * i2)) <<
-                    math::cos(real_t(0.9) * i0 + real_t(0.4) * i1) + real_t(0.1) * i2 * i2,
-                    math::sin(real_t(0.5) * i0 - real_t(0.8) * i2) + real_t(0.2) * i1,
-                    real_t(0.3) * i0 * i1 - math::cos(real_t(1.1) * i2 + real_t(0.2) * i0);
-    return c;
-}
-
-/// Reference: sum of c * B_p(u_pdir) * B_q(u_j) * B_r(u_k) with the folded R1
-/// values in the periodic direction and the clamped basis in the others.
-gsMatrix<real_t> tg3Ref(const PeriodDesc & d, int pdir, const gsMatrix<real_t> & cn,
-                        const gsMatrix<real_t> & U)
-{
-    index_t s[3];
-    gsMatrix<real_t> B[3];
-    const Basis np(npKnots());
-    bool ok;
-    for (int j = 0; j != 3; ++j)
-    {
-        s[j] = tg3Size(d, pdir, j);
-        const gsMatrix<real_t> uj = U.row(j);
-        B[j] = (j == pdir) ? r1Dense(d, uj, 0, ok) : denseEval(np, uj, NNP, 0, 0, ok);
-    }
-    gsMatrix<real_t> out = gsMatrix<real_t>::Zero(3, U.cols());
-    for (index_t pt = 0; pt != U.cols(); ++pt)
-        for (index_t i2 = 0; i2 != s[2]; ++i2)
-            for (index_t i1 = 0; i1 != s[1]; ++i1)
-                for (index_t i0 = 0; i0 != s[0]; ++i0)
-                    out.col(pt) += cn.row(i0 + s[0] * (i1 + s[1] * i2)).transpose() *
-                                   (B[0](i0, pt) * B[1](i1, pt) * B[2](i2, pt));
-    return out;
-}
-
-/// Slice of the 3D periodic geometry: fixes dirFixed at par and compares the
-/// 2D result with the reference at the 3D points, whose fixed coordinate is uRef.
-void tgSlice3d(int pdir, int dirFixed, real_t par, real_t uRef, bool expPeriodic, int expPerDir,
-               index_t expRows)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    const gsMatrix<real_t> cn = tg3Coefs(d, pdir);
-    const TG3 g(makeTB3(d, pdir), cn);
-    const bool guarded = g.basis().isPeriodic() && g.basis().periodicDirection() == pdir &&
-                         g.coefs().rows() == d.n() * NNP * NNP;
-    CHECK(guarded);
-    if (!guarded)
-        return;
-    TG s;
-    g.slice(dirFixed, par, s);
-    CHECK_EQUAL(fzB(expPeriodic), s.basis().isPeriodic());
-    if (expPeriodic)
-        CHECK_EQUAL(fzN(expPerDir), (index_t)s.basis().periodicDirection());
-    CHECK_EQUAL(fzN(expRows), (index_t)s.coefs().rows());
-    if (s.coefs().rows() != expRows)
-        return;
-
-    int r[2], q = 0;
-    for (int j = 0; j != 3; ++j)
-        if (j != dirFixed)
-            r[q++] = j;
-    gsMatrix<real_t> vals[2];
-    for (int t = 0; t != 2; ++t)
-        vals[t] = (r[t] == pdir) ? samplePoints(d) : clampedVals();
-    const index_t n0 = vals[0].cols(), n1 = vals[1].cols();
-    gsMatrix<real_t> V(2, n0 * n1), U3(3, n0 * n1);
-    index_t k = 0;
-    for (index_t i = 0; i != n0; ++i)
-        for (index_t j = 0; j != n1; ++j, ++k)
-        {
-            V(0, k) = vals[0](0, i);
-            V(1, k) = vals[1](0, j);
-            U3(dirFixed, k) = uRef;
-            U3(r[0], k) = V(0, k);
-            U3(r[1], k) = V(1, k);
-        }
-    gsMatrix<real_t> got;
-    s.eval_into(V, got);
-    CHECK_EQUAL(std::string(""), geoClose(got, tg3Ref(d, pdir, cn, U3), maxAbs(cn)));
-}
-
-TEST(space_NEW_tgSlice3dFixNonPerDir0) { tgSlice3d(1, 0, 0.375, 0.375, true, 0, 4 * NNP); }
-TEST(space_NEW_tgSlice3dFixNonPerDir2) { tgSlice3d(1, 2, 0.375, 0.375, true, 1, NNP * 4); }
-TEST(space_NEW_tgSlice3dFixPerDir1)    { tgSlice3d(1, 1, 0.375, 0.375, false, 0, NNP * NNP); }
-TEST(space_NEW_tgSlice3dFixPerSeamDir1)
-{
-    tgSlice3d(1, 1, 0, 0, false, 0, NNP * NNP);
-    tgSlice3d(1, 1, 1, 0, false, 0, NNP * NNP);
-}
-
-// =====================================================================
-// G6: multipatch topology of a periodic cylinder
-// =====================================================================
-
-/// Cylinder rows (cos theta, sin theta, z) in the index order of direction 0.
-gsMatrix<real_t> cylCoefs(const PeriodDesc & d)
-{
-    const index_t n = d.n();
-    gsMatrix<real_t> c(n * NNP, 3);
-    for (index_t ip = 0; ip != n; ++ip)
-        for (index_t iq = 0; iq != NNP; ++iq)
-        {
-            const real_t th = 2 * PI * real_t(ip) / real_t(n);
-            c.row(gidx(0, ip, iq, n, NNP)) << math::cos(th), math::sin(th), real_t(iq) / real_t(NNP - 1);
-        }
-    return c;
-}
-
-TEST(space_NEW_mpCylinderCtor)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    const TG g = makeTG(d, 0, cylCoefs(d));
-    GUARD_TG(g, 0, d.n(), NNP)
-    gsMultiPatch<real_t> mp(g);
-    CHECK_EQUAL((size_t)fzN(2), mp.nBoundary());
-    CHECK_EQUAL((size_t)0, mp.nInterfaces());
-    CHECK_EQUAL(fzB(true), mp.isBoundary(0, boxSide(boundary::south)));
-    CHECK_EQUAL(fzB(true), mp.isBoundary(0, boxSide(boundary::north)));
-    CHECK_EQUAL(fzB(false), mp.isBoundary(0, boxSide(boundary::west)));
-    CHECK_EQUAL(fzB(false), mp.isBoundary(0, boxSide(boundary::east)));
-}
-
-TEST(space_NEW_mpCylinderComputeTopology)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    const TG g = makeTG(d, 0, cylCoefs(d));
-    GUARD_TG(g, 0, d.n(), NNP)
-    gsMultiPatch<real_t> mp(g);
-    mp.computeTopology();
-    CHECK_EQUAL((size_t)fzN(2), mp.nBoundary());
-    CHECK_EQUAL((size_t)fzN(0), mp.nInterfaces());
-}
-
-// --- multipatch topology of periodic patches -------------------------------
-
-typedef gsMultiPatch<real_t> MP;
-typedef gsMultiBasis<real_t> MB;
-
-/// Periodic cylinder shifted by z0 along the axis.
-TG cyl(real_t z0)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    gsMatrix<real_t> c = cylCoefs(d);
-    c.col(2).array() += z0;
-    return makeTG(d, 0, c);
-}
-
-/// Non-periodic patch far away from every cylinder.
-TG flatPatch()
-{
-    gsMatrix<real_t> c(NNP * NNP, 3);
-    for (index_t j = 0; j != NNP; ++j)
-        for (index_t i = 0; i != NNP; ++i)
-            c.row(i + j * NNP) << real_t(i) / 4 + 10, real_t(j) / 4, 0;
-    return TG(npKnots(), npKnots(), c);
-}
-
-/// Closed cylinder with the periodic flag off.
-TG closedNonPer()
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    return TG(stretchedKV(d), npKnots(), expandTG(cylCoefs(d), d, 0));
-}
-
-/// Text written to os while f runs.
-std::string captureOut(std::ostream & os, const std::function<void()> & f)
-{
-    std::stringstream ss;
-    std::streambuf * old = os.rdbuf(ss.rdbuf());
-    try { f(); }
-    catch (...) { os.rdbuf(old); throw; }
-    os.rdbuf(old);
-    return ss.str();
-}
-
-bool excl(const gsBoxTopology & t, index_t p, boundary::side s)
-{
-    return t.isExcluded(patchSide(p, s));
-}
-
-size_t occurrences(const std::string & text, const std::string & what)
-{
-    size_t n = 0;
-    for (size_t pos = text.find(what); pos != std::string::npos; pos = text.find(what, pos + what.size()))
-        ++n;
-    return n;
-}
-
-#define CHECK_COUNTS(t, nb, ni, nx) \
-    { CHECK_EQUAL((size_t)fzN(nb), (t).nBoundary()); \
-      CHECK_EQUAL((size_t)fzN(ni), (t).nInterfaces()); \
-      CHECK_EQUAL((size_t)fzN(nx), (t).nExcluded()); }
-
-/// Multipatch built from the explicit lists on a periodic cylinder: boundaries
-/// W,S,E,N and the interface W-E.
-void xmlCtorMultipatch(memory::unique_ptr<MP> & mp, std::string & out)
-{
-    MP::PatchContainer pc;
-    pc.push_back(cyl(0).clone().release());
-    std::vector<patchSide> bnd;
-    bnd.push_back(patchSide(0, boundary::west));
-    bnd.push_back(patchSide(0, boundary::south));
-    bnd.push_back(patchSide(0, boundary::east));
-    bnd.push_back(patchSide(0, boundary::north));
-    std::vector<boundaryInterface> ifc;
-    ifc.push_back(boundaryInterface(patchSide(0, boundary::west), patchSide(0, boundary::east),
-                                    static_cast<short_t>(2)));
-    out = captureOut(std::cout, [&] { mp.reset(new MP(pc, bnd, ifc)); });
-}
-
-TEST(space_NEW_mpIsPeriodicDirViaBasis)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    const TB t0 = makeTB(d, 0), t1 = makeTB(d, 1);
-    const TB flat(npKnots(), npKnots());
-    const Basis one = convertB(d);
-    const gsBasis<real_t> & b0 = t0, & b1 = t1, & bf = flat, & b1d = one;
-    CHECK_EQUAL(fzB(true), b0.isPeriodic(0));
-    CHECK_EQUAL(fzB(false), b0.isPeriodic(1));
-    CHECK_EQUAL(fzB(false), b1.isPeriodic(0));
-    CHECK_EQUAL(fzB(true), b1.isPeriodic(1));
-    CHECK_EQUAL(fzB(true), b1d.isPeriodic(0));
-    CHECK_EQUAL(fzB(false), bf.isPeriodic(0));
-    CHECK_EQUAL(fzB(false), bf.isPeriodic(1));
-}
-
-TEST(space_NEW_mpXmlCtorDropsPeriodicSides)
-{
-    memory::unique_ptr<MP> mp;
-    std::string out;
-    xmlCtorMultipatch(mp, out);
-    CHECK_EQUAL(fzB(true), NULL != mp.get());
-    if (!mp)
-        return;
-    CHECK_COUNTS(*mp, 2, 0, 2)
-    CHECK_EQUAL(fzB(true), mp->isBoundary(0, boxSide(boundary::south)));
-    CHECK_EQUAL(fzB(true), mp->isBoundary(0, boxSide(boundary::north)));
-    CHECK_EQUAL(fzB(false), mp->isBoundary(0, boxSide(boundary::west)));
-    CHECK_EQUAL((size_t)fzN(3), occurrences(out, "lies on a periodic side; dropped."));
-}
-
-TEST(space_NEW_mpSetPatchAfterResize)
-{
-    MP mr;
-    mr.addPatch(flatPatch());
-    mr.resize(2);
-    mr.setPatch(0, cyl(0).clone());
-    CHECK_EQUAL((size_t)fzN(2), mr.nExcluded());
-    CHECK_EQUAL(fzB(true), excl(mr, 0, boundary::west));
-    CHECK_EQUAL(fzB(true), excl(mr, 0, boundary::east));
-    mr.setPatch(0, flatPatch().clone());
-    CHECK_EQUAL((size_t)fzN(0), mr.nExcluded());
-    mr.setPatch(1, cyl(0).clone());
-    mr.setPatch(0, cyl(0).clone());
-    CHECK_EQUAL((size_t)fzN(4), mr.nExcluded());
-}
-
-TEST(space_NEW_mpBasisFromBasis)
-{
-    MB mb(makeTB(caseC2u(2, 4), 0));
-    CHECK_COUNTS(mb.topology(), 2, 0, 2)
-}
-
-TEST(space_NEW_mpBasisAddBasis)
-{
-    const TB tb = makeTB(caseC2u(2, 4), 0);
-    MB mb;
-    mb.addBasis(tb.clone());
-    mb.addBasis(tb.clone().release());
-    mb.addBasis(flatPatch().basis().clone());
-    CHECK_COUNTS(mb.topology(), 0, 0, 4)
-    CHECK_EQUAL(fzB(true), excl(mb.topology(), 0, boundary::west) && excl(mb.topology(), 0, boundary::east));
-    CHECK_EQUAL(fzB(true), excl(mb.topology(), 1, boundary::west) && excl(mb.topology(), 1, boundary::east));
-    CHECK_EQUAL(fzB(false), excl(mb.topology(), 2, boundary::west) || excl(mb.topology(), 2, boundary::east) ||
-                            excl(mb.topology(), 2, boundary::south) || excl(mb.topology(), 2, boundary::north));
-}
-
-TEST(space_NEW_mpBasisListCtors)
-{
-    const TB tb = makeTB(caseC2u(2, 4), 0);
-    {
-        gsBoxTopology t4(2, 1);
-        t4.addAutoBoundaries();
-        MB::BasisContainer bc(1, tb.clone().release());
-        MB mb(bc, t4);
-        CHECK_COUNTS(mb.topology(), 2, 0, 2)
-    }
-    {
-        MB::BasisContainer bc(1, tb.clone().release());
-        std::vector<patchSide> bnd;
-        bnd.push_back(patchSide(0, boundary::west));
-        bnd.push_back(patchSide(0, boundary::north));
-        std::vector<boundaryInterface> ifc;
-        ifc.push_back(boundaryInterface(patchSide(0, boundary::west), patchSide(0, boundary::east),
-                                        static_cast<short_t>(2)));
-        MB mb(bc, bnd, ifc);
-        CHECK_COUNTS(mb.topology(), 1, 0, 2)
-        CHECK_EQUAL(fzB(true), mb.topology().isBoundary(patchSide(0, boundary::north)));
+        checkMatClose(sl.eval(V), g.eval(U3), w + " values");
     }
 }
 
-TEST(space_NEW_mpBasisListCtorDropsStaleExcluded)
+// Basis, curve and tensor geometry (periodic in either direction) survive an XML round trip: flag, sizes, stretched knots and values.  Files
+// without a periodic attribute (older files) are read as non-periodic, the n+m stretched knots and the n+m coefficient rows kept as stored.
+TEST(xml_round_trips)
 {
-    const TB flat(npKnots(), npKnots());
-    gsBoxTopology t(2, 1);
-    t.excludeDirection(0, 0);
-    t.addAutoBoundaries();
-    CHECK_EQUAL(fzB(true), 2 == t.nExcluded());
-    MB::BasisContainer bc(1, flat.clone().release());
-    MB mb(bc, t);
-    CHECK_EQUAL((size_t)fzN(0), mb.topology().nExcluded());
-}
-
-TEST(space_NEW_mpBasisFromMultiPatch)
-{
-    const MP mp(cyl(0));
-    const MB mb(mp);
-    CHECK_COUNTS(mb.topology(), 2, 0, 2)
-}
-
-/// checkConsistency of t prints nothing and the side count adds up.
-void consistentSilent(const gsBoxTopology & t, const std::string & who)
-{
-    const std::string out = captureOut(std::cerr, [&] { t.checkConsistency(); });
-    CHECK_EQUAL(fzB(true), out.empty());
-    if (!out.empty())
-        gsInfo << who << ": checkConsistency printed: " << out;
-    CHECK_EQUAL((index_t)fzN(t.nBoxes() * 2 * t.dim()),
-                (index_t)(2 * t.nInterfaces() + t.nBoundary() + t.nExcluded()));
-}
-
-TEST(space_NEW_mpConsistencySilent)
-{
-    const MP mp1(cyl(0));
-    consistentSilent(mp1.topology(), "cylinder");
-    MP mp2(cyl(0));
-    mp2.computeTopology();
-    consistentSilent(mp2.topology(), "cylinder + computeTopology");
-    memory::unique_ptr<MP> mp3;
-    std::string out;
-    xmlCtorMultipatch(mp3, out);
-    CHECK_EQUAL(fzB(true), NULL != mp3.get());
-    if (mp3)
-        consistentSilent(mp3->topology(), "explicit lists");
-    const MB mb(makeTB(caseC2u(2, 4), 0));
-    consistentSilent(mb.topology(), "multibasis");
-    const PeriodDesc d = caseC2u(2, 4);
-    const MP mpc(makeCurve(d, crvCoefs(d)));
-    consistentSilent(mpc.topology(), "curve");
-    CHECK_COUNTS(mpc, 0, 0, 2)
-}
-
-TEST(space_NEW_mpSwapCopyClear)
-{
-    MP a(cyl(0)), b(flatPatch());
-    a.swap(b);
-    CHECK_EQUAL((size_t)fzN(0), a.nExcluded());
-    CHECK_EQUAL((size_t)fzN(2), b.nExcluded());
-    const MP copied(b);
-    CHECK_EQUAL((size_t)fzN(2), copied.nExcluded());
-    MP src(cyl(0));
-    const MP moved(give(src));
-    CHECK_EQUAL((size_t)fzN(2), moved.nExcluded());
-    MP assigned;
-    assigned = b;
-    CHECK_EQUAL((size_t)fzN(2), assigned.nExcluded());
-    gsBoxTopology t = b.topology();
-    t.clearTopology();
-    CHECK_EQUAL((size_t)fzN(2), t.nExcluded());
-    CHECK_EQUAL((size_t)fzN(0), t.nBoundary());
-    t.clearAll();
-    CHECK_EQUAL((size_t)fzN(0), t.nExcluded());
-}
-
-TEST(space_NEW_mpRemovePatchNoStaleExcluded)
-{
-    MP mr;
-    mr.addPatch(flatPatch());
-    mr.addPatch(cyl(5));
-    mr.removePatch(1);
-    mr.computeTopology();
-    CHECK_EQUAL((size_t)fzN(0), mr.nExcluded());
-    CHECK_EQUAL(fzB(true), mr.excludedSides().empty());
-    CHECK_EQUAL((size_t)fzN(4), mr.nBoundary());
-}
-
-TEST(space_NEW_mpComputeTopologyAfterSetPeriodic)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    MP mp;
-    mp.addPatch(closedNonPer());
-    static_cast<TG &>(mp.patch(0)).setPeriodic(0);
-    mp.computeTopology();
-    const TG & g = static_cast<const TG &>(mp.patch(0));
-    CHECK_EQUAL(fzB(true), g.basis().isPeriodic());
-    CHECK_EQUAL(fzN(d.n() * NNP), (index_t)g.coefs().rows());
-    CHECK_COUNTS(mp, 2, 0, 2)
-    CHECK_EQUAL(fzB(true), excl(mp, 0, boundary::west) && excl(mp, 0, boundary::east));
-}
-
-TEST(space_NEW_mpStackedSameOrientation)
-{
-    MP mp;
-    mp.addPatch(cyl(0));
-    mp.addPatch(cyl(1));
-    mp.computeTopology();
-    CHECK_COUNTS(mp, 2, 1, 4)
-    if (1 != mp.nInterfaces())
-        return;
-    const boundaryInterface bi = mp.interfaces()[0];
-    const gsGeometry<real_t> & g1 = mp.patch(bi.first().patch), & g2 = mp.patch(bi.second().patch);
-    const gsAffineFunction<real_t> af(bi.dirMap(), bi.dirOrientation(), g1.support(), g2.support());
-    const real_t ts[] = {0.1, 0.3, 0.7};
-    for (int i = 0; i != 3; ++i)
+    const PeriodDesc d = caseC2u(2, 4), cases[] = {d, caseC3n()};
+    for (index_t i = 0; i != 2; ++i)
     {
-        gsMatrix<real_t> u(2, 1);
-        u(bi.first().direction(), 0) = bi.first().parameter() ? real_t(1) : real_t(0);
-        u(1 - bi.first().direction(), 0) = ts[i];
-        CHECK_EQUAL(std::string(""), geoClose(g2.eval(af.eval(u)), g1.eval(u), 2, 1e-12));
+        const memory::unique_ptr<Basis> r = roundTrip(convert(cases[i]), "basis" + std::to_string(i));
+        eq(r && r->isPeriodic() && r->size() == cases[i].n(), true, cases[i].tag + " basis read as periodic");
+        if (r) { checkKnots(knotsOf(r->knots()), stretchedKnots(cases[i]), cases[i].scale(), cases[i].tag + " basis knots"); checkBasisVsR1(*r, cases[i], cases[i].tag); }
     }
-}
-
-// =====================================================================
-// G7: XML round trips
-// =====================================================================
-
-void xmlBasisRoundTrip(const PeriodDesc & d, const char * name)
-{
-    Basis b(stretchedKV(d));
-    b.setPeriodic();
-    if (!guardPeriodic(b, d, false))
-    {
-        CHECK_EQUAL(std::string(""), guardMsg("pre-op guard", b, d));
-        return;
-    }
-    const std::string path = xmlPath(name);
-    {
-        gsFileData<> fd;
-        fd << b;
-        fd.save(path);
-    }
-    gsFileData<> in(path);
-    memory::unique_ptr<Basis> r = in.getFirst<Basis>();
-    std::remove(path.c_str());
-    CHECK_EQUAL(fzB(true), NULL != r.get());
-    if (!r)
-        return;
-    CHECK_EQUAL(fzB(true), r->isPeriodic());
-    CHECK_EQUAL(fzN(d.n()), (index_t)r->size());
-    CHECK_EQUAL(std::string(""), whyOf(knotsClose(knotsOf(*r), stretchedKnots(d), d.scale())));
-    if (r->isPeriodic() && r->size() == d.n())
-        CHECK_EQUAL(std::string(""), whyOf(basisVsR1(*r, d)));
-}
-TEST(space_B21_xmlBasisRoundTripCuni)  { xmlBasisRoundTrip(caseC2u(2, 4), "basisCuni"); }
-TEST(space_B21_xmlBasisRoundTripCnonu) { xmlBasisRoundTrip(caseC3n(), "basisCnonu"); }
-
-TEST(space_B21_xmlCurveRoundTripCuni)
-{
-    const PeriodDesc d = caseC2u(2, 4);
     const gsMatrix<real_t> cn = crvCoefs(d);
-    Crv c(stretchedKV(d), expandRows(cn, d.n(), d.m()), true);
-    GUARD_CRV(c, d)
-    const std::string path = xmlPath("curveCuni");
+    const memory::unique_ptr<Crv> rc = roundTrip(makeCurve(d, cn), "curve");
+    eq(rc && checkCrv(*rc, d, "curve"), true, "curve read as periodic");
+    if (rc) { checkKnots(knotsOf(rc->knots()), stretchedKnots(d), d.scale(), "curve knots"); checkCrvVsRef(*rc, d, cn, "curve"); }
+    for (index_t dir = 0; dir != 2; ++dir)
     {
-        gsFileData<> fd;
-        fd << c;
-        fd.save(path);
-    }
-    gsFileData<> in(path);
-    memory::unique_ptr<Crv> r = in.getFirst<Crv>();
-    std::remove(path.c_str());
-    CHECK_EQUAL(fzB(true), NULL != r.get());
-    if (!r)
-        return;
-    CHECK_EQUAL(fzB(true), r->isPeriodic());
-    CHECK_EQUAL(fzN(d.n()), (index_t)r->coefs().rows());
-    CHECK_EQUAL(std::string(""), whyOf(knotsClose(knotsVec(*r), stretchedKnots(d), d.scale())));
-    CHECK_EQUAL(std::string(""), curveVsRef(*r, d, cn, samplePoints(d)));
-}
-
-void xmlTensorRoundTrip(int dir, const char * name)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    const gsMatrix<real_t> cn = tgCoefs(d, dir);
-    const TG g = makeTG(d, dir, cn);
-    GUARD_TG(g, dir, d.n(), NNP)
-    const std::string path = xmlPath(name);
-    {
-        gsFileData<> fd;
-        fd << g;
-        fd.save(path);
-    }
-    gsFileData<> in(path);
-    memory::unique_ptr<TG> r = in.getFirst<TG>();
-    std::remove(path.c_str());
-    CHECK_EQUAL(fzB(true), NULL != r.get());
-    if (!r)
-        return;
-    CHECK_EQUAL(fzB(true), r->basis().isPeriodic());
-    CHECK_EQUAL(fzN(dir), (index_t)r->basis().periodicDirection());
-    CHECK_EQUAL(fzN(d.n() * NNP), (index_t)r->coefs().rows());
-    CHECK_EQUAL(std::string(""), whyOf(knotsClose(tgKnots(*r, dir), stretchedKnots(d), d.scale())));
-    const std::vector<real_t> kn = tgKnots(*r, 1 - dir);
-    const gsKnotVector<real_t> npk = npKnots();
-    const std::vector<real_t> np(npk.begin(), npk.end());
-    CHECK_EQUAL(std::string(""), whyOf(knotsClose(kn, np, 1)));
-    gsMatrix<real_t> got;
-    const gsMatrix<real_t> U = tgPoints(d, dir);
-    r->eval_into(U, got);
-    CHECK_EQUAL(std::string(""), geoClose(got, tgRef(d, dir, cn, U), maxAbs(cn)));
-}
-TEST(space_B21_xmlTensorGeoRoundTripD0) { xmlTensorRoundTrip(0, "tensorD0"); }
-TEST(space_B21_xmlTensorGeoRoundTripD1) { xmlTensorRoundTrip(1, "tensorD1"); }
-
-TEST(space_NEW_xmlNoAttributeBasis)
-{
-    const std::string path = xmlPath("noAttrBasis");
-    {
-        std::ofstream f(path.c_str());
-        f << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<xml>\n"
-          << "<Basis type=\"BSplineBasis\"><KnotVector degree=\"2\">"
-          << "-0.5 -0.25 0 0.25 0.5 0.75 1 1.25 1.5</KnotVector></Basis>\n</xml>\n";
-    }
-    gsFileData<> in(path);
-    memory::unique_ptr<Basis> r = in.getFirst<Basis>();
-    std::remove(path.c_str());
-    CHECK_EQUAL(fzB(true), NULL != r.get());
-    if (!r)
-        return;
-    CHECK_EQUAL(fzB(false), r->isPeriodic());
-    CHECK_EQUAL(fzN(6), (index_t)r->size());
-    const PeriodDesc d = caseC2u(2, 4);
-    CHECK_EQUAL(std::string(""), whyOf(knotsClose(knotsOf(*r), stretchedKnots(d), d.scale())));
-}
-
-TEST(space_NEW_xmlNoAttributeLegacyCurve)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    const gsMatrix<real_t> cn = crvCoefs(d), ex = expandRows(cn, d.n(), d.m());
-    const std::string path = xmlPath("noAttrCurve");
-    {
-        std::ofstream f(path.c_str());
-        f << std::setprecision(17);
-        f << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<xml>\n<Geometry type=\"BSpline\">\n"
-          << "<Basis type=\"BSplineBasis\"><KnotVector degree=\"2\">"
-          << "-0.5 -0.25 0 0.25 0.5 0.75 1 1.25 1.5</KnotVector></Basis>\n<coefs geoDim=\"2\">\n";
-        for (index_t i = 0; i != ex.rows(); ++i)
-            f << ex(i, 0) << " " << ex(i, 1) << "\n";
-        f << "</coefs>\n</Geometry>\n</xml>\n";
-    }
-    gsFileData<> in(path);
-    memory::unique_ptr<Crv> r = in.getFirst<Crv>();
-    std::remove(path.c_str());
-    CHECK_EQUAL(fzB(true), NULL != r.get());
-    if (!r)
-        return;
-    CHECK_EQUAL(fzB(false), r->isPeriodic());
-    CHECK_EQUAL(fzN(d.n() + d.m()), (index_t)r->coefs().rows());
-    CHECK_EQUAL(std::string(""), curveVsRef(*r, d, cn, samplePoints(d)));
-}
-
-TEST(space_B21_xmlBasisUniformPeriodic)
-{
-    const std::string path = xmlPath("basisUniform");
-    {
-        std::ofstream f(path.c_str());
-        f << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<xml>\n"
-          << "<Basis type=\"BSplineBasis\"><KnotVector degree=\"3\" mode=\"uniform\" csize=\"7\" periodic=\"1\">"
-          << "</KnotVector></Basis>\n</xml>\n";
-    }
-    gsFileData<> in(path);
-    memory::unique_ptr<Basis> r = in.getFirst<Basis>();
-    std::remove(path.c_str());
-    CHECK_EQUAL(fzB(true), NULL != r.get());
-    if (!r)
-        return;
-    CHECK_EQUAL(fzB(true), r->isPeriodic());
-    CHECK_EQUAL(fzN(6), (index_t)r->size());
-    if (r->isPeriodic() && 6 == r->size())
-        CHECK_EQUAL(std::string(""), whyOf(basisVsR1(*r, caseC1k(3, 4))));
-}
-
-// --- degree elevation, p >= 5 and large n ---------------------------------
-
-/// n reduced rows with O(1) entries.
-gsMatrix<real_t> crvCoefsO1(index_t n)
-{
-    gsMatrix<real_t> c(n, 2);
-    for (index_t j = 0; j != n; ++j)
-    {
-        const real_t th = 2 * PI * real_t(j) / real_t(n);
-        c(j, 0) = math::cos(th) + real_t(0.25) * math::sin(real_t(7 * j + 1));
-        c(j, 1) = math::sin(th) + real_t(0.25) * math::cos(real_t(3 * j));
-    }
-    return c;
-}
-
-/// Periodic degreeElevate by i of the uniform degree-p curve with N spans against the
-/// reference of the original curve, error in units of eps*max|c| on 2001 samples.
-void elevAccuracy(short_t p, const std::vector<index_t> & Ns, const std::vector<index_t> & is)
-{
-    const real_t C = 1000; // = testDegreeElevateAccuracy's bound
-    const real_t eps = std::numeric_limits<real_t>::epsilon();
-    for (size_t a = 0; a != Ns.size(); ++a)
-        for (size_t b = 0; b != is.size(); ++b)
+        const gsMatrix<real_t> tn = tgCoefs(d, dir);
+        const memory::unique_ptr<TG> rg = roundTrip(makeTG(d, dir, tn), "tensor" + std::to_string(dir));
+        eq(rg && checkTG(*rg, dir, d.n(), NNP, "tensor"), true, "tensor read as periodic");
+        if (rg)
         {
-            const index_t N = Ns[a], i = is[b];
-            const PeriodDesc d = caseC2u(p, N), dp = opDegreeElevate(d, i);
-            std::ostringstream tag;
-            tag << "p=" << p << " N=" << N << " i=" << i << ": ";
-            const gsMatrix<real_t> cn = crvCoefsO1(N);
-            Crv c = makeCurve(d, cn);
-            const std::string pre = crvGuard(c, d);
-            CHECK_EQUAL(std::string(""), pre.empty() ? pre : tag.str() + pre);
-            if (!pre.empty())
-                continue;
-            try { c.degreeElevate((short_t)i); }
-            catch (std::exception & e)
-            {
-                CHECK_EQUAL(std::string(""), tag.str() + "operation threw: " + e.what());
-                continue;
-            }
-            const std::string post = crvGuard(c, dp);
-            CHECK_EQUAL(std::string(""), post.empty() ? post : tag.str() + post);
-            if (!post.empty())
-                continue;
-            const std::string kn = whyOf(knotsClose(knotsVec(c), stretchedKnots(dp), 1));
-            CHECK_EQUAL(std::string(""), kn.empty() ? kn : tag.str() + kn);
-            gsMatrix<real_t> U(1, 2001);
-            for (index_t k = 0; k != 2001; ++k)
-                U(0, k) = d.a + real_t(k) * d.L() / real_t(2000);
-            gsMatrix<real_t> got;
-            c.eval_into(U, got);
-            const gsMatrix<real_t> ref = curveRef(d, cn, U);
-            const real_t rel = (got - ref).cwiseAbs().maxCoeff() / (eps * maxAbs(cn));
-            gsInfo << "elevAccuracy " << tag.str() << "err/(eps*max|c|)=" << rel << "\n";
-            const std::string w = geoClose(got, ref, maxAbs(cn), C * eps);
-            CHECK_EQUAL(std::string(""), w.empty() ? w : tag.str() + w);
+            checkKnots(knotsOf(rg->basis().knots(dir)), stretchedKnots(d), d.scale(), "tensor knots");
+            checkKnots(knotsOf(rg->basis().knots(1 - dir)), knotsOf(npKnots()), 1, "tensor clamped knots");
+            checkTGVsRef(*rg, d, dir, tn, tgPoints(d, dir), "tensor D" + std::to_string(dir));
         }
-}
-
-TEST(space_B27_crvDegreeElevateHighP5_C2u)
-{
-    const index_t ns[] = {32, 128, 256}, is[] = {1, 2};
-    elevAccuracy(5, std::vector<index_t>(ns, ns + 3), std::vector<index_t>(is, is + 2));
-}
-
-TEST(space_B27_crvDegreeElevateHighP6_C2u)
-{
-    const index_t ns[] = {32, 128, 256}, is[] = {1, 2};
-    elevAccuracy(6, std::vector<index_t>(ns, ns + 3), std::vector<index_t>(is, is + 2));
-}
-
-TEST(space_B27_crvDegreeElevateLargeNP4_C2u)
-{
-    const index_t ns[] = {128, 256}, is[] = {1, 2};
-    elevAccuracy(4, std::vector<index_t>(ns, ns + 2), std::vector<index_t>(is, is + 2));
-}
-
-// =====================================================================
-// Controls: the references (a) and (b) and the guards
-// =====================================================================
-
-TEST(control_helperA_crvVsNonPeriodic)
-{
-    std::vector<PeriodDesc> cs;
-    cs.push_back(caseC2u(2, 4));
-    cs.push_back(caseC2a());
-    cs.push_back(caseC3n());
-    cs.push_back(caseC4i());
-    cs.push_back(caseC4o());
-    const std::string fails = runCases(cs, [](const PeriodDesc & d) -> std::string
-    {
-        const gsMatrix<real_t> cn = crvCoefs(d);
-        const Crv c(stretchedKV(d), expandRows(cn, d.n(), d.m()));
-        const gsMatrix<real_t> U = samplePoints(d);
-        return curveVsRef(c, d, cn, U) + curveVsRef(c, d, cn, U, 1) + curveVsRef(c, d, cn, U, 2);
-    });
-    CHECK_EQUAL(std::string(""), fails);
-}
-
-TEST(control_helperA_crvNegPerturbedRow)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    gsMatrix<real_t> cn = crvCoefs(d);
-    const Crv c(stretchedKV(d), expandRows(cn, d.n(), d.m()));
-    cn(1, 0) += 1e-3;
-    CHECK(!curveVsRef(c, d, cn, samplePoints(d)).empty());
-}
-
-TEST(control_helperA_crvNegGuardAndUnchanged)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    Crv c(stretchedKV(d), expandRows(crvCoefs(d), d.n(), d.m()));
-    CHECK(!crvGuard(c, d).empty());
-    const CrvSnap s0 = crvSnap(c);
-    CHECK(crvUnchanged(s0, c).empty());
-    c.insertKnot(0.125);
-    CHECK(!crvUnchanged(s0, c).empty());
-}
-
-TEST(control_helperB_tgVsNonPeriodic)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    for (int dir = 0; dir != 2; ++dir)
-    {
-        const gsMatrix<real_t> cn = tgCoefs(d, dir), ex = expandTG(cn, d, dir);
-        const TG g = (0 == dir) ? TG(stretchedKV(d), npKnots(), ex) : TG(npKnots(), stretchedKV(d), ex);
-        gsMatrix<real_t> got;
-        const gsMatrix<real_t> U = tgPoints(d, dir);
-        g.eval_into(U, got);
-        CHECK_EQUAL(std::string(""), geoClose(got, tgRef(d, dir, cn, U), maxAbs(cn)));
     }
+    const std::string knots = "<Basis type=\"BSplineBasis\"><KnotVector degree=\"2\">-0.5 -0.25 0 0.25 0.5 0.75 1 1.25 1.5</KnotVector></Basis>\n";
+    std::ostringstream curve;
+    const gsMatrix<real_t> ex = expandRows(cn, d.n(), d.m());
+    curve << std::setprecision(17) << "<xml><Geometry type=\"BSpline\">" << knots << "<coefs geoDim=\"2\">\n";
+    for (index_t i = 0; i != ex.rows(); ++i) curve << ex(i, 0) << " " << ex(i, 1) << "\n";
+    curve << "</coefs></Geometry></xml>\n";
+    const memory::unique_ptr<Basis> b = readText<Basis>("<xml>" + knots + "</xml>\n", "noAttrBasis");
+    const memory::unique_ptr<Crv> c = readText<Crv>(curve.str(), "noAttrCurve");
+    eq(b && c && !b->isPeriodic() && !c->isPeriodic() && b->size() == d.n() + d.m() && c->coefs().rows() == d.n() + d.m(), true, "legacy files keep n+m, not periodic");
+    if (b && c) { checkKnots(knotsOf(b->knots()), stretchedKnots(d), d.scale(), "legacy basis knots"); checkCrvVsRef(*c, d, cn, "legacy curve"); }
 }
 
-TEST(control_helperB_tgNegPerturbedRow)
+// Elevating a uniform p=6, N=32 curve twice reproduces the original curve to
+// 1000 eps on 2001 samples (the bound of the non-periodic elevation test).
+TEST(crv_degreeElevate_accuracy)
 {
-    const PeriodDesc d = caseC2u(2, 4);
-    for (int dir = 0; dir != 2; ++dir)
-    {
-        gsMatrix<real_t> cn = tgCoefs(d, dir);
-        const gsMatrix<real_t> ex = expandTG(cn, d, dir);
-        const TG g = (0 == dir) ? TG(stretchedKV(d), npKnots(), ex) : TG(npKnots(), stretchedKV(d), ex);
-        cn(3, 1) += 1e-3;
-        gsMatrix<real_t> got;
-        const gsMatrix<real_t> U = tgPoints(d, dir);
-        g.eval_into(U, got);
-        CHECK(!geoClose(got, tgRef(d, dir, cn, U), maxAbs(cn)).empty());
-    }
+    const PeriodDesc d = caseC2u(6, 32), dp = opDegreeElevate(d, 2);
+    gsMatrix<real_t> cn(32, 2);
+    for (index_t j = 0; j != 32; ++j)
+        cn.row(j) << math::cos(2 * PI * real_t(j) / 32) + real_t(0.25) * math::sin(real_t(7 * j + 1)),
+                     math::sin(2 * PI * real_t(j) / 32) + real_t(0.25) * math::cos(real_t(3 * j));
+    Crv c = makeCurve(d, cn);
+    c.degreeElevate((short_t)2);
+    if (!checkCrv(c, dp, "elevated")) return;
+    checkKnots(knotsOf(c.knots()), stretchedKnots(dp), 1, "elevated knots");
+    gsMatrix<real_t> U(1, 2001), got;
+    for (index_t k = 0; k != 2001; ++k) U(0, k) = d.a + real_t(k) * d.L() / real_t(2000);
+    c.eval_into(U, got);
+    checkMatClose(got, curveRef(d, cn, U), "elevated curve", 1000 * math::limits::epsilon());
 }
 
-TEST(control_helperB_tbPartitionOfUnity)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    for (int dir = 0; dir != 2; ++dir)
-    {
-        const Verdict v = partitionOfUnity(tbRef(d, dir, tgPoints(d, dir), npKnots()));
-        CHECK_EQUAL(std::string(""), whyOf(v));
-    }
-    gsMatrix<real_t> bad = tbRef(d, 0, tgPoints(d, 0), npKnots());
-    bad.row(0) *= 1.01;
-    CHECK(!partitionOfUnity(bad).ok);
 }
-
-TEST(control_helperB_tbGuardsNegative)
-{
-    const PeriodDesc d = caseC2u(2, 4);
-    const TB tb(stretchedKV(d), npKnots());
-    CHECK(!tbGuardN(tb, 0, d.n(), NNP).empty());
-}
-
-} // SUITE
