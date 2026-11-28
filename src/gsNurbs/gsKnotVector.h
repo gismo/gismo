@@ -587,8 +587,8 @@ public:
     /// knot vector. Points are clamped if \a clamp is true
     gsMatrix<T> greville(bool clamp = true) const
     {
-        gsMatrix<T> gr( 1,this->size() - m_deg - 1 );
-        this->greville_into(gr);
+        gsMatrix<T> gr;
+        this->greville_into(gr, clamp);
         return gr;
     }
 
@@ -766,7 +766,7 @@ public: // things required by gsKnotVector
 
     /// Returns Greville abscissa of the \a i - the B-spline defined
     /// on the knot vector.
-    T greville(int i) const;
+    T grevilleOf(index_t i) const;
 
     /// Get the first knot.
     T first () const
@@ -918,12 +918,13 @@ public: // Deprecated functions required by gsCompactKnotVector.
         return m_repKnots.at(i);
     }
 
-    /// Checks whether the knot vector is uniform.
+    /// Checks whether the knot vector is uniform, i.e. whether all
+    /// distinct knots are equally spaced up to the absolute tolerance \a tol.
     bool isUniform(T tol = 1e-9) const
     {
         const T df = *(ubegin() + 1) - *ubegin();
         for( uiterator uit = ubegin() + 1; uit != uend(); ++uit )
-            if( math::abs(*uit - (*uit-(T)(1)) - df) > tol )
+            if( math::abs(*uit - *(uit-1) - df) > tol )
                 return false;
         return true;
     }
