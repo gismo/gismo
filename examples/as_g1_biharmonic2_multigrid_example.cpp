@@ -33,6 +33,7 @@
 #include <gsModeling/gsAsG1Basis.hpp>
 #include <gsModeling/gsAsG1Domain.hpp>
 #include <gsModeling/gsAsG1Smoother.hpp>
+#include <gsModeling/gsAsG1ExperimentalSmoothers.hpp>
 #include <gsMultiGrid/gsMultiGrid.h>
 #include <gsUtils/gsStopwatch.h>
 
@@ -585,51 +586,43 @@ bool runDomainExperiment2(
             sm = typename gsMultiGridOp<T>::PrecondPtr(
                 gsAsG1ScmsSmootherOp<T>::make(
                     mg->matrix(l), mp, levels[l].dbasis, levels[l].argBasis, levels[l].mapper,
-                    beta, scmsRp, /*additive=*/false, /*useMetricWeights=*/true, /*calibrateByPowerMethod=*/true).release());
+                    beta, scmsRp, /*additive=*/false, /*calibrateByPowerMethod=*/true).release());
         else if (smootherType == "scms_hybrid")
             sm = typename gsMultiGridOp<T>::PrecondPtr(
                 gsAsG1ScmsSmootherOp<T>::make(
                     mg->matrix(l), mp, levels[l].dbasis, levels[l].argBasis, levels[l].mapper,
-                    beta, scmsRp, /*additive=*/false, /*useMetricWeights=*/true, /*calibrateByPowerMethod=*/true,
+                    beta, scmsRp, /*additive=*/false, /*calibrateByPowerMethod=*/true,
                     /*includeOuterBoundaryRing=*/true, /*usePointGS=*/true).release());
-        else if (smootherType == "scms_l2orth")
+        else if (smootherType == "scms_add" || smootherType == "scms_add_metric")
             sm = typename gsMultiGridOp<T>::PrecondPtr(
                 gsAsG1ScmsSmootherOp<T>::make(
                     mg->matrix(l), mp, levels[l].dbasis, levels[l].argBasis, levels[l].mapper,
-                    beta, scmsRp, /*additive=*/false, /*useMetricWeights=*/true, /*calibrateByPowerMethod=*/true,
-                    /*includeOuterBoundaryRing=*/true, /*usePointGS=*/false, /*useL2OrthSkeleton=*/true).release());
-        else if (smootherType == "scms_l2orth_hybrid")
-            sm = typename gsMultiGridOp<T>::PrecondPtr(
-                gsAsG1ScmsSmootherOp<T>::make(
-                    mg->matrix(l), mp, levels[l].dbasis, levels[l].argBasis, levels[l].mapper,
-                    beta, scmsRp, /*additive=*/false, /*useMetricWeights=*/true, /*calibrateByPowerMethod=*/true,
-                    /*includeOuterBoundaryRing=*/true, /*usePointGS=*/true, /*useL2OrthSkeleton=*/true).release());
-        else if (smootherType == "scms_add_l2orth")
-            sm = typename gsMultiGridOp<T>::PrecondPtr(
-                gsAsG1ScmsSmootherOp<T>::make(
-                    mg->matrix(l), mp, levels[l].dbasis, levels[l].argBasis, levels[l].mapper,
-                    beta, scmsRp, /*additive=*/true, /*useMetricWeights=*/true, /*calibrateByPowerMethod=*/true,
-                    /*includeOuterBoundaryRing=*/true, /*usePointGS=*/false, /*useL2OrthSkeleton=*/true).release());
-        else if (smootherType == "scms_add")
-            sm = typename gsMultiGridOp<T>::PrecondPtr(
-                gsAsG1ScmsSmootherOp<T>::make(
-                    mg->matrix(l), mp, levels[l].dbasis, levels[l].argBasis, levels[l].mapper,
-                    beta, scmsRp, /*additive=*/true, /*useMetricWeights=*/false, /*calibrateByPowerMethod=*/true).release());
-        else if (smootherType == "scms_add_metric")
-            sm = typename gsMultiGridOp<T>::PrecondPtr(
-                gsAsG1ScmsSmootherOp<T>::make(
-                    mg->matrix(l), mp, levels[l].dbasis, levels[l].argBasis, levels[l].mapper,
-                    beta, scmsRp, /*additive=*/true, /*useMetricWeights=*/true, /*calibrateByPowerMethod=*/true).release());
+                    beta, scmsRp, /*additive=*/true, /*calibrateByPowerMethod=*/true).release());
         else if (smootherType == "scms_add_analytic")
             sm = typename gsMultiGridOp<T>::PrecondPtr(
                 gsAsG1ScmsSmootherOp<T>::make(
                     mg->matrix(l), mp, levels[l].dbasis, levels[l].argBasis, levels[l].mapper,
-                    beta, scmsRp, /*additive=*/true, /*useMetricWeights=*/false, /*calibrateByPowerMethod=*/false).release());
+                    beta, scmsRp, /*additive=*/true, /*calibrateByPowerMethod=*/false).release());
         else if (smootherType == "scms_nonov")
             sm = typename gsMultiGridOp<T>::PrecondPtr(
                 gsAsG1ScmsSmootherOp<T>::make(
                     mg->matrix(l), mp, levels[l].dbasis, levels[l].argBasis, levels[l].mapper,
-                    beta, /*r_p=*/2, /*additive=*/false, /*useMetricWeights=*/true, /*calibrateByPowerMethod=*/true).release());
+                    beta, /*r_p=*/2, /*additive=*/false, /*calibrateByPowerMethod=*/true).release());
+        else if (smootherType == "scms_l2orth")
+            sm = typename gsMultiGridOp<T>::PrecondPtr(
+                gsAsG1ScmsL2OrthSmootherOp<T>::make(
+                    mg->matrix(l), mp, levels[l].dbasis, levels[l].argBasis, levels[l].mapper,
+                    beta, /*additive=*/false, /*calibrateByPowerMethod=*/true, /*usePointGS=*/false).release());
+        else if (smootherType == "scms_l2orth_hybrid")
+            sm = typename gsMultiGridOp<T>::PrecondPtr(
+                gsAsG1ScmsL2OrthSmootherOp<T>::make(
+                    mg->matrix(l), mp, levels[l].dbasis, levels[l].argBasis, levels[l].mapper,
+                    beta, /*additive=*/false, /*calibrateByPowerMethod=*/true, /*usePointGS=*/true).release());
+        else if (smootherType == "scms_add_l2orth")
+            sm = typename gsMultiGridOp<T>::PrecondPtr(
+                gsAsG1ScmsL2OrthSmootherOp<T>::make(
+                    mg->matrix(l), mp, levels[l].dbasis, levels[l].argBasis, levels[l].mapper,
+                    beta, /*additive=*/true, /*calibrateByPowerMethod=*/true, /*usePointGS=*/false).release());
         else if (smootherType == "fd_ring1")
             sm = typename gsMultiGridOp<T>::PrecondPtr(
                 gsAsG1FastDiagSmootherOp<T>::make(
