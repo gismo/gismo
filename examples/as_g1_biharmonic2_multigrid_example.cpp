@@ -253,7 +253,9 @@ void assembleFinestSystem2(
         ld.F_free = ld.T_free.transpose() * F_discont;
 }
 
-// Compute intergrid prolongation matrix P_{coarse -> fine}
+// Compute intergrid prolongation matrix P_{coarse -> fine} using exact 2x2 interior/coupled decoupling:
+//   - Pure patch-interior rows satisfy T_free(r, j) = 1 with no other nonzeros, so P_int = (R_disjoint * T_c)_int directly (zero solves).
+//   - Coupled rows solve the O(sqrt(N_h)) arrowhead Gram block K_coupled = T_coupled^T * T_coupled only on the O(sqrt(N_h)) active coarse columns.
 template <class T>
 gsSparseMatrix<T, RowMajor> computeIntergridProlongation2(
     const LevelData2<T> &coarse,
@@ -273,45 +275,153 @@ gsSparseMatrix<T, RowMajor> computeIntergridProlongation2(
     }
     gsSparseMatrix<T> R_disjoint = R_block;
 
-    // P_{c->f} = (T_free_fine^T * T_free_fine)^{-1} * (T_free_fine^T * R_disjoint * T_free_coarse)
-    gsSparseMatrix<T> M_gram  = fine.T_free.transpose() * fine.T_free;
-    gsSparseMatrix<T> RHS_mat = fine.T_free.transpose() * (R_disjoint * coarse.T_free);
-
-    auto chol = makeSparseCholeskySolver(M_gram);
+    const index_t nDiscFine = fine.T_free.rows();
     const index_t nFine     = fine.T_free.cols();
     const index_t nCoarse   = coarse.T_free.cols();
-    const index_t batchSize = 256;
-    const index_t nBatches  = (nCoarse + batchSize - 1) / batchSize;
 
-    std::vector<gsSparseEntries<T>> thread_entries(nBatches);
+    // 1. Classify pure-interior vs coupled DOFs of fine.T_free in O(nnz(T_free))
+    std::vector<index_t> rowCount(nDiscFine, 0);
+    std::vector<index_t> colNnz(nFine, 0);
+    std::vector<index_t> colSingleRow(nFine, -1);
+    std::vector<T> colSingleVal(nFine, T(0));
 
-#pragma omp parallel for schedule(dynamic)
-    for (index_t b = 0; b < nBatches; ++b)
+    for (index_t j = 0; j < nFine; ++j)
     {
-        const index_t bStart = b * batchSize;
-        const index_t bCols  = std::min(batchSize, nCoarse - bStart);
-        gsMatrix<T> RHS_batch = RHS_mat.middleCols(bStart, bCols).toDense();
-        gsMatrix<T> P_batch;
-        chol->apply(RHS_batch, P_batch);
-        for (index_t c = 0; c < bCols; ++c)
+        for (typename gsSparseMatrix<T>::InnerIterator it(fine.T_free, j); it; ++it)
         {
-            const index_t j = bStart + c;
-            for (index_t i = 0; i < nFine; ++i)
+            if (std::abs(it.value()) > 1e-12)
             {
-                const T val = P_batch(i, c);
-                if (std::abs(val) > 1e-12)
-                    thread_entries[b].add(i, j, val);
+                rowCount[it.row()]++;
+                colNnz[j]++;
+                colSingleRow[j] = it.row();
+                colSingleVal[j] = it.value();
             }
         }
     }
 
+    std::vector<index_t> rowToIntCol(nDiscFine, -1);
+    std::vector<index_t> coupledCols;
+    coupledCols.reserve(nFine / 4);
+    for (index_t j = 0; j < nFine; ++j)
+    {
+        if (colNnz[j] == 1 &&
+            std::abs(colSingleVal[j] - T(1)) < 1e-12 &&
+            rowCount[colSingleRow[j]] == 1)
+        {
+            rowToIntCol[colSingleRow[j]] = j;
+        }
+        else
+        {
+            coupledCols.push_back(j);
+        }
+    }
+
+    std::vector<index_t> rowToBdryIdx(nDiscFine, -1);
+    index_t mBdry = 0;
+    for (index_t r = 0; r < nDiscFine; ++r)
+    {
+        if (rowToIntCol[r] < 0 && rowCount[r] > 0)
+            rowToBdryIdx[r] = mBdry++;
+    }
+
+    const index_t nCoupled = static_cast<index_t>(coupledCols.size());
+
+    // 2. Compute B = R_disjoint * coarse.T_free and directly copy interior rows P_int = B_int
+    gsSparseMatrix<T> B = R_disjoint * coarse.T_free;
+
     gsSparseEntries<T> entries;
-    size_t total_entries = 0;
-    for (index_t b = 0; b < nBatches; ++b)
-        total_entries += thread_entries[b].size();
-    entries.reserve(total_entries);
-    for (index_t b = 0; b < nBatches; ++b)
-        entries.insert(entries.end(), thread_entries[b].begin(), thread_entries[b].end());
+    entries.reserve(B.nonZeros() + nCoupled * 20);
+
+    std::vector<index_t> activeCoarseCols;
+    activeCoarseCols.reserve(nCoupled * 2);
+    gsSparseEntries<T> bdryEntries;
+    bdryEntries.reserve(nCoupled * 20);
+
+    for (index_t jc = 0; jc < nCoarse; ++jc)
+    {
+        bool hasBdry = false;
+        const index_t activeIdx = static_cast<index_t>(activeCoarseCols.size());
+        for (typename gsSparseMatrix<T>::InnerIterator it(B, jc); it; ++it)
+        {
+            const T val = it.value();
+            if (std::abs(val) <= 1e-12)
+                continue;
+            const index_t intCol = rowToIntCol[it.row()];
+            if (intCol >= 0)
+            {
+                entries.add(intCol, jc, val);
+            }
+            else
+            {
+                const index_t br = rowToBdryIdx[it.row()];
+                if (br >= 0)
+                {
+                    hasBdry = true;
+                    bdryEntries.add(br, activeIdx, val);
+                }
+            }
+        }
+        if (hasBdry)
+            activeCoarseCols.push_back(jc);
+    }
+
+    // 3. Solve coupled block K_coupled * X = T_coupled^T * B_bdry_active only on active coarse columns
+    const index_t nActive = static_cast<index_t>(activeCoarseCols.size());
+    if (nCoupled > 0 && nActive > 0)
+    {
+        gsSparseEntries<T> tcEntries;
+        tcEntries.reserve(nCoupled * 20);
+        for (index_t k = 0; k < nCoupled; ++k)
+        {
+            const index_t j = coupledCols[k];
+            for (typename gsSparseMatrix<T>::InnerIterator it(fine.T_free, j); it; ++it)
+            {
+                if (std::abs(it.value()) > 1e-12)
+                    tcEntries.add(rowToBdryIdx[it.row()], k, it.value());
+            }
+        }
+        gsSparseMatrix<T> T_coupled(mBdry, nCoupled);
+        T_coupled.setFrom(tcEntries);
+
+        gsSparseMatrix<T> B_bdry_active(mBdry, nActive);
+        B_bdry_active.setFrom(bdryEntries);
+
+        gsSparseMatrix<T> K_coupled = T_coupled.transpose() * T_coupled;
+        gsSparseMatrix<T> RHS_c     = T_coupled.transpose() * B_bdry_active;
+
+        auto chol_c = makeSparseCholeskySolver(K_coupled);
+        const index_t batchSize = 256;
+        const index_t nBatches  = (nActive + batchSize - 1) / batchSize;
+
+        std::vector<gsSparseEntries<T>> thread_entries(nBatches);
+
+#pragma omp parallel for schedule(dynamic)
+        for (index_t b = 0; b < nBatches; ++b)
+        {
+            const index_t bStart = b * batchSize;
+            const index_t bCols  = std::min(batchSize, nActive - bStart);
+            gsMatrix<T> RHS_batch = RHS_c.middleCols(bStart, bCols).toDense();
+            gsMatrix<T> X_batch;
+            chol_c->apply(RHS_batch, X_batch);
+            for (index_t c = 0; c < bCols; ++c)
+            {
+                const index_t jc = activeCoarseCols[bStart + c];
+                for (index_t k = 0; k < nCoupled; ++k)
+                {
+                    const T val = X_batch(k, c);
+                    if (std::abs(val) > 1e-12)
+                        thread_entries[b].add(coupledCols[k], jc, val);
+                }
+            }
+        }
+
+        size_t extra_entries = 0;
+        for (index_t b = 0; b < nBatches; ++b)
+            extra_entries += thread_entries[b].size();
+        entries.reserve(entries.size() + extra_entries);
+        for (index_t b = 0; b < nBatches; ++b)
+            entries.insert(entries.end(), thread_entries[b].begin(), thread_entries[b].end());
+    }
 
     gsSparseMatrix<T> P_sparse(nFine, nCoarse);
     P_sparse.setFromTriplets(entries.begin(), entries.end());
