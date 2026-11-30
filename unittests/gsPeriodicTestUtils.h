@@ -399,6 +399,16 @@ inline PeriodDesc caseE2()  { return mkDesc("E2", 3, 0, 1, {0, 0, .25, .25, .5, 
 inline PeriodDesc caseC5a() { return mkDesc("C5a", 3, 0, 1, {0, .5}); }
 inline PeriodDesc caseC5b() { return mkDesc("C5b", 3, 0, 3, {0, 1, 2}); }
 
+/// Non-dyadic period [.1,.8): L = b-a is not exactly representable, so a ghost knot s+L reduced by one shift of -L may differ from s by
+/// round-off (p = 2, 7 elements, m = 2).  Its ghost knots are t[0], t[1] (left) and t[10], t[11] (right).
+inline PeriodDesc caseND()
+{
+    return mkDesc("ND", 2, real_t(.1), real_t(.8), {real_t(.1), real_t(.2), real_t(.3), real_t(.4), real_t(.5), real_t(.6), real_t(.7)});
+}
+
+/// Unequal spans and a double knot at the seam (mu = 2, m = 1): the midpoints of the spans are .065, .25, .54, .855.
+inline PeriodDesc caseBox052() { return mkDesc("Box052", 2, 0, 1, {0, 0, .13, .37, .71}); }
+
 /// Conversion of a clamped knot vector on [0,L] with N spans: p copies of 0 followed by L*i/N, i=1..N-1.
 inline PeriodDesc caseC1k(short_t p, index_t N, real_t L = 1)
 {

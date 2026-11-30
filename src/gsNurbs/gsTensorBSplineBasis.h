@@ -640,11 +640,9 @@ private:
     /// contained in any of the refinement boxes and returns
     /// The mid-point of that span
     ///
-    /// \warning The test runs over all spans of the stored knot vector. In a
-    /// periodic direction these include the ghost spans: a box reaching
-    /// outside [a,b] marks ghost spans, and their midpoints are inserted as
-    /// translates (x +- L) in the period by the 1D insertion. Give boxes
-    /// inside [a,b] in a periodic direction.
+    /// In a periodic direction only the spans inside [a,b] are tested and
+    /// the ghost spans are skipped, so a box reaching past [a,b] is clipped
+    /// to [a,b]; it is not wrapped around the period.
     std::vector<std::vector<T>> _boxToKnots(gsMatrix<T> const & boxes);
 
 };

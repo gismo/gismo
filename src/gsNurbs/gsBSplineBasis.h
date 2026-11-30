@@ -712,16 +712,24 @@ public:
     /// On a periodic basis the coefficients are the n = size() reduced ones
     /// (one per row) and are replaced by T*coefs, with T the exact n'xn
     /// transfer of refine_withTransfer(); it is a GISMO_ENSURE that
-    /// coefs.rows() == size(). A knot in (a,b) is inserted, a knot in
-    /// (a-L,a) or (b,b+L) is inserted as knot+-L, with L = b-a; a knot on
-    /// the seam or outside (a-L,b+L), or one raising an interior
-    /// multiplicity above degree+1, is refused. Every refusal throws
-    /// std::runtime_error and leaves the basis and \a coefs unchanged.
+    /// coefs.rows() == size(). The accepted and refused knots are those of
+    /// gsKnotVector::insert(): a knot in (a,b) is inserted, a knot in
+    /// (a-L,a) or (b,b+L) is inserted as knot+-L, with L = b-a, snapped to
+    /// a knot of (a,b) within the seam tolerance 100 eps max(|a|,|b|,L); a
+    /// knot on the seam, a knot within the seam tolerance of it that is
+    /// not a stored knot, a knot outside (a-L,b+L), or one raising an
+    /// interior multiplicity above degree+1, is refused. Every refusal
+    /// throws std::runtime_error and leaves the basis and \a coefs
+    /// unchanged.
     /// Cost O((n+p)p + rp) for r inserted knots.
     void refine_withCoefs(gsMatrix<T>& coefs, const std::vector<T>& knots);
     /// @brief Refine the basis by inserting the midpoints of the knot
     /// spans lying in \a boxes and perform knot refinement for the
     /// given coefficient matrix.
+    ///
+    /// On a periodic basis only the spans inside [a,b] are tested, so a
+    /// box reaching past [a,b] is clipped to [a,b]; the ghost spans give
+    /// no knots.
     void refine_withCoefs(gsMatrix<T>& coefs, const gsMatrix<T> & boxes) override;
 
     // compatibility with tensor-bsplines
@@ -974,12 +982,6 @@ protected:
     void _periodicRefineTransfer(const std::vector<T> & knots,
                                  gsSparseMatrix<T,RowMajor> & transfer,
                                  KnotVectorType & kvNew) const;
-
-    /// @brief Knots of uniform refinement (\a numKnots new knots of
-    /// multiplicity \a mul per element) of the domain elements of a
-    /// periodic basis; none for ghost spans.
-    void _domainUniformRefinementKnots(int numKnots, int mul,
-                                       std::vector<T> & newKnots) const;
 
     /// @brief Stretched knot vector (ghost knots included) of the periodic
     /// space with \a interior+1 breakpoints per period on [\a u0, \a u1],

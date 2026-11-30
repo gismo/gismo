@@ -370,7 +370,7 @@ void gsKnotVector<T>::setPeriodic(bool flag)
         if (multiplicity(b) != mu)
             GISMO_ERROR("setPeriodic: the seam multiplicities of a and b differ.");
         const T L   = b - a;
-        const T tol = 100 * std::numeric_limits<T>::epsilon() * (std::max)( (std::max)(math::abs(a), math::abs(b)), L );
+        const T tol = _seamTolerance(a, b);
         for (index_t k = 0; k <= m + p; ++k)
             if (math::abs(m_repKnots[k+n] - (m_repKnots[k] + L)) > tol)
                 GISMO_ERROR("setPeriodic: knots violate t_{k+n} = t_k + L.");
@@ -406,16 +406,56 @@ gsKnotVector<T>::_periodOf(const gsKnotVector & W)
 }
 
 template<typename T>
+T gsKnotVector<T>::_seamTolerance(T a, T b)
+{
+    return 100 * std::numeric_limits<T>::epsilon() *
+        (std::max)( (std::max)(math::abs(a), math::abs(b)), b - a );
+}
+
+template<typename T>
 T gsKnotVector<T>::_reduceToPeriod(T x) const
 {
     const T a = *domainBegin(), b = *domainEnd();
-    if (x < a)
-        x += b - a;
-    else if (x > b)
-        x -= b - a;
-    if (!(a < x && x < b))
-        GISMO_ERROR("Knot " << x << " is not in the open period (" << a << ","
-                    << b << ") after reduction (seam or out of range).");
+    const T tol = _seamTolerance(a, b);
+
+    const T x0 = x;
+    const bool shifted = (x < a || x > b);
+    if (shifted)
+        x += (x < a ? b - a : a - b);
+
+    // The seam, values farther than one period away and, because the shift
+    // rounds, the translates of a-L and b+L land on or beyond a or b.
+    // A value within tol of the seam is a near-duplicate of a or b. It is
+    // accepted only if the input itself is a knot of the vector: a stored
+    // knot near the seam stays addressable, and so does the stored ghost
+    // of such a knot, whose translate lands in the same place as the
+    // translate of the seam. O(log K).
+    if (!(a < x && x < b) ||
+        ( (x - a <= tol || b - x <= tol) &&
+          !std::binary_search(m_repKnots.begin(), m_repKnots.end(), x0) ))
+        GISMO_ERROR("Knot " << x0 << " is not in the open period (" << a << ","
+                    << b << ") after reduction (seam within " << tol
+                    << " or out of range).");
+
+    // The shift x -+ L rounds, so a ghost knot s+qL is mapped to s only up
+    // to round-off. A shifted value is therefore replaced by the nearest
+    // knot of the open period within tol, which is the knot it is the
+    // translate of. O(log K): the unique knots of the open period are
+    // searched in place.
+    if (shifted)
+    {
+        const uiterator first = domainUBegin() + 1, last = domainUEnd();
+        const uiterator hi = std::lower_bound(first, last, x);
+        T best = x, dist = tol;
+        if (hi != last && *hi - x <= dist)
+        {
+            best = *hi;
+            dist = *hi - x;
+        }
+        if (hi != first && x - *(hi-1) <= dist)
+            best = *(hi-1);
+        x = best;
+    }
     return x;
 }
 
@@ -1417,6 +1457,21 @@ void gsKnotVector<T>::getUniformRefinementKnots(mult_t knotsPerSpan, knotContain
     // forward iterator ?
 
     result.clear();
+    if (m_periodic)
+    {
+        result.reserve( numElements() * knotsPerSpan * mult );
+        uiterator uit = domainUBegin();
+        T prev = *uit;
+        for( ++uit; uit <= domainUEnd(); ++uit )
+        {
+            const T step = (*uit - prev)/(T)(knotsPerSpan+1);
+            for( mult_t i = 1; i <= knotsPerSpan; ++ i)
+                result.insert( result.end(), mult, prev + (T)(i)*step );
+            prev=*uit;
+        }
+        return;
+    }
+
     result.reserve( (uSize()-1) * knotsPerSpan * mult );
 
     T prev = m_repKnots.front();

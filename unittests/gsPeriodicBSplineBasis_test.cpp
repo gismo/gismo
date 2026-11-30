@@ -473,6 +473,75 @@ TEST(transfer_refused)
     checkIdentity3(T, "uniformCoarsen_withTransfer");
 }
 
+// On a non-dyadic period the value of a ghost knot reduced by one shift differs from its twin by round-off.  refine_withCoefs and
+// refine_withTransfer insert the ghost value as its twin (the knots equal those of the twin insertion exactly and the transfer describes
+// the same space as the regenerated basis); b+L, a-L and values within the seam tolerance are refused with the coefficients kept.
+TEST(refine_ghost_twin)
+{
+    const PeriodDesc d = caseND();
+    const std::vector<real_t> t = stretchedKnots(d);
+    const index_t ghosts[] = {0, 1, d.n() + d.p + 1, d.n() + d.p + 2};
+    for (index_t i = 0; i != 4; ++i)
+    {
+        const index_t g = ghosts[i];
+        const real_t x = t[g], twin = d.s[floorMod(g - d.m(), d.n())];
+        const PeriodDesc dp = opInsert(d, twin);
+        const std::string w = "ND ghost t[" + std::to_string(g) + "]";
+        Basis bg = convert(d), bt = convert(d), bw = convert(d);
+        gsMatrix<real_t> cg = crvCoefs(d), ct = cg;
+        bg.refine_withCoefs(cg, std::vector<real_t>(1, x));
+        bt.refine_withCoefs(ct, std::vector<real_t>(1, twin));
+        checkBasis(bg, dp, w + " refine_withCoefs");
+        eq(knotsOf(bg.knots()) == knotsOf(bt.knots()), true, w + " knots equal those of the twin insertion");
+        checkMatClose(cg, ct, w + " coefficients equal those of the twin insertion", TOL_VAL);
+        SpM T;
+        bw.refine_withTransfer(T, std::vector<real_t>(1, x));
+        checkBasis(bw, dp, w + " refine_withTransfer");
+        checkTransfer(d, dp, T, w + " refine_withTransfer");
+    }
+    const real_t tol = 100 * math::limits::epsilon() * d.scale();
+    const real_t bad[] = {d.b + d.L(), d.a - d.L(), d.a + tol / 2, d.b + tol / 2};
+    for (index_t i = 0; i != 4; ++i)
+    {
+        Basis b = convert(d);
+        gsMatrix<real_t> c = crvCoefs(d);
+        const gsMatrix<real_t> c0 = c;
+        const std::vector<real_t> v(1, bad[i]);
+        refuse(b, [&](Basis & y) { y.refine_withCoefs(c, v); }, "ND refine_withCoefs " + num(bad[i]));
+        checkMatClose(c, c0, "ND refine_withCoefs " + num(bad[i]) + " coefficients kept", 0);
+        SpM T = identity3();
+        refuse(b, [&](Basis & y) { y.refine_withTransfer(T, v); }, "ND refine_withTransfer " + num(bad[i]));
+        checkIdentity3(T, "ND refine_withTransfer " + num(bad[i]));
+    }
+}
+
+// Refining by boxes in a periodic direction takes the midpoints of the spans inside [a,b] only.  A box reaching past [a,b] is clipped
+// to it: [-0.9, 1.9] refines uniformly (no knot of a ghost span is inserted or wrapped, so no near-twin knot appears) and [-0.2, 0.2]
+// inserts only the midpoint .065 of the first span.
+TEST(refine_boxes_periodic)
+{
+    const PeriodDesc d = caseBox052();
+    const real_t lo[] = {-0.9, -0.2}, hi[] = {1.9, 0.2};
+    const PeriodDesc dps[] = {opUniformRefine(d, 1, 1), opInsert(d, real_t(0.065))};
+    for (index_t i = 0; i != 2; ++i)
+    {
+        const PeriodDesc & dp = dps[i];
+        const std::string w = d.tag + " box [" + num(lo[i]) + "," + num(hi[i]) + "]";
+        Basis b = convert(d);
+        const gsMatrix<real_t> cn = crvCoefs(d);
+        gsMatrix<real_t> c = cn, boxes(1, 2);
+        boxes << lo[i], hi[i];
+        b.refine_withCoefs(c, boxes);
+        if (!checkBasis(b, dp, w)) continue;
+        const std::vector<real_t> u = b.knots().unique();
+        real_t h = u.back() - u.front();
+        for (size_t j = 1; j != u.size(); ++j) h = (std::min)(h, u[j] - u[j - 1]);
+        eq(h >= real_t(0.065) - TOL_KNOT, true, w + " smallest unique span");
+        const gsMatrix<real_t> U = samplePoints(dp);
+        checkMatClose(curveRef(dp, c, U), curveRef(d, cn, U), w + " curve");
+    }
+}
+
 // setPeriodic(dir) of a 1D basis accepts only direction 0 and throws for another, leaving the basis non-periodic.
 TEST(basis_setPeriodic_direction)
 {

@@ -278,11 +278,13 @@ public:
     ///
     /// On a periodic curve the knot is handled by
     /// gsBSplineBasis::refine_withCoefs(): a value in (a,b) is inserted, a value
-    /// in (a-L,a) or (b,b+L) is inserted as its translate by +-L (L=b-a), and
-    /// the seam values a, b, anything farther, or a multiplicity above
-    /// degree+1 raise GISMO_ERROR. The curve keeps its n rows and is
-    /// unchanged if the insertion is refused. Cost O(K + n p d) for K
-    /// stretched knots and d coordinates.
+    /// in (a-L,a) or (b,b+L) is inserted as its translate by +-L (L=b-a),
+    /// snapped to a knot of (a,b) within the seam tolerance
+    /// 100 eps max(|a|,|b|,L), and the seam values a, b, values within the
+    /// seam tolerance of the seam (unless they are knots), anything
+    /// farther, or a multiplicity above degree+1 raise GISMO_ERROR.
+    /// The curve keeps its n rows and is unchanged if the insertion is
+    /// refused. Cost O(K + n p d) for K stretched knots and d coordinates.
     void insertKnot( T knot, index_t i = 1);
 private:
     // Resolve hidden overload w.r.t. gsGeometry

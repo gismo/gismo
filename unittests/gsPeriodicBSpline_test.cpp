@@ -327,6 +327,29 @@ TEST(crv_ops)
     checkMatClose(np.eval(P), before, "non-periodic insertKnot values");
 }
 
+// On a non-dyadic period the value of a ghost knot reduced by one shift differs from its twin by round-off.  insertKnot of a ghost value
+// raises the multiplicity of its twin and keeps the curve; b+L, a-L and values within the seam tolerance are refused.
+TEST(crv_insertKnot_ghost_twin)
+{
+    const PeriodDesc d = caseND();
+    const std::vector<real_t> t = stretchedKnots(d);
+    const index_t ghosts[] = {0, 1, d.n() + d.p + 1, d.n() + d.p + 2};
+    for (index_t i = 0; i != 4; ++i)
+    {
+        const index_t g = ghosts[i];
+        const real_t x = t[g], twin = d.s[floorMod(g - d.m(), d.n())];
+        runCrv(CRow(d, "insertKnot ghost t[" + std::to_string(g) + "]", [=](Crv & c) { c.insertKnot(x); }, opInsert(d, twin)));
+    }
+    const real_t tol = 100 * math::limits::epsilon() * d.scale();
+    const real_t bad[] = {d.b + d.L(), d.a - d.L(), d.a + tol / 2, d.b + tol / 2};
+    for (index_t i = 0; i != 4; ++i)
+    {
+        Crv c = makeCurve(d, crvCoefs(d));
+        const real_t x = bad[i];
+        refuse(c, [=](Crv & y) { y.insertKnot(x); }, "ND insertKnot " + num(x));
+    }
+}
+
 // reverse() keeps the parameter range and reflects the curve; the basis
 // interpolates its anchors: interpolateAtAnchors reproduces the given values.
 TEST(crv_reverse_and_interpolation)
@@ -506,6 +529,30 @@ TEST(tb_refine)
         eq(tb.knots(0) == npKnots(), true, "uniformRefine_withCoefs leaves the clamped direction");
         checkMatClose(TG(tb, c).eval(U), tgRef(d, 1, cn, U), "uniformRefine_withCoefs values");
     }
+}
+
+// Refining by boxes in a periodic direction takes the midpoints of the spans inside [a,b] only: the box [-0.9, 1.9] reaches past both
+// ends of the period and refines it uniformly (a ghost span gives no knot, so no multiplicity is raised and no near-twin knot appears),
+// while the clamped direction gets one knot.  The geometry is unchanged.
+TEST(tb_refine_boxes_periodic)
+{
+    const PeriodDesc cases[] = {caseC2u(2, 4), caseBox052()};
+    for (index_t ic = 0; ic != 2; ++ic)
+        for (index_t dir = 0; dir != 2; ++dir)
+        {
+            const PeriodDesc & d = cases[ic], dp = opUniformRefine(d, 1, 1);
+            const std::string w = d.tag + " D" + std::to_string(dir);
+            gsMatrix<real_t> boxes(2, 2);
+            boxes(dir, 0) = -0.9;   boxes(dir, 1) = 1.9;
+            boxes(1 - dir, 0) = 0.6; boxes(1 - dir, 1) = 0.9;
+            TB tb = makeTB(d, dir);
+            const gsMatrix<real_t> cn = tgCoefs(d, dir), U = tgPoints(dp, dir);
+            gsMatrix<real_t> c = cn;
+            tb.refine_withCoefs(c, boxes);
+            if (!checkTB(tb, dir, dp.n(), NNP + 1, w)) continue;
+            checkKnots(knotsOf(tb.knots(dir)), stretchedKnots(dp), dp.scale(), w + " periodic knots");
+            checkMatClose(TG(tb, c).eval(U), tgRef(d, dir, cn, U), w + " values");
+        }
 }
 
 // setPeriodic on ghost slices, the basis constructor and localRep equal the product reference; refinement, knot insertion and degree

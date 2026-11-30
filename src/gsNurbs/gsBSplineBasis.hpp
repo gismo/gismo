@@ -13,6 +13,9 @@
 
 #pragma once
 
+#include <algorithm>
+#include <iterator>
+
 #include <gsNurbs/gsBSpline.h>
 #include <gsNurbs/gsBSplineAlgorithms.h>
 
@@ -1161,13 +1164,12 @@ void gsTensorBSplineBasis<1,T>::_periodicRefineTransfer(const std::vector<T> & k
     const T b = *m_knots.domainEnd();
     const T L = b - a;
 
-    std::vector<T> xr(knots);
-    for (typename std::vector<T>::iterator it = xr.begin(); it != xr.end(); ++it)
-    {
-        if ( *it < a ) *it += L;
-        else if ( *it > b ) *it -= L;
-    }
-    std::sort(xr.begin(), xr.end());
+    // The inserted knots as kvNew stored them: the padded insertion below
+    // then agrees with the regenerated vector bit for bit.
+    std::vector<T> xr;
+    std::set_difference(kvNew.domainBegin(), kvNew.domainEnd(),
+                        m_knots.domainBegin(), m_knots.domainEnd(),
+                        std::back_inserter(xr));
 
     // Padded knot vector, padded index = k + P
     const index_t P = 2*p + 1;
@@ -1266,6 +1268,8 @@ void gsTensorBSplineBasis<1,T>::refine_withCoefs(gsMatrix<T>& coefs, const gsMat
     for (size_t i = 1; i < ukv.size(); ++i)
     {
         const T midpt = (ukv[i] + ukv[i-1]) / (T)(2);
+        if ( isPeriodic() && !( domainStart() < midpt && midpt < domainEnd() ) )
+            continue;
         for (index_t j = 0; j < boxes.cols(); j+=2)
             if ( boxes(0,j) < midpt && midpt < boxes(0,j+1) )
             {
@@ -1300,10 +1304,7 @@ template <class T>
 void gsTensorBSplineBasis<1,T>::uniformRefine_withCoefs(gsMatrix<T>& coefs, int numKnots, int mul, int )
 {
     std::vector<T> newKnots;
-    if ( isPeriodic() )
-        _domainUniformRefinementKnots(numKnots, mul, newKnots);
-    else
-        this->knots().getUniformRefinementKnots(numKnots, newKnots,mul);
+    this->knots().getUniformRefinementKnots(numKnots, newKnots,mul);
     this->refine_withCoefs(coefs, newKnots);
 }
 
@@ -1312,28 +1313,8 @@ template <class T>
 void gsTensorBSplineBasis<1,T>::uniformRefine_withTransfer(gsSparseMatrix<T,RowMajor> & transfer, int numKnots, int mul)
 {
     std::vector<T> newKnots;
-    if ( isPeriodic() )
-        _domainUniformRefinementKnots(numKnots, mul, newKnots);
-    else
-        this->knots().getUniformRefinementKnots(numKnots, newKnots,mul);
+    this->knots().getUniformRefinementKnots(numKnots, newKnots,mul);
     this->refine_withTransfer(transfer, newKnots);
-}
-
-template <class T>
-void gsTensorBSplineBasis<1,T>::_domainUniformRefinementKnots(int numKnots, int mul,
-                                                              std::vector<T> & newKnots) const
-{
-    // Same arithmetic as gsKnotVector::getUniformRefinementKnots, restricted
-    // to the elements of the domain (ghost spans contribute no knots).
-    typename KnotVectorType::uiterator uit = m_knots.domainUBegin();
-    T prev = *uit;
-    for (++uit; uit <= m_knots.domainUEnd(); ++uit)
-    {
-        const T step = (*uit - prev) / (T)(numKnots + 1);
-        for (int i = 1; i <= numKnots; ++i)
-            newKnots.insert(newKnots.end(), mul, prev + (T)(i) * step);
-        prev = *uit;
-    }
 }
 
 template <class T>

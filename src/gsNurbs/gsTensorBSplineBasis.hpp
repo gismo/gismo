@@ -155,6 +155,10 @@ std::vector<std::vector<T>> gsTensorBSplineBasis<d,T>::_boxToKnots(gsMatrix<T> c
             if( kold_di[i]-kold_di[i-1] > tol)  // check for empty spans
             {
                 const T midpt = (kold_di[i] + kold_di[i-1])/(T)(2); // midpoint of knot span
+                // a periodic direction refines the spans of [a,b] only
+                if ( kold_di.isPeriodic() &&
+                     !( *kold_di.domainBegin() < midpt && midpt < *kold_di.domainEnd() ) )
+                    continue;
                 for( index_t j=0; j < boxes.cols(); j+=2 )        // loop over all boxes
                 {
                     // if the box contains the midpoint, mark it

@@ -88,8 +88,14 @@ stretched knots. Mutating members follow one of four rules:
 A refused call throws std::runtime_error and leaves the vector unchanged.
 
 A knot passed to insert() has one insertion domain: a knot in (a-L,a) or
-(b,b+L) is inserted as its translate in (a,b). A knot on the seam (a, b
-or a congruent value), or farther than one period away, is refused.
+(b,b+L) is inserted as its translate in (a,b), where a translate lying
+within the seam tolerance 100 eps max(|a|,|b|,L) of a knot of (a,b) is
+that knot (so a ghost knot value raises the multiplicity of its twin).
+A knot on the seam (a, b or a value whose translate is a or b) or
+farther than one period away is refused. A knot whose translate (the
+knot itself if it is in (a,b)) lies in (a,b) but within the seam
+tolerance of a or b is refused too, unless the knot passed is itself a
+stored knot of the vector. The near-seam test applies before the snap.
 
 A clamped vector given to setPeriodic() is wrapped with mu = p: a C^0
 seam with one crossing function. setPeriodic() validates the seam
@@ -266,11 +272,14 @@ public: // inserting and removing
     /// Inserts knot \a knot into the knot vector with multiplicity \a mult.
     ///
     /// On a periodic knot vector, \a knot is first reduced into the
-    /// period: values in (a-L,a) and (b,b+L) are shifted by +-L, the
-    /// period part is refined and the stretched knots are regenerated.
-    /// A \a knot on the seam (a, b or a congruent value) or farther than
-    /// one period away is refused, and so is a negative \a mult; the
-    /// vector is then unchanged.
+    /// period: values in (a-L,a) and (b,b+L) are shifted by +-L (and
+    /// snapped to a knot of (a,b) within the seam tolerance, see the class
+    /// description), the period part is refined and the stretched knots
+    /// are regenerated.
+    /// A \a knot on the seam (a, b or a congruent value), within the seam
+    /// tolerance of the seam (unless it is a knot of the vector), or
+    /// farther than one period away is refused,
+    /// and so is a negative \a mult; the vector is then unchanged.
     /// Complexity O(K) (K = number of knots), one regeneration.
     void insert(T knot, mult_t mult = 1 );
 
@@ -329,7 +338,11 @@ public: // inserting and removing
     ///
     /// On a periodic knot vector: as remove(uiterator,mult_t), i.e. a
     /// \a knot on the seam or farther than one period away is refused;
-    /// a value inside the period that is not a knot is ignored.
+    /// a value inside the period that is not a knot is ignored, unless it
+    /// lies within the seam tolerance of a or b (see the class
+    /// description), which is refused. A value
+    /// outside [a,b] is reduced as in insert(T,mult_t), so the value of a
+    /// ghost knot removes one copy of its twin.
     /// Complexity O(K).
     void remove( const T knot, mult_t mult = 1 );
 
@@ -623,8 +636,17 @@ private: // internals
     // the new period part after W has been modified. O(K).
     static knotContainer _periodOf(const gsKnotVector & W);
 
+    // Seam tolerance 100 eps max(|a|,|b|,b-a) of a period [a,b].
+    static T _seamTolerance(T a, T b);
+
     // Maps x in (a-L,a) u (a,b) u (b,b+L) into (a,b) by one shift of
-    // +-L; refuses (GISMO_ERROR) everything else, in particular the seam.
+    // +-L. Refuses (GISMO_ERROR) the seam and values farther than one
+    // period away. Refuses also values whose translate (x itself if it is
+    // not shifted) lies within the seam tolerance of a or b, unless x is
+    // itself a stored knot of the vector. A shifted value that passes is
+    // replaced by the nearest unique knot of (a,b) within the seam
+    // tolerance, if there is one (the shift rounds, so the translate of a
+    // knot is that knot only up to round-off).
     T _reduceToPeriod(T x) const;
 
     // Single commit point of every periodic mutation: rebuilds the
@@ -1268,6 +1290,8 @@ public: // others
 
     /// Compute the new knots needed for uniform refinement with the
     /// given number of knots per span and return them in \a result.
+    /// On a periodic knot vector only the elements of the domain [a,b]
+    /// get knots; the ghost spans give none.
     /// TODO: Think who is in charge of uniform refinement: basis or knot vector?
     void getUniformRefinementKnots(mult_t knotsPerSpan, knotContainer& result,
                                    mult_t mult = 1) const;

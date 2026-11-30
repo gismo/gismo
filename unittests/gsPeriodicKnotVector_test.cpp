@@ -199,15 +199,19 @@ std::vector<Row> acceptedRows()
 std::vector<Row> refusedRows()
 {
     std::vector<Row> v;
-    const std::vector<PeriodDesc> four = fourCases();
-    for (size_t i = 0; i != four.size(); ++i)
+    std::vector<PeriodDesc> cs = fourCases();
+    cs.push_back(caseND());
+    for (size_t i = 0; i != cs.size(); ++i)
     {
-        const PeriodDesc d = four[i];
-        const real_t a = d.a, b = d.b, L = d.L(), xs[] = {a, b, a - L, b + L, a - real_t(1.5) * L, b + real_t(1.5) * L};
-        for (index_t j = 0; j != 6; ++j)
+        const PeriodDesc d = cs[i];
+        const real_t a = d.a, b = d.b, L = d.L(), tol = 100 * math::limits::epsilon() * d.scale();
+        const real_t xs[] = {a, b, a - L, b + L, a - real_t(1.5) * L, b + real_t(1.5) * L,
+                             a + tol / 2, a - tol / 2, b - tol / 2, b + tol / 2};
+        for (index_t j = 0; j != 10; ++j)
         {
             const real_t x = xs[j];
-            v.push_back(Row(d, "insert " + std::string(j < 4 ? "seam " : "far ") + std::to_string(x), [=](KV & k) { k.insert(x); }, d, true));
+            v.push_back(Row(d, "insert " + std::string(j < 4 ? "seam " : j < 6 ? "far " : "near seam ") + std::to_string(j) + " (" + num(x) + ")",
+                            [=](KV & k) { k.insert(x); }, d, true));
         }
         v.push_back(Row(d, "set_degree(0)", [](KV & k) { k.set_degree(0); }, d, true));
         v.push_back(Row(d, "addConstant from a", [=](KV & k) { k.addConstant(a, real_t(.5)); }, d, true));
@@ -256,6 +260,16 @@ void sweepRemove(const KV & base, PD d, const std::string & w)
             checkKv(kv, opRemove(d, *twin), who);
         }
     }
+}
+
+/// Smallest span between two distinct knots of [a,b] of kv.
+real_t minDomainSpan(const KV & kv)
+{
+    const std::vector<real_t> u = kv.unique();
+    real_t h = *kv.domainEnd() - *kv.domainBegin();
+    for (size_t i = 1; i != u.size(); ++i)
+        if (u[i - 1] >= *kv.domainBegin() && u[i] <= *kv.domainEnd()) h = (std::min)(h, u[i] - u[i - 1]);
+    return h;
 }
 
 /// Reads the KnotVector element in xml into kv (the route of gsFileData,
@@ -397,6 +411,61 @@ TEST(kv_remove_every_iterator)
     checkKv(kv, opRemove(opRemove(d, .5), .5), "remove two copies of .5");
 }
 
+// A vector holding a knot within the seam tolerance of a (or of b): the shifted values a-L and b+L land on the seam and are refused, as are
+// values beyond them, even though a knot of the vector lies there; the right ghost of the near-a knot still raises its multiplicity.
+TEST(kv_near_seam_knot_shifted_values)
+{
+    const real_t eps = 1e-15;
+    KV nearA = periodicFromRaw({0, 0, 0, eps, .5, 1, 1, 1}, 2), nearB = periodicFromRaw({0, 0, 0, .5, 1 - eps, 1, 1, 1}, 2);
+    refuse(nearA, [](KV & k) { k.insert(real_t(-1)); }, "near a: insert a-L");
+    refuse(nearA, [=](KV & k) { k.insert(-1 - eps); }, "near a: insert a-L-1e-15");
+    refuse(nearA, [](KV & k) { k.remove(real_t(-1), 1); }, "near a: remove a-L");
+    refuse(nearB, [](KV & k) { k.insert(real_t(2)); }, "near b: insert b+L");
+    refuse(nearB, [=](KV & k) { k.insert(2 + eps); }, "near b: insert b+L+1e-15");
+    const index_t before = nearA.multiplicity(eps);
+    nearA.insert(nearA.last());
+    eq(nearA.multiplicity(eps), before + 1, "near a: right ghost of the near-a knot raises its multiplicity");
+}
+
+// On a non-dyadic period the translates a-L and b+L round to a value inside (a,b) next to the seam.  With a knot a few ulps from the seam
+// they must still be refused (insert and remove), as must b + 1 ulp and -1 ulp on the unit period.  Every stored ghost knot, in
+// particular the ghost of the near-seam knot, is still accepted as its twin: the size grows by one and the element count is unchanged.
+TEST(kv_near_seam_knot_non_dyadic_translates)
+{
+    const real_t ends[4][2] = {{-3, 4.2}, {.3, 1.1}, {.1, .8}, {2.9, 7.3}};
+    // nearA holds a knot a + tol/10, nearB a knot b - tol/10; index 0,1 use nearA, 2,3 use nearB.
+    for (index_t i = 0; i != 4; ++i)
+    {
+        const real_t a = ends[i][0], b = ends[i][1];
+        const real_t tol = 100 * std::numeric_limits<real_t>::epsilon() * (std::max)((std::max)(math::abs(a), math::abs(b)), b - a);
+        const real_t mid = (a + b) / 2;
+        KV kv = (i < 2) ? periodicFromRaw({a, a, a, a + tol / 10, mid, b, b, b}, 2)
+                              : periodicFromRaw({a, a, a, mid, b - tol / 10, b, b, b}, 2);
+        const std::string w = "[" + std::to_string(a) + "," + std::to_string(b) + "] " + (i < 2 ? "near a" : "near b");
+        // The seam translates are computed from the stored period, not from literals.
+        const real_t L = *kv.domainEnd() - *kv.domainBegin();
+        const real_t am = *kv.domainBegin() - L, bp = *kv.domainEnd() + L;
+        const real_t x = (i < 2) ? am : bp;
+        refuse(kv, [=](KV & k) { k.insert(x); }, w + ": insert seam translate");
+        refuse(kv, [=](KV & k) { k.remove(x, 1); }, w + ": remove seam translate");
+        // Stored ghosts are accepted onto their twin.
+        for (KV::const_iterator it = kv.begin(); it != kv.end(); ++it)
+        {
+            if (*it >= a && *it <= b) continue;
+            KV c = kv;
+            try { c.insert(*it); }
+            catch (std::exception & e) { fail(w + ": stored ghost refused: " + e.what()); continue; }
+            eq(c.size(), kv.size() + 1, w + ": stored ghost raises the multiplicity of its twin");
+            eq(c.numElements(), kv.numElements(), w + ": stored ghost adds no element");
+        }
+    }
+    // One ulp from the seam on the unit period, with the near-seam knot on the opposite side of the refused value.
+    const real_t eps = 1e-15, ulp = std::numeric_limits<real_t>::epsilon();
+    KV nearA = periodicFromRaw({0, 0, 0, eps, .5, 1, 1, 1}, 2), nearB = periodicFromRaw({0, 0, 0, .5, 1 - eps, 1, 1, 1}, 2);
+    refuse(nearA, [=](KV & k) { k.insert(1 + ulp); }, "near a: insert b + 1 ulp");
+    refuse(nearB, [=](KV & k) { k.insert(-ulp); }, "near b: insert a - 1 ulp");
+}
+
 // Degenerate calls leave a periodic vector unchanged (multiplicity 0, empty list, a non-knot); negative multiplicity, seam and far knots,
 // too small n and raw surgery throw std::runtime_error and leave it unchanged.
 TEST(kv_degenerate_and_refused)
@@ -419,6 +488,62 @@ TEST(kv_degenerate_and_refused)
     eq(sameState(c0, c3), true, "remove of a value that is no knot");
     const std::vector<Row> rows = refusedRows();
     for (size_t i = 0; i != rows.size(); ++i) runRow(rows[i]);
+}
+
+// On a non-dyadic period the ghost knots s+L are stored rounded, so one shift by -+L does not return exactly s.  Inserting or removing the
+// value of a ghost knot (single value, iterator range, container) acts on its twin in [a,b): the multiplicity of the twin changes, no
+// near-twin knot appears and the number of elements stays 7 (insert) or 6 (remove).
+TEST(kv_ghost_twin_insert_remove)
+{
+    const PeriodDesc d = caseND();
+    const std::vector<real_t> t = stretchedKnots(d);
+    const index_t ghosts[] = {0, 1, d.n() + d.p + 1, d.n() + d.p + 2};
+    for (index_t i = 0; i != 4; ++i)
+    {
+        const index_t g = ghosts[i];
+        const real_t x = t[g], twin = d.s[floorMod(g - d.m(), d.n())];
+        const std::string w = "ghost t[" + std::to_string(g) + "]";
+        const std::vector<real_t> one(1, x);
+        runRow(Row(d, w + " insert", [=](KV & k) { k.insert(x); }, opInsert(d, twin)));
+        runRow(Row(d, w + " insert range", [=](KV & k) { k.insert(one.begin(), one.end()); }, opInsert(d, twin)));
+        runRow(Row(d, w + " insert container", [=](KV & k) { k.insert(one, 1); }, opInsert(d, twin)));
+        runRow(Row(d, w + " remove", [=](KV & k) { k.remove(x, 1); }, opRemove(d, twin)));
+        KV kv = convertKV(d);
+        kv.insert(x);
+        eq(kv.numElements(), (size_t)d.n(), w + " number of elements after insert");
+        eq(minDomainSpan(kv) >= TOL_KNOT * d.scale(), true, w + " no near-twin knot after insert");
+        KV kr = convertKV(d);
+        kr.remove(x, 1);
+        eq(kr.numElements(), (size_t)(d.n() - 1), w + " number of elements after remove");
+    }
+}
+
+// On a periodic vector getUniformRefinementKnots gives the knots of the elements of [a,b] only, one per element and knot per span, all
+// inside (a,b); inserting them into a basis gives the knots and coefficients of uniformRefine_withCoefs (19 knots on ND, not 23).
+TEST(kv_uniform_refinement_knots_periodic)
+{
+    const PeriodDesc cases[] = {caseND(), caseC2u(2, 4), caseC3n()};
+    for (index_t i = 0; i != 3; ++i)
+        for (index_t mul = 1; mul <= 2; ++mul)
+        {
+            const PeriodDesc & d = cases[i];
+            const std::string w = d.tag + " mult " + std::to_string(mul);
+            const KV kv = convertKV(d);
+            KV::knotContainer nk;
+            kv.getUniformRefinementKnots(1, nk, mul);
+            const size_t elements = breakpoints(d).size() - 1;
+            eq(nk.size(), elements * mul, w + " number of refinement knots");
+            for (size_t j = 0; j != nk.size(); ++j)
+                eq(nk[j] > d.a && nk[j] < d.b, true, w + " knot " + std::to_string(j) + " inside (a,b)");
+            Basis bk = convert(d), bu = convert(d);
+            gsMatrix<real_t> ck = crvCoefs(d), cu = ck;
+            bk.refine_withCoefs(ck, nk);
+            bu.uniformRefine_withCoefs(cu, 1, mul);
+            eq(knotsOf(bk.knots()) == knotsOf(bu.knots()), true, w + " knots of refine_withCoefs and uniformRefine_withCoefs");
+            checkMatClose(ck, cu, w + " coefficients", TOL_VAL);
+            if (0 == i && 1 == mul)
+                eq(bk.knots().size(), (size_t)19, w + " number of stored knots");
+        }
 }
 
 // KnotVector elements read like setPeriodic: mode="uniform" with csize = n+m gives the clamped conversion (6 for p=2, N=4; 7 for p=3,
