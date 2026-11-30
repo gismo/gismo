@@ -11,7 +11,26 @@
     directory) and z coordinate equal to the function value.
 
     Output layout: <output>/<frogDirName>/full-v<valence>p<degree>.pvd
-    (plus one .vts file per timestep), timesteps ordered as in the full file.
+    (plus one .vts file per patch per timestep), timesteps ordered as in the
+    full file. With --controlNet, each timestep additionally contains one
+    .vtp control-net file per patch (the (p+1)x(p+1) control point grid of
+    the patch, with the same x/y/z coordinates as the surface).
+
+    Command line parameters (see also --help):
+    \code
+    -v, --valence    Valence of the extraordinary vertex.          (default: 3)
+    -p, --degree     Bidegree of the Bezier patches.               (default: 4)
+    -d, --frogDir    Frog directory containing the file
+                     full-v<valence>p<degree>.xml, resolved via
+                     gsFileManager (data dir first, then cwd).    (default: frog/systems/lagrange)
+    -r, --refDir     Directory containing the reference
+                     configuration refconfig-v<valence>p<degree>.xml.
+                                                              (default: frog/reference-configurations/typeA)
+    -o, --output     Output folder; a subfolder named after the
+                     frog directory is created inside it.         (default: output)
+    -c, --controlNet Also export the control net of every patch
+                     for every timestep.                           (default: off)
+    \endcode
 
     This file is part of the G+Smo library.
 
@@ -33,6 +52,7 @@ int main(int argc, char* argv[])
     std::string frogDir("frog/systems/lagrange");
     std::string refDir ("frog/reference-configurations/typeA");
     std::string output ("output");
+    bool controlNet = false;
 
     gsCmdLine cmd("Export the functions of a FROG generating system to ParaView timesteps.");
     cmd.addInt   ("v", "valence", "Valence of the extraordinary vertex", valence);
@@ -40,6 +60,7 @@ int main(int argc, char* argv[])
     cmd.addString("d", "frogDir", "Frog directory containing full-v<valence>p<degree>.xml (resolved via gsFileManager)", frogDir);
     cmd.addString("r", "refDir",  "Reference-configuration directory containing refconfig-v<valence>p<degree>.xml", refDir);
     cmd.addString("o", "output",  "Output folder; a subfolder named after the frog directory is created inside it", output);
+    cmd.addSwitch("c", "controlNet", "Additionally export the control net (control point grid) of each patch for every timestep", controlNet);
     try { cmd.getValues(argc, argv); } catch (int rv) { return rv; }
 
     const short_t p = static_cast<short_t>(degree);
@@ -95,6 +116,9 @@ int main(int argc, char* argv[])
 
     // (5) one timestep per function: 3D control net (refX, refY, funcValue)
     gsParaviewCollection<real_t> pc(collFn);
+    if (controlNet)
+        pc.options().setSwitch("controlNet", true); // adds one *_cnet<k>.vtp per patch per timestep
+
     for (index_t f = 0; f < T; ++f)
     {
         std::vector<gsMatrix<real_t> > coefs(nF);
@@ -120,6 +144,7 @@ int main(int argc, char* argv[])
     }
     pc.save();
 
-    gsInfo << "Wrote " << collFn << " with " << T << " timesteps (one .vts per function)\n";
+    gsInfo << "Wrote " << collFn << " with " << T << " timesteps (one .vts per patch per function"
+           << (controlNet ? ", plus one .vtp control net per patch per function" : "") << ")\n";
     return EXIT_SUCCESS;
 }
