@@ -1119,7 +1119,11 @@ void gsXml< gsSurfMesh<Scalar> >::get_into(gsXmlNode * node, gsSurfMesh<Scalar> 
             {
                 for (unsigned j = 0; j < c; ++j)
                     e[j] = result.find_or_add_edge(face[j], face[(j + 1) % c]);
-                result.add_quad(e[0], e[1], e[2], e[3]);
+
+                typename gsSurfMesh<Scalar>::Face f = result.add_quad(e[0], e[1], e[2], e[3]);
+                // we set the halgedge of the read face to starts from face[3] 
+                // and points to vertex face[0] inside f to be compatible with add_face()
+                result.set_halfedge(f, result.halfedge(face[3],f)); 
             }
             else
                 result.add_face(face);
@@ -1298,7 +1302,11 @@ void gsXml< gsSurfMesh<Scalar> >::get_into(gsXmlNode * node, gsSurfMesh<Scalar> 
             {
                 for (unsigned j = 0; j < c; ++j)
                     e[j] = result.find_or_add_edge(face[j], face[(j + 1) % c]);
-                result.add_quad(e[0], e[1], e[2], e[3]);
+                
+                typename gsSurfMesh<Scalar>::Face f = result.add_quad(e[0], e[1], e[2], e[3]);
+                // we set the halgedge of the read face to starts from face[3]
+                // and points to vertex face[0] inside f to be compatible with add_face()
+                result.set_halfedge(f, result.halfedge(face[3], f)); 
             }
             else
                 result.add_face(face);
