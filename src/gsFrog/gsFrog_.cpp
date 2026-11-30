@@ -1,0 +1,28 @@
+
+#include <gsCore/gsTemplateTools.h>
+
+#include <gsFrog/gsFrogMesh.h>
+#include <gsFrog/gsFrogMesh.hpp>
+
+#include <gsFrog/gsFrogSpline.h>
+#include <gsFrog/gsFrogSpline.hpp>
+
+#include <gsFrog/gsFrogBasis.h>
+#include <gsFrog/gsFrogBasis.hpp>
+
+#include <gsFrog/gsFrogTemplate.h>
+#include <gsFrog/gsFrogTemplate.hpp>
+
+#include <gsFrog/gsFrogLoader.h>
+#include <gsFrog/gsFrogLoader.hpp>
+
+namespace gismo
+{
+    CLASS_TEMPLATE_INST gsFrogMesh<real_t>;
+    CLASS_TEMPLATE_INST gsFrogSpline<real_t>;
+    CLASS_TEMPLATE_INST gsFrogBasis<real_t>;
+    CLASS_TEMPLATE_INST gsFrogTemplate<real_t>;
+
+    template gsSparseMatrix<real_t> gsFrogBuildCouplingMap<real_t>(
+        const gsFrogMesh<real_t> &, const std::string &, short_t);
+}

@@ -12,6 +12,9 @@
 #include <gsIO/gsFileManager.h>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
+#include <iterator>
+#include <vector>
 
 namespace gismo
 {
@@ -56,7 +59,10 @@ void gsFrogTemplate<T>::load(const std::string & dir, index_t valence, short_t d
         const index_t f = static_cast<index_t>(std::atoi(aId->value()));
 
         int si = -1, ai = -1, bi = -1;
-        GISMO_ASSERT(std::sscanf(aLabel->value(), "patch_%d_%d_%d", &si, &ai, &bi) == 3,
+        // NB: do not put the sscanf call inside GISMO_ASSERT — under NDEBUG the
+        // assert condition is not evaluated and the indices would stay -1
+        const int nParsed = std::sscanf(aLabel->value(), "patch_%d_%d_%d", &si, &ai, &bi);
+        GISMO_ASSERT(nParsed == 3,
                      "gsFrogTemplate: unexpected label '" << aLabel->value() << "' in " << path);
         const index_t s = si, a = ai, b = bi;
 
