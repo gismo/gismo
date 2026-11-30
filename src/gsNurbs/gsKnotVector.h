@@ -275,11 +275,10 @@ public: // inserting and removing
     /// period: values in (a-L,a) and (b,b+L) are shifted by +-L (and
     /// snapped to a knot of (a,b) within the seam tolerance, see the class
     /// description), the period part is refined and the stretched knots
-    /// are regenerated.
-    /// A \a knot on the seam (a, b or a congruent value), within the seam
-    /// tolerance of the seam (unless it is a knot of the vector), or
-    /// farther than one period away is refused,
-    /// and so is a negative \a mult; the vector is then unchanged.
+    /// are regenerated. A \a knot on the seam (a, b or a congruent value),
+    /// within the seam tolerance of the seam (unless it is a knot of the
+    /// vector), or farther than one period away is refused, and so is a
+    /// negative \a mult; the vector is then unchanged.
     /// Complexity O(K) (K = number of knots), one regeneration.
     void insert(T knot, mult_t mult = 1 );
 
@@ -328,21 +327,21 @@ public: // inserting and removing
     /// stretched knots are regenerated. A ghost iterator whose first
     /// stored index is k removes its twin s[(k-m) mod n] in the period
     /// part (n periodic knots s, m = p+1-mu ghosts per side),
-    /// independently of round-off. The seam and
-    /// a negative \a mult are refused; the result must stay a valid
-    /// periodic vector (at least p+1 periodic knots).
+    /// independently of round-off. The seam and a negative \a mult are
+    /// refused; the result must stay a valid periodic vector (at least p+1
+    /// periodic knots).
     /// Complexity O(K).
     void remove( uiterator uit, mult_t mult = 1 );
 
     /// Decreases multiplicity of the knot \a knot by \a mult.
     ///
     /// On a periodic knot vector: as remove(uiterator,mult_t), i.e. a
-    /// \a knot on the seam or farther than one period away is refused;
-    /// a value inside the period that is not a knot is ignored, unless it
+    /// \a knot on the seam or farther than one period away is refused; a
+    /// value inside the period that is not a knot is ignored, unless it
     /// lies within the seam tolerance of a or b (see the class
-    /// description), which is refused. A value
-    /// outside [a,b] is reduced as in insert(T,mult_t), so the value of a
-    /// ghost knot removes one copy of its twin.
+    /// description), which is refused. A value outside [a,b] is reduced as
+    /// in insert(T,mult_t), so the value of a ghost knot removes one copy
+    /// of its twin.
     /// Complexity O(K).
     void remove( const T knot, mult_t mult = 1 );
 
@@ -385,15 +384,8 @@ public: // periodicity
 
     /// True iff this is a periodic (stretched) knot vector. O(1).
     ///
-    /// A periodic knot vector of degree p stores the stretched knots
-    /// t_0..t_{K-1}, K = n+m+p+1, of domain [a,b] = [t_p, t_{K-p-1}] and
-    /// period L = b-a. The period part s_0..s_{n-1} are the knots t with
-    /// a <= t < b (counted with multiplicity); a appears mu times first
-    /// and m = p+1-mu is the number of crossing functions. The stretched
-    /// knots are generated from the period part by
-    /// t_k = s_{(k-m) mod n} + L floor((k-m)/n), and the copies of b are
-    /// stored as b. The vector must satisfy 1 <= mu <= p and n >= p+1.
-    /// Read-only members keep their raw meaning on the stretched knots.
+    /// The class description, section "Periodic knot vectors", defines the
+    /// stored knots and their invariants. Read-only members keep their raw meaning on the stretched knots.
     bool isPeriodic() const { return 0 != m_periodic; }
 
     /// Number m = p+1-mu of crossing functions; 0 when not periodic. O(1).
@@ -636,7 +628,12 @@ private: // internals
     // the new period part after W has been modified. O(K).
     static knotContainer _periodOf(const gsKnotVector & W);
 
-    // Seam tolerance 100 eps max(|a|,|b|,b-a) of a period [a,b].
+    // Seam tolerance 100 eps max(|a|,|b|,b-a) of a period [a,b]. The scale
+    // is the magnitude of the knots and not of a span, because the shifts
+    // t+-L round relative to the knots (which lie within twice the scale).
+    // One shift costs a few eps of it. The constant 100 is headroom and not
+    // a derived bound: it leaves room for ghost knots that were computed by
+    // another formula or read from decimal text.
     static T _seamTolerance(T a, T b);
 
     // Maps x in (a-L,a) u (a,b) u (b,b+L) into (a,b) by one shift of
@@ -650,10 +647,9 @@ private: // internals
     T _reduceToPeriod(T x) const;
 
     // Single commit point of every periodic mutation: rebuilds the
-    // stretched knots of degree p and domain [a,b] from the period part
-    // s (sorted, s.front()==a, all < b) by
-    //   t_k = s_{(k-m) mod n} + L floor((k-m)/n),  k = 0..n+m+p,
-    // with floored division. Validates 1 <= mu <= p, n >= p+1 and that no
+    // stretched knots (see the class description for their definition) of
+    // degree p and domain [a,b] from the period part s (sorted,
+    // s.front()==a, all < b). Validates 1 <= mu <= p, n >= p+1 and that no
     // ghost knot rounds onto a or b, and modifies *this only after all of
     // it succeeded. O(K).
     void _regeneratePeriodic(const knotContainer & s, short_t p, T a, T b);

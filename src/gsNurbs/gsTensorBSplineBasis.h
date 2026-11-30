@@ -203,7 +203,7 @@ public:
         return static_cast<Basis_t &>(Base::component(dir));
     }
 
-    /// \brief Active functions at the points \a u.
+    /// @brief Active functions at the points \a u.
     ///
     /// On a periodic basis the index of the periodic direction is folded
     /// modulo size(pd): function j of that direction is the sum of its
@@ -599,6 +599,7 @@ public:
 
         index_t str = 1;
         for (short_t k = 0; k < pd; ++k) str *= sz[k];   // stride of pd in the stretched layout
+        // See gsTensorBSplineBasis<1,T>::reduceCoefs() for the constant and the scale.
         const T tol = 100 * std::numeric_limits<T>::epsilon() * (0 == coefs.size() ? T(0) : coefs.cwiseAbs().maxCoeff());
         gsMatrix<T> result(sz.prod(), coefs.cols());
         index_t k = 0;

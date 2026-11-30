@@ -485,7 +485,11 @@ void gsKnotVector<T>::_regeneratePeriodic(const knotContainer & s, short_t p, T 
         const index_t j = k - m;
         index_t q = j / n;
         index_t r = j - q * n;
-        if (r < 0) { r += n; --q; }
+        if (r < 0)
+        {
+            r += n;
+            --q;
+        }
         // The copies of b are stored as b itself: a+(b-a) need not
         // equal b, and the domain end must stay bit-exact.
         t[k] = (1 == q && r < mu) ? b : s[r] + T(q) * L;

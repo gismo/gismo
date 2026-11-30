@@ -309,7 +309,7 @@ public:
     /// gsBSpline::setPeriodic); other directions are untouched. Nothing
     /// happens if \a dir is not periodic.
     ///
-    /// Refused (GISMO_ENSURE) for \a dir out of range.
+    /// Refused (GISMO_ENSURE, geometry unchanged) for \a dir out of range.
     void setPeriodic( int dir, bool flag = true );
     
     /// Returns a local representation of the geometry in the cell

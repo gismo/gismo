@@ -450,9 +450,12 @@ void gsBSpline<T>::_periodicDegreeChange(Basis & nb)
     // it is an approximation that agrees with the old curve at the anchors.
     //
     // A direct sparse LU is used, not gsBasis::interpolateData (an iterative
-    // solver without convergence check). The LU does not fail on a nearly
-    // singular system, so both the factorization status and the residual are
-    // checked. Periodic Greville interpolation is well posed for simple
+    // solver without convergence check). Two things are checked: the
+    // factorization status, which reports a breakdown such as a zero pivot,
+    // and the backward error of the solution, which shows an unstable
+    // factorization (pivot growth). Neither measures the conditioning: an
+    // ill-conditioned system that is factorized stably passes both.
+    // Periodic Greville interpolation is well posed for simple
     // uniform knots (Schoenberg's cardinal interpolation) but is not proven
     // nonsingular in general or for repeated knots; anchors that coincide are
     // only perturbed by about 1e-9 by gsKnotVector::greville_into(), which makes
@@ -478,14 +481,17 @@ void gsBSpline<T>::_periodicDegreeChange(Basis & nb)
                   << solver.info() << ")." );
     gsMatrix<T> X = solver.solve(v.transpose());
 
-    // Backward-error test: a direct LU guarantees ||C x - v|| = O(eps (||C|| ||x|| + ||v||)),
-    // not a small residual relative to ||v|| alone.
+    // Backward-error test: a backward-stable LU gives
+    // ||C x - v|| = O(eps (||C|| ||x|| + ||v||)), not a small residual relative
+    // to ||v|| alone. The norms are largest absolute entries. The constant 1000
+    // is headroom, not a derived bound, for the entries per row of C and a
+    // moderate pivot growth, which the O() hides.
     const T resTol = 1000 * std::numeric_limits<T>::epsilon();
     const T res = (C * X - v.transpose()).cwiseAbs().maxCoeff();
     const T normC = C.coeffs().cwiseAbs().maxCoeff();
     const T bound = resTol * (normC * X.cwiseAbs().maxCoeff() + v.cwiseAbs().maxCoeff());
     GISMO_ENSURE( res <= bound,
-                  "gsBSpline: anchor interpolation system is numerically singular, residual "
+                  "gsBSpline: unstable LU factorization of the anchor interpolation system, residual "
                   << res << " exceeds " << bound << "." );
 
     this->basis().swap(nb);

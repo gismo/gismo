@@ -471,8 +471,8 @@ void gsTensorBSpline<d,T>::setPeriodic( int dir, bool flag )
 // periodic anchors, so the result interpolates the geometry on the iso-lines
 // through the 1D anchors and is in general not equal to it. The 1D code solves
 // the collocation system with a direct sparse LU and checks info() and the
-// residual: a direct solver cannot silently return an unconverged iterate on a
-// nearly singular system. The collocation matrix has wrap-around corner entries,
+// backward error, so no unconverged iterate can be returned; the conditioning
+// is not checked. The collocation matrix has wrap-around corner entries,
 // because the functions crossing the seam are active at anchors near both ends.
 // The generic gsGeometry path is bypassed because it uses gsBasis::interpolateData,
 // which is non-virtual and solves with BiCGSTAB without a convergence check.

@@ -68,9 +68,9 @@ namespace gismo
     arithmetic) and reverse() (keeps [a,b], c'_j = c_{(m-1-j) mod n}).
     Approximations: degreeIncrease(), degreeDecrease() and degreeReduce()
     interpolate the curve at the periodic anchors of the new basis with a
-    direct sparse LU. They are refused when the backward error exceeds
-    1000 eps (||C|| ||x|| + ||v||), where ||.|| is the largest absolute
-    entry (also for C).
+    direct sparse LU. They are refused when the factorization fails, or when
+    the backward error exceeds 1000 eps (||C|| ||x|| + ||v||), where ||.|| is
+    the largest absolute entry (also for C).
 
     Refused (std::runtime_error, curve unchanged): merge(), segmentFromTo(),
     splitAt(), toBezier(), intersect(), the corner functions
@@ -339,8 +339,10 @@ public:
     /// new basis (a direct sparse LU of the n'xn' collocation matrix,
     /// checked by info() and by a backward-error residual) and is in
     /// general not equal to it. Refused (GISMO_ERROR, curve unchanged) if
-    /// the basis cannot be increased, e.g. n < p+i+1, or if the
-    /// system is numerically singular. Cost O(n' p^2) for the LU.
+    /// the basis cannot be increased, e.g. n < p+i+1, if the factorization
+    /// fails, or if the backward error exceeds its bound (an unstable
+    /// factorization). Conditioning is not checked. Cost O(n' p^2) for the
+    /// LU.
     void degreeIncrease(short_t const i = 1, short_t const dir = -1) override;
 
     /// @brief Decreases the degree by \a i, in general only approximately.
@@ -418,10 +420,15 @@ public:
     /// unwrapped onto the stretched knots (n+m rows c_{i mod n}), the
     /// multiplicity of a and of b is raised to p+1 by exact knot insertion
     /// (m copies each, Boehm), and the m outer functions at either end,
-    /// which vanish on [a,b], are dropped. Cost O((n+m) p cols). A later
-    /// setPeriodic(true) takes the clamped route (seam multiplicity p,
-    /// m = 1), see gsKnotVector::setPeriodic(). Unchanged on exception.
-    /// No-op if not periodic.
+    /// which vanish on [a,b], are dropped. Cost O((n+m) p cols). Unchanged on
+    /// exception. No-op if not periodic.
+    ///
+    /// A later setPeriodic(true) takes the clamped route (seam multiplicity p,
+    /// m = 1), see gsKnotVector::setPeriodic(), and is subject to the twin
+    /// check above. It can be refused on a strongly graded mesh: ghost knots
+    /// are rounded relative to max(|a|,|b|,L) and not to the smallest span,
+    /// so the curve's own values at a and b, which are the first and last
+    /// rows of the clamped curve, can differ by more than the twin tolerance.
     void setPeriodic(bool flag = true)
     {
         if( flag == this->basis().isPeriodic() )
@@ -534,6 +541,7 @@ private:
                       << m << " crossing functions needs n or n+m coefficient rows, got "
                       << coefs.rows() << "." );
 
+        // See gsTensorBSplineBasis<1,T>::reduceCoefs() for the constant and the scale.
         const T twinTol = 100 * std::numeric_limits<T>::epsilon();
         const T scale = coefs.size() == 0 ? T(0) : coefs.cwiseAbs().maxCoeff();
         for( index_t j = 0; j < m; ++j )

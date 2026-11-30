@@ -1382,7 +1382,11 @@ std::vector<T> gsTensorBSplineBasis<1,T>::_periodicKnots(const T u0, const T u1,
         const index_t q = k - m;
         index_t w = q / n;
         index_t r = q % n;
-        if ( r < 0 ) { r += n; --w; }
+        if ( r < 0 )
+        {
+            r += n;
+            --w;
+        }
         // the copies of the right end b are written as u1 exactly
         t[k] = ( r < static_cast<index_t>(mult) && w == 1 ) ? u1 : s[r] + L * T(w);
     }

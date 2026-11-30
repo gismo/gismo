@@ -130,7 +130,8 @@ void gsBoxTopology::checkConsistency() const
 {
     GISMO_ASSERT(m_dim >= 0, "m_dim asserted to be positive");
     const size_t numSides = nboxes * 2 * m_dim;      // an n-D cube has 2*d sides
-    if ( numSides != 2 * nInterfaces() + nBoundary() + nExcluded() ) {
+    if ( numSides != 2 * nInterfaces() + nBoundary() + nExcluded() )
+    {
         gsWarn << "gsBoxTopology has inconsistent interfaces or boundaries!\n"
                << "                " << nboxes << " patches with " << numSides << " sides\n"
                << "                " << nInterfaces() << " declared interfaces\n"

@@ -532,6 +532,8 @@ public:
             const T L = b - a;
             if ( !( m_knots[m-1] < a ) )
                 return false;
+            // Same tolerance as gsKnotVector::_seamTolerance (private there),
+            // whose comment gives the reason for the constant.
             const T tol = 100 * std::numeric_limits<T>::epsilon() * (std::max)( (std::max)(math::abs(a), math::abs(b)), math::abs(L) );
             for ( index_t k = 0; k <= m + m_p; ++k )
                 if ( math::abs( m_knots[k+n] - m_knots[k] - L ) > tol )
@@ -1055,6 +1057,13 @@ public:
             return coefs;
         GISMO_ENSURE(coefs.rows() == n + m, "gsTensorBSplineBasis<1>: a periodic basis with " << n
                      << " functions needs " << n << " or " << n + m << " coefficient rows, got " << coefs.rows() << ".");
+        // Ghost rows made by expandCoefs() are bit-identical to their twins.
+        // The constant 100 is headroom, not a derived bound, for rows that
+        // were computed separately, each with an error of a few eps*max|coefs|.
+        // The scale is the largest entry over all columns, so a coordinate
+        // with a small range next to the others is checked only loosely:
+        // with coordinates of size 1e3 and 1e-3 in double precision, a
+        // mismatch of 1e-11 in the small one passes.
         const T tol = 100 * std::numeric_limits<T>::epsilon() * (0 == coefs.size() ? T(0) : coefs.cwiseAbs().maxCoeff());
         for (index_t j = 0; j != m; ++j)
             GISMO_ENSURE((coefs.row(n + j) - coefs.row(j)).cwiseAbs().maxCoeff() <= tol,
