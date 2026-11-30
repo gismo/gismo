@@ -12,9 +12,11 @@
 
     Output layout: <output>/<frogDirName>/full-v<valence>p<degree>.pvd
     (plus one .vts file per patch per timestep), timesteps ordered as in the
-    full file. With --controlNet, each timestep additionally contains one
-    .vtp control-net file per patch (the (p+1)x(p+1) control point grid of
-    the patch, with the same x/y/z coordinates as the surface).
+    full file. With --controlNet, a second collection
+    full-v<valence>p<degree>_cnet.pvd is written next to it, containing one
+    .vtp control-net file per patch per timestep (the (p+1)x(p+1) control
+    point grid of the patch, with the same x/y/z coordinates as the surface),
+    so that surface and control net can be colored independently in ParaView.
 
     Command line parameters (see also --help):
     \code
@@ -28,8 +30,8 @@
                                                               (default: frog/reference-configurations/typeA)
     -o, --output     Output folder; a subfolder named after the
                      frog directory is created inside it.         (default: output)
-    -c, --controlNet Also export the control net of every patch
-                     for every timestep.                           (default: off)
+    -c, --controlNet Also export the control net of every patch for every
+                     timestep into a separate .pvd collection.    (default: off)
     \endcode
 
     This file is part of the G+Smo library.
@@ -116,8 +118,17 @@ int main(int argc, char* argv[])
 
     // (5) one timestep per function: 3D control net (refX, refY, funcValue)
     gsParaviewCollection<real_t> pc(collFn);
+    // separate collection for the control nets, so that surface and control
+    // net can be opened (and colored) independently in ParaView
+    const std::string netBase = "full-v" + std::to_string(v) + "p" + std::to_string(p) + "_cnet";
+    const std::string netDir  = outDir + "/" + netBase + "_pvd";
+    memory::unique_ptr<gsParaviewCollection<real_t> > pcNet;
     if (controlNet)
-        pc.options().setSwitch("controlNet", true); // adds one *_cnet<k>.vtp per patch per timestep
+    {
+        gsFileManager::mkdir(netDir);
+        pcNet = memory::make_unique<gsParaviewCollection<real_t> >(
+            new gsParaviewCollection<real_t>(outDir + "/" + netBase + ".pvd"));
+    }
 
     for (index_t f = 0; f < T; ++f)
     {
@@ -141,10 +152,25 @@ int main(int argc, char* argv[])
         gsMultiPatch<real_t> mp = mesh.toMultiPatch(coefs);
         pc.newTimeStep(mp, static_cast<real_t>(f));  // timestep value = function index (file order)
         pc.saveTimeStep();
+        if (pcNet)
+        {
+            for (index_t k = 0; k < nF; ++k)
+            {
+                const std::string fn = netBase + "_t" + std::to_string(f) + "_cnet" + std::to_string(k);
+                writeSingleControlNet(mp.piece(k), netDir + "/" + fn); // writes fn + ".vtp"
+                pcNet->addPart("./" + netBase + "_pvd/" + fn + ".vtp",
+                               static_cast<real_t>(f), "Control Net" + std::to_string(k));
+            }
+        }
     }
     pc.save();
+    if (pcNet)
+    {
+        pcNet->save();
+        gsInfo << "Wrote " << outDir << "/" << netBase << ".pvd with " << T
+               << " timesteps (one .vtp control net per patch per function)\n";
+    }
 
-    gsInfo << "Wrote " << collFn << " with " << T << " timesteps (one .vts per patch per function"
-           << (controlNet ? ", plus one .vtp control net per patch per function" : "") << ")\n";
+    gsInfo << "Wrote " << collFn << " with " << T << " timesteps (one .vts per patch per function)\n";
     return EXIT_SUCCESS;
 }
