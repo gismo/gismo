@@ -290,98 +290,173 @@ ShellPatchGeometryInfo<T> sampleShellPatchGeometry(const gsGeometry<T>& geo, ind
     return info;
 }
 
-/// Assemble 1D interior mass M0 and 2nd-order stiffness K0 on S^0_{p,k,Z} (indices 2..n-3).
+/// Single-pass symmetric assembly of 1D clamped interior mass M0, 2nd-order stiffness K0,
+/// and 4th-order biharmonic stiffness B0 on S^0_{p,k,Z} (indices 2..n-3).
 template <class T>
-void assembleUnivariateInteriorSecondOrder(const gsBSplineBasis<T>& b1d,
-                                           gsSparseMatrix<T>& M0,
-                                           gsSparseMatrix<T>& K0)
+void assembleUnivariateInteriorShellOperators(const gsBSplineBasis<T>& b1d,
+                                              gsSparseMatrix<T>& M0,
+                                              gsSparseMatrix<T>& K0,
+                                              gsSparseMatrix<T>& B0,
+                                              T& hMin)
 {
     const index_t n = b1d.size();
-    const index_t m = n - 4;
+    const index_t m = std::max<index_t>(0, n - 4);
+    const short_t deg = b1d.degree();
+    std::vector<T> uknots;
+    hMin = internal::computeMinKnotSpan(b1d, uknots);
+
     M0.resize(m, m);
     K0.resize(m, m);
+    B0.resize(m, m);
     if (m <= 0) return;
 
-    gsGaussRule<T> rule(b1d.degree() + 2);
+    gsGaussRule<T> rule(deg + 2);
     gsMatrix<T> qNodes;
     gsVector<T> qWeights;
-    rule.mapToAll(b1d.knots().breaks(), qNodes, qWeights);
-
     std::vector<gsMatrix<T>> ders;
-    b1d.evalAllDers_into(qNodes, 1, ders);
-    gsMatrix<index_t> act = b1d.active(qNodes);
+    gsMatrix<index_t> act;
 
-    gsSparseEntries<T> eM, eK;
-    const index_t nQ = qNodes.cols();
-    eM.reserve(nQ * (b1d.degree() + 1) * (b1d.degree() + 1));
-    eK.reserve(nQ * (b1d.degree() + 1) * (b1d.degree() + 1));
+    const size_t estEntries = static_cast<size_t>(m) * static_cast<size_t>(2 * deg + 1);
+    gsSparseEntries<T> eM, eK, eB;
+    eM.reserve(estEntries);
+    eK.reserve(estEntries);
+    eB.reserve(estEntries);
 
-    for (index_t q = 0; q < nQ; ++q)
+    for (size_t s = 0; s + 1 < uknots.size(); ++s)
     {
-        const T w = qWeights(q);
-        for (index_t a = 0; a < act.rows(); ++a)
+        rule.mapTo(uknots[s], uknots[s + 1], qNodes, qWeights);
+        b1d.evalAllDers_into(qNodes, 2, ders);
+        b1d.active_into(qNodes.col(0), act);
+
+        const index_t nAct = act.rows();
+        const index_t nQ = qWeights.rows();
+        for (index_t a = 0; a < nAct; ++a)
         {
-            const index_t ia = act(a, q) - 2;
+            const index_t ia = act(a, 0) - 2;
             if (ia < 0 || ia >= m) continue;
-            const T va = ders[0](a, q), da = ders[1](a, q);
-            for (index_t b = 0; b < act.rows(); ++b)
+            for (index_t b = a; b < nAct; ++b)
             {
-                const index_t ib = act(b, q) - 2;
+                const index_t ib = act(b, 0) - 2;
                 if (ib < 0 || ib >= m) continue;
-                eM.add(ia, ib, w * va * ders[0](b, q));
-                eK.add(ia, ib, w * da * ders[1](b, q));
+                T mv = T(0), kv = T(0), bv = T(0);
+                for (index_t q = 0; q < nQ; ++q)
+                {
+                    const T w = qWeights(q, 0);
+                    mv += w * ders[0](a, q) * ders[0](b, q);
+                    kv += w * ders[1](a, q) * ders[1](b, q);
+                    bv += w * ders[2](a, q) * ders[2](b, q);
+                }
+                eM.add(ia, ib, mv);
+                eK.add(ia, ib, kv);
+                eB.add(ia, ib, bv);
+                if (b != a)
+                {
+                    eM.add(ib, ia, mv);
+                    eK.add(ib, ia, kv);
+                    eB.add(ib, ia, bv);
+                }
             }
         }
     }
     M0.setFrom(eM);
     K0.setFrom(eK);
+    B0.setFrom(eB);
 }
 
-/// Assemble 1D interior mass M0 and 4th-order biharmonic stiffness B0 on S^0_{p,k,Z} (indices 2..n-3).
+/// Evaluate smooth local tangent-normal orthonormal frames R_k = [e1, e2, n] in SO(3)
+/// at all (mu x mv) interior Greville abscissae of a 3D surface patch (flat 9*mu*mv array).
 template <class T>
-void assembleUnivariateInteriorFourthOrder(const gsBSplineBasis<T>& b1d,
-                                           gsSparseMatrix<T>& M0,
-                                           gsSparseMatrix<T>& B0)
+void computeLocalGrevilleFrames(const gsGeometry<T>& geo,
+                                const gsTensorBSplineBasis<2, T>& tb,
+                                const gsMatrix<T, 3, 3>& fallbackR,
+                                std::vector<T>& framesOut)
 {
-    const index_t n = b1d.size();
-    const index_t m = n - 4;
-    M0.resize(m, m);
-    B0.resize(m, m);
-    if (m <= 0) return;
+    const gsBSplineBasis<T>& bu = tb.component(0);
+    const gsBSplineBasis<T>& bv = tb.component(1);
+    const index_t mu = bu.size() - 4;
+    const index_t mv = bv.size() - 4;
+    const index_t n = mu * mv;
+    framesOut.resize(static_cast<size_t>(9 * n));
+    if (n <= 0) return;
 
-    gsGaussRule<T> rule(b1d.degree() + 2);
-    gsMatrix<T> qNodes;
-    gsVector<T> qWeights;
-    rule.mapToAll(b1d.knots().breaks(), qNodes, qWeights);
-
-    std::vector<gsMatrix<T>> ders;
-    b1d.evalAllDers_into(qNodes, 2, ders);
-    gsMatrix<index_t> act = b1d.active(qNodes);
-
-    gsSparseEntries<T> eM, eB;
-    const index_t nQ = qNodes.cols();
-    eM.reserve(nQ * (b1d.degree() + 1) * (b1d.degree() + 1));
-    eB.reserve(nQ * (b1d.degree() + 1) * (b1d.degree() + 1));
-
-    for (index_t q = 0; q < nQ; ++q)
-    {
-        const T w = qWeights(q);
-        for (index_t a = 0; a < act.rows(); ++a)
+    const gsMatrix<T> ancU = bu.anchors();
+    const gsMatrix<T> ancV = bv.anchors();
+    gsMatrix<T> pts(2, n);
+    for (index_t j = 0; j < mv; ++j)
+        for (index_t i = 0; i < mu; ++i)
         {
-            const index_t ia = act(a, q) - 2;
-            if (ia < 0 || ia >= m) continue;
-            const T va = ders[0](a, q), dda = ders[2](a, q);
-            for (index_t b = 0; b < act.rows(); ++b)
+            const index_t k = i + j * mu;
+            pts(0, k) = ancU(0, i + 2);
+            pts(1, k) = ancV(0, j + 2);
+        }
+
+    const gsMatrix<T> d1 = geo.deriv(pts);
+    for (index_t k = 0; k < n; ++k)
+    {
+        gsVector<T, 3> A1, A2;
+        for (int c = 0; c < 3; ++c)
+        {
+            A1(c) = d1(2 * c + 0, k);
+            A2(c) = d1(2 * c + 1, k);
+        }
+        gsVector<T, 3> nVec = A1.cross(A2);
+        const T nNorm = nVec.norm();
+        const T a1Norm = A1.norm();
+        T* dst = framesOut.data() + 9 * k;
+        if (nNorm > T(1e-14) && a1Norm > T(1e-14))
+        {
+            nVec /= nNorm;
+            const gsVector<T, 3> e1 = A1 / a1Norm;
+            const gsVector<T, 3> e2 = nVec.cross(e1).normalized();
+            dst[0] = e1(0);   dst[1] = e1(1);   dst[2] = e1(2);
+            dst[3] = e2(0);   dst[4] = e2(1);   dst[5] = e2(2);
+            dst[6] = nVec(0); dst[7] = nVec(1); dst[8] = nVec(2);
+        }
+        else
+        {
+            for (int c = 0; c < 3; ++c)
+                for (int r = 0; r < 3; ++r)
+                    dst[3 * c + r] = fallbackR(r, c);
+        }
+    }
+}
+
+/// Check whether distinct 3-component patch interior DOF sets have zero mutual coupling in compressed A.
+template <class T>
+bool areShellPatchInteriorsDecoupled(const gsSparseMatrix<T>& A,
+                                     const std::vector<std::vector<index_t>>& dofSets)
+{
+    if (dofSets.size() <= 1) return true;
+    GISMO_ASSERT(A.isCompressed(), "areShellPatchInteriorsDecoupled requires compressed A.");
+    typedef typename gsSparseMatrix<T>::StorageIndex StorageIndex;
+
+    std::vector<int> owner(A.rows(), -1);
+    for (size_t p = 0; p < dofSets.size(); ++p)
+        for (index_t dof : dofSets[p])
+            if (dof >= 0)
             {
-                const index_t ib = act(b, q) - 2;
-                if (ib < 0 || ib >= m) continue;
-                eM.add(ia, ib, w * va * ders[0](b, q));
-                eB.add(ia, ib, w * dda * ders[2](b, q));
+                if (owner[dof] >= 0 && owner[dof] != static_cast<int>(p))
+                    return false;
+                owner[dof] = static_cast<int>(p);
+            }
+
+    const StorageIndex* outer = A.outerIndexPtr();
+    const StorageIndex* inner = A.innerIndexPtr();
+    for (size_t p = 0; p < dofSets.size(); ++p)
+    {
+        const int pid = static_cast<int>(p);
+        for (index_t row : dofSets[p])
+        {
+            if (row < 0) continue;
+            for (StorageIndex k = outer[row], end = outer[row + 1]; k < end; ++k)
+            {
+                const int colOwner = owner[inner[k]];
+                if (colOwner >= 0 && colOwner != pid)
+                    return false;
             }
         }
     }
-    M0.setFrom(eM);
-    B0.setFrom(eB);
+    return true;
 }
 
 /// Estimate lambda_max(M0^{-1} K0) via banded Cholesky power iteration.
@@ -396,20 +471,21 @@ T estimate1DMaxEig(const internal::BandedSPDCholesky<T>& cholM,
         v(i) = std::sin(T(i + 1) * T(1.37)) + T(0.5) * std::cos(T(i + 1) * T(0.73));
     v.normalize();
     T lamMax = T(1), prev = T(0);
-    gsVector<T> Kv(n), w(n);
+    gsVector<T> Kv(n);
+    gsMatrix<T> w(n, 1);
     for (int it = 0; it < 20; ++it)
     {
         Kv.noalias() = K * v;
         const T vKv = v.dot(Kv);
         if (vKv <= T(1e-30)) break;
-        w = Kv;
+        w.col(0) = Kv;
         cholM.solveLeftInPlace(w);
-        const T wKv = w.dot(Kv);
+        const T wKv = w.col(0).dot(Kv);
         const T lam = (wKv > T(0)) ? (wKv / vKv) : T(0);
         if (lam > T(0)) lamMax = lam;
-        const T wn = w.norm();
+        const T wn = w.col(0).norm();
         if (wn <= T(1e-30)) break;
-        v = w / wn;
+        v = w.col(0) / wn;
         if (it >= 5 && prev > T(0) && std::abs(lamMax - prev) <= T(1e-4) * lamMax)
             break;
         prev = lamMax;
@@ -432,10 +508,16 @@ public:
                               const std::vector<gsArgyrisEmbedding<T>>& argBasis,
                               const gsDofMapper& mapper,
                               index_t nComp = 3)
-        : m_mat(mat)
+        : m_matHolder(mat)
     {
+        const gsSparseMatrix<T>& A = m_matHolder.mat();
         const auto groups = shell_internal::collectNodalDofGroups(argBasis, mapper, nComp);
         m_blocks.reserve(groups.size());
+
+        typedef typename gsSparseMatrix<T>::StorageIndex StorageIndex;
+        const StorageIndex* outer = A.outerIndexPtr();
+        const StorageIndex* inner = A.innerIndexPtr();
+        const T* vals = A.valuePtr();
 
         for (const auto& grp : groups)
         {
@@ -450,14 +532,14 @@ public:
             for (int a = 0; a < blk.sz; ++a)
             {
                 const index_t row = blk.dofs[a];
-                for (typename gsSparseMatrix<T>::InnerIterator it(m_mat, row); it; ++it)
+                for (StorageIndex k = outer[row], end = outer[row + 1]; k < end; ++k)
                 {
+                    const index_t col = inner[k];
                     for (int b = 0; b < blk.sz; ++b)
-                        if (it.row() == blk.dofs[b])
-                            D(a, b) = it.value();
+                        if (col == blk.dofs[b])
+                            D(a, b) = vals[k];
                 }
             }
-            // Regularize tiny/zero diagonal safely
             for (int a = 0; a < blk.sz; ++a)
                 if (std::abs(D(a, a)) < T(1e-30))
                     D(a, a) = T(1);
@@ -480,21 +562,23 @@ public:
 
     void step(const gsMatrix<T>& rhs, gsMatrix<T>& x) const override
     {
+        const gsSparseMatrix<T>& A = m_matHolder.mat();
         const index_t ncols = rhs.cols();
         for (size_t b = 0; b < m_blocks.size(); ++b)
-            relaxBlock(m_blocks[b], rhs, x, ncols);
+            relaxBlock(A, m_blocks[b], rhs, x, ncols);
     }
 
     void stepT(const gsMatrix<T>& rhs, gsMatrix<T>& x) const override
     {
+        const gsSparseMatrix<T>& A = m_matHolder.mat();
         const index_t ncols = rhs.cols();
         for (size_t b = m_blocks.size(); b-- > 0;)
-            relaxBlock(m_blocks[b], rhs, x, ncols);
+            relaxBlock(A, m_blocks[b], rhs, x, ncols);
     }
 
-    typename gsLinearOperator<T>::Ptr underlyingOp() const override { return makeMatrixOp(m_mat); }
-    index_t rows() const override { return m_mat.rows(); }
-    index_t cols() const override { return m_mat.cols(); }
+    typename gsLinearOperator<T>::Ptr underlyingOp() const override { return makeMatrixOp(m_matHolder.mat()); }
+    index_t rows() const override { return m_matHolder.mat().rows(); }
+    index_t cols() const override { return m_matHolder.mat().cols(); }
 
 private:
     struct NodalBlock
@@ -504,19 +588,53 @@ private:
         T invD[9] = {0};
     };
 
-    void relaxBlock(const NodalBlock& blk, const gsMatrix<T>& rhs, gsMatrix<T>& x, index_t ncols) const
+    static inline void relaxBlock(const gsSparseMatrix<T>& A,
+                                  const NodalBlock& blk,
+                                  const gsMatrix<T>& rhs,
+                                  gsMatrix<T>& x,
+                                  index_t ncols)
     {
+        typedef typename gsSparseMatrix<T>::StorageIndex StorageIndex;
+        const StorageIndex* outer = A.outerIndexPtr();
+        const StorageIndex* inner = A.innerIndexPtr();
+        const T* vals = A.valuePtr();
+        const index_t nRows = rhs.rows();
+
+        if (blk.sz == 3)
+        {
+            const index_t d0 = blk.dofs[0], d1 = blk.dofs[1], d2 = blk.dofs[2];
+            const StorageIndex s0 = outer[d0], e0 = outer[d0 + 1];
+            const StorageIndex s1 = outer[d1], e1 = outer[d1 + 1];
+            const StorageIndex s2 = outer[d2], e2 = outer[d2 + 1];
+            const T* invD = blk.invD;
+
+            for (index_t col = 0; col < ncols; ++col)
+            {
+                const T* rPtr = rhs.data() + col * nRows;
+                T* xPtr = x.data() + col * nRows;
+                T r0 = rPtr[d0], r1 = rPtr[d1], r2 = rPtr[d2];
+                for (StorageIndex k = s0; k < e0; ++k) r0 -= vals[k] * xPtr[inner[k]];
+                for (StorageIndex k = s1; k < e1; ++k) r1 -= vals[k] * xPtr[inner[k]];
+                for (StorageIndex k = s2; k < e2; ++k) r2 -= vals[k] * xPtr[inner[k]];
+
+                xPtr[d0] += invD[0] * r0 + invD[1] * r1 + invD[2] * r2;
+                xPtr[d1] += invD[3] * r0 + invD[4] * r1 + invD[5] * r2;
+                xPtr[d2] += invD[6] * r0 + invD[7] * r1 + invD[8] * r2;
+            }
+            return;
+        }
+
         for (index_t col = 0; col < ncols; ++col)
         {
-            const T* rPtr = rhs.data() + col * rhs.rows();
-            T* xPtr = x.data() + col * x.rows();
+            const T* rPtr = rhs.data() + col * nRows;
+            T* xPtr = x.data() + col * nRows;
             T res[3] = {0, 0, 0};
             for (int a = 0; a < blk.sz; ++a)
             {
                 const index_t row = blk.dofs[a];
                 T acc = rPtr[row];
-                for (typename gsSparseMatrix<T>::InnerIterator it(m_mat, row); it; ++it)
-                    acc -= it.value() * xPtr[it.row()];
+                for (StorageIndex k = outer[row], end = outer[row + 1]; k < end; ++k)
+                    acc -= vals[k] * xPtr[inner[k]];
                 res[a] = acc;
             }
             for (int a = 0; a < blk.sz; ++a)
@@ -529,7 +647,7 @@ private:
         }
     }
 
-    gsSparseMatrix<T> m_mat;
+    internal::CompressedMatrixHolder<T> m_matHolder;
     std::vector<NodalBlock> m_blocks;
 };
 
@@ -548,13 +666,14 @@ public:
                                   const std::vector<gsArgyrisEmbedding<T>>& argBasis,
                                   const gsDofMapper& mapper,
                                   index_t r_p = 1)
-        : m_mat(mat)
+        : m_matHolder(mat)
     {
-        m_nodalGs = gsNodalBlockGaussSeidelOp<T>::make(m_mat, argBasis, mapper, 3);
-        std::vector<index_t> globToLoc(m_mat.rows(), -1);
+        const gsSparseMatrix<T>& A = m_matHolder.mat();
+        m_nodalGs = gsNodalBlockGaussSeidelOp<T>::make(A, argBasis, mapper, 3);
+        std::vector<index_t> globToLoc(A.rows(), -1);
         const std::vector<index_t> skelDofs =
             shell_internal::collectShellCoupledStripDofs(mp, dbasis, argBasis, mapper, r_p, true, 3);
-        m_skeleton.init(m_mat, skelDofs, globToLoc, 48);
+        m_skeleton.init(A, skelDofs, globToLoc, 48);
     }
 
     static uPtr make(const gsSparseMatrix<T>& mat,
@@ -570,21 +689,21 @@ public:
     void step(const gsMatrix<T>& rhs, gsMatrix<T>& x) const override
     {
         m_nodalGs->step(rhs, x);
-        m_skeleton.relax(m_mat, rhs, x);
+        m_skeleton.relax(m_matHolder.mat(), rhs, x);
     }
 
     void stepT(const gsMatrix<T>& rhs, gsMatrix<T>& x) const override
     {
-        m_skeleton.relax(m_mat, rhs, x, internal::isExactlyZero(x));
+        m_skeleton.relax(m_matHolder.mat(), rhs, x, internal::isExactlyZero(x));
         m_nodalGs->stepT(rhs, x);
     }
 
-    typename gsLinearOperator<T>::Ptr underlyingOp() const override { return makeMatrixOp(m_mat); }
-    index_t rows() const override { return m_mat.rows(); }
-    index_t cols() const override { return m_mat.cols(); }
+    typename gsLinearOperator<T>::Ptr underlyingOp() const override { return makeMatrixOp(m_matHolder.mat()); }
+    index_t rows() const override { return m_matHolder.mat().rows(); }
+    index_t cols() const override { return m_matHolder.mat().cols(); }
 
 private:
-    gsSparseMatrix<T> m_mat;
+    internal::CompressedMatrixHolder<T> m_matHolder;
     typename gsNodalBlockGaussSeidelOp<T>::uPtr m_nodalGs;
     internal::SubspaceCholeskyBlock<T> m_skeleton;
 };
@@ -604,10 +723,11 @@ public:
                                const std::vector<gsArgyrisEmbedding<T>>& argBasis,
                                const gsDofMapper& mapper,
                                index_t r_p = 1)
-        : m_mat(mat)
+        : m_matHolder(mat)
     {
-        std::vector<index_t> globToLoc(m_mat.rows(), -1);
-        const index_t nFree = m_mat.rows();
+        const gsSparseMatrix<T>& A = m_matHolder.mat();
+        std::vector<index_t> globToLoc(A.rows(), -1);
+        const index_t nFree = A.rows();
 
         // 1. Interior u-lines and v-lines (node-interleaved across c = 0, 1, 2)
         for (size_t p = 0; p < mp.nPatches(); ++p)
@@ -632,7 +752,7 @@ public:
                             if (g >= 0 && g < nFree) line.push_back(g);
                         }
                 internal::SubspaceCholeskyBlock<T> blk;
-                if (blk.init(m_mat, line, globToLoc, 36))
+                if (blk.init(A, line, globToLoc, 36))
                     m_blocks.push_back(std::move(blk));
             }
 
@@ -649,7 +769,7 @@ public:
                             if (g >= 0 && g < nFree) line.push_back(g);
                         }
                 internal::SubspaceCholeskyBlock<T> blk;
-                if (blk.init(m_mat, line, globToLoc, 36))
+                if (blk.init(A, line, globToLoc, 36))
                     m_blocks.push_back(std::move(blk));
             }
         }
@@ -658,7 +778,7 @@ public:
         const std::vector<index_t> skelDofs =
             shell_internal::collectShellCoupledStripDofs(mp, dbasis, argBasis, mapper, r_p, true, 3);
         internal::SubspaceCholeskyBlock<T> skelBlk;
-        if (skelBlk.init(m_mat, skelDofs, globToLoc, 64))
+        if (skelBlk.init(A, skelDofs, globToLoc, 64))
             m_blocks.push_back(std::move(skelBlk));
     }
 
@@ -674,28 +794,38 @@ public:
 
     void step(const gsMatrix<T>& rhs, gsMatrix<T>& x) const override
     {
+        const gsSparseMatrix<T>& A = m_matHolder.mat();
+        bool xZero = internal::isExactlyZero(x);
         for (size_t i = 0; i < m_blocks.size(); ++i)
-            m_blocks[i].relax(m_mat, rhs, x);
+        {
+            m_blocks[i].relax(A, rhs, x, xZero);
+            xZero = false;
+        }
     }
 
     void stepT(const gsMatrix<T>& rhs, gsMatrix<T>& x) const override
     {
+        const gsSparseMatrix<T>& A = m_matHolder.mat();
+        bool xZero = internal::isExactlyZero(x);
         for (size_t i = m_blocks.size(); i-- > 0;)
-            m_blocks[i].relax(m_mat, rhs, x);
+        {
+            m_blocks[i].relax(A, rhs, x, xZero);
+            xZero = false;
+        }
     }
 
-    typename gsLinearOperator<T>::Ptr underlyingOp() const override { return makeMatrixOp(m_mat); }
-    index_t rows() const override { return m_mat.rows(); }
-    index_t cols() const override { return m_mat.cols(); }
+    typename gsLinearOperator<T>::Ptr underlyingOp() const override { return makeMatrixOp(m_matHolder.mat()); }
+    index_t rows() const override { return m_matHolder.mat().rows(); }
+    index_t cols() const override { return m_matHolder.mat().cols(); }
 
 private:
-    gsSparseMatrix<T> m_mat;
+    internal::CompressedMatrixHolder<T> m_matHolder;
     std::vector<internal::SubspaceCholeskyBlock<T>> m_blocks;
 };
 
 // ====================================================================
-// 4. O(p N_h) h- and p-Robust Tangent-Normal SCMS + r_p = p+1 Skeleton
-//    Smoother ("scms" / "scms_hybrid", Hasanova-Takacs-Takacs 2026)
+// 4. O(p N_h) h- and p-Robust Local Tangent-Normal Odd-Deriv S0 SCMS
+//    + r_p = p+1 Skeleton Smoother ("scms" / "scms_hybrid")
 // ====================================================================
 template <class T>
 class gsAsG1ShellScmsSmootherOp GISMO_FINAL : public gsPreconditionerOp<T>
@@ -711,27 +841,45 @@ public:
                               T E, T nu, T thickness,
                               index_t r_p = -1,
                               bool useNodalGS = true)
-        : m_mat(mat), m_useNodalGS(useNodalGS)
+        : m_matHolder(mat), m_useNodalGS(useNodalGS)
     {
+        const gsSparseMatrix<T>& A = m_matHolder.mat();
         if (m_useNodalGS)
-            m_nodalGs = gsNodalBlockGaussSeidelOp<T>::make(m_mat, argBasis, mapper, 3);
+            m_nodalGs = gsNodalBlockGaussSeidelOp<T>::make(A, argBasis, mapper, 3);
 
-        // Default overlapping strip width r_p = p + 1 matching Lemma 10 O(ph) Hermite support
+        // Default overlapping strip width r_p = p + 1 matching O(ph) Hermite support & S^0 \ S_0 complement
         index_t maxDeg = 3;
         for (size_t p = 0; p < mp.nPatches(); ++p)
             maxDeg = std::max<index_t>(maxDeg, std::max(dbasis[p].degree(0), dbasis[p].degree(1)));
         const index_t effRp = (r_p < 0) ? (maxDeg + 1) : r_p;
 
-        std::vector<index_t> globToLoc(m_mat.rows(), -1);
+        std::vector<index_t> globToLoc(A.rows(), -1);
         const std::vector<index_t> skelDofs =
             shell_internal::collectShellCoupledStripDofs(mp, dbasis, argBasis, mapper, effRp, true, 3);
-        m_skeleton.init(m_mat, skelDofs, globToLoc, 64);
+        m_skeleton.init(A, skelDofs, globToLoc, 64);
 
         const T memFac  = E * thickness / (T(1) - nu * nu);
         const T bendFac = E * thickness * thickness * thickness / (T(12) * (T(1) - nu * nu));
 
-        // Build per-patch O(p m_1 m_2) tangent-normal rotated SCMS blocks
+        // Cache 1D S_0 bases, banded Cholesky factors, and membrane/bending spectral bounds across patches
+        std::vector<std::pair<internal::UnivariateBasisKey<T>, std::shared_ptr<Univariate1D>>> cache1D;
+        auto get1D = [&](const gsBSplineBasis<T>& b1d) -> std::shared_ptr<Univariate1D> {
+            const auto key = internal::UnivariateBasisKey<T>::fromBasis(b1d);
+            for (const auto& kv : cache1D)
+                if (kv.first == key)
+                    return kv.second;
+            auto u = std::make_shared<Univariate1D>();
+            build1DMembraneBending(b1d, *u);
+            cache1D.emplace_back(key, u);
+            return u;
+        };
+
+        // Build per-patch O(p m_1 m_2) locally rotated odd-derivative S_0 SCMS blocks
         m_patches.reserve(mp.nPatches());
+        std::vector<std::vector<index_t>> patchDofSets;
+        patchDofSets.reserve(mp.nPatches());
+        PatchWorkspace calibWs;
+
         for (size_t p = 0; p < mp.nPatches(); ++p)
         {
             const gsTensorBSplineBasis<2, T>& tb =
@@ -761,27 +909,36 @@ public:
             if (!anyFree) continue;
 
             const auto gInfo = shell_internal::sampleShellPatchGeometry(mp.patch(p), 4);
-            ps.R = gInfo.R;
+            shell_internal::computeLocalGrevilleFrames(mp.patch(p), tb, gInfo.R, ps.Rloc);
 
-            // 1D banded mass Cholesky + 2nd-order membrane & 4th-order bending SCMS symbols
-            build1DMembraneBending(tb.component(0), ps.u1);
-            build1DMembraneBending(tb.component(1), ps.u2);
+            ps.u1 = get1D(tb.component(0));
+            ps.u2 = get1D(tb.component(1));
 
             const T cMem1  = memFac  * gInfo.detMean * gInfo.invA11Mean;
             const T cMem2  = memFac  * gInfo.detMean * gInfo.invA22Mean;
             const T cBend1 = bendFac * gInfo.detMean * gInfo.invA11SqMean;
             const T cBend2 = bendFac * gInfo.detMean * gInfo.invA22SqMean;
-            // Curvature membrane stiffness c_curv * M_u \otimes M_v acting on the normal mode u_n
             const T cCurv  = memFac  * gInfo.detMean * gInfo.curvFrobSqMean;
 
-            ps.invMemSig  = T(1) / std::max(cMem1 * ps.u1.sigMem + cMem2 * ps.u2.sigMem, T(1e-30));
-            ps.invBendSig = T(1) / std::max(cBend1 * ps.u1.sigBend + cBend2 * ps.u2.sigBend + cCurv, T(1e-30));
+            ps.invMemSig  = T(1) / std::max(cMem1 * ps.u1->sigMem + cMem2 * ps.u2->sigMem, T(1e-30));
+            ps.invBendSig = T(1) / std::max(cBend1 * ps.u1->sigBend + cBend2 * ps.u2->sigBend + cCurv, T(1e-30));
 
             // Calibrate global patch damping factor scale so lambda_max(M_p^{-1} A_pp) <= 0.95
-            gsSparseMatrix<T> A_pp = internal::extractSymmetricSubmatrix(m_mat, ps.dofs, globToLoc, 48);
-            ps.scale = calibratePatchScale(ps, A_pp);
+            gsSparseMatrix<T> A_pp = internal::extractSymmetricSubmatrix(A, ps.dofs, globToLoc, 48);
+            ps.scale = calibratePatchScale(ps, A_pp, calibWs);
+
+            m_totalInteriorDofs += 3 * ps.nInt;
+            patchDofSets.push_back(ps.dofs);
             m_patches.push_back(std::move(ps));
         }
+
+        m_patchesDecoupled = shell_internal::areShellPatchInteriorsDecoupled(A, patchDofSets);
+        size_t nWs = 1;
+#ifdef _OPENMP
+        if (m_patchesDecoupled && m_patches.size() > 1)
+            nWs = std::min<size_t>(static_cast<size_t>(omp_get_max_threads()), m_patches.size());
+#endif
+        m_workspaces.resize(nWs);
     }
 
     static uPtr make(const gsSparseMatrix<T>& mat,
@@ -802,35 +959,39 @@ public:
         if (m_useNodalGS)
             m_nodalGs->step(rhs, x);
 
-        const bool xZero = internal::isExactlyZero(x);
-        #pragma omp parallel for schedule(static) if(m_patches.size() > 1)
-        for (index_t p = 0; p < static_cast<index_t>(m_patches.size()); ++p)
-            relaxPatch(m_patches[p], rhs, x, xZero);
+        const bool xZero0 = internal::isExactlyZero(x);
+        internal::forEachPatch(
+            m_patches.size(), m_patchesDecoupled, m_totalInteriorDofs, m_workspaces.size(), /*reverse=*/false,
+            [&](size_t p, bool isFirstInSerial, size_t tid) {
+                relaxPatch(m_patches[p], rhs, x, xZero0 && isFirstInSerial, m_workspaces[tid]);
+            });
 
-        m_skeleton.relax(m_mat, rhs, x);
+        m_skeleton.relax(m_matHolder.mat(), rhs, x);
     }
 
     void stepT(const gsMatrix<T>& rhs, gsMatrix<T>& x) const override
     {
-        m_skeleton.relax(m_mat, rhs, x, internal::isExactlyZero(x));
+        m_skeleton.relax(m_matHolder.mat(), rhs, x, internal::isExactlyZero(x));
 
-        const bool xZero = internal::isExactlyZero(x);
-        #pragma omp parallel for schedule(static) if(m_patches.size() > 1)
-        for (index_t p = 0; p < static_cast<index_t>(m_patches.size()); ++p)
-            relaxPatch(m_patches[p], rhs, x, xZero);
+        const bool xZero0 = internal::isExactlyZero(x);
+        internal::forEachPatch(
+            m_patches.size(), m_patchesDecoupled, m_totalInteriorDofs, m_workspaces.size(), /*reverse=*/true,
+            [&](size_t p, bool isFirstInSerial, size_t tid) {
+                relaxPatch(m_patches[p], rhs, x, xZero0 && isFirstInSerial, m_workspaces[tid]);
+            });
 
         if (m_useNodalGS)
             m_nodalGs->stepT(rhs, x);
     }
 
-    typename gsLinearOperator<T>::Ptr underlyingOp() const override { return makeMatrixOp(m_mat); }
-    index_t rows() const override { return m_mat.rows(); }
-    index_t cols() const override { return m_mat.cols(); }
+    typename gsLinearOperator<T>::Ptr underlyingOp() const override { return makeMatrixOp(m_matHolder.mat()); }
+    index_t rows() const override { return m_matHolder.mat().rows(); }
+    index_t cols() const override { return m_matHolder.mat().cols(); }
 
 private:
     struct Univariate1D
     {
-        internal::BandedSPDCholesky<T> cholM;
+        internal::UnivariateS0<T> s0;
         T sigMem = T(1);
         T sigBend = T(1);
     };
@@ -839,59 +1000,112 @@ private:
     {
         index_t mu = 0, mv = 0, nInt = 0;
         std::vector<index_t> dofs; // 3 * nInt (comp * nInt + k)
-        gsMatrix<T, 3, 3> R;
-        Univariate1D u1, u2;
+        std::vector<T> Rloc;       // 9 * nInt local orthonormal frames [e1, e2, n] at Greville nodes
+        std::shared_ptr<Univariate1D> u1, u2;
         T invMemSig = T(1);
         T invBendSig = T(1);
         T scale = T(1);
     };
 
+    struct PatchWorkspace
+    {
+        gsVector<T> rLoc, yLoc;
+        gsMatrix<T> C0, C1, C2;
+        gsMatrix<T> E0, E1, E2;
+        gsMatrix<T> T0, W00, U0;
+    };
+
     static void build1DMembraneBending(const gsBSplineBasis<T>& b1d, Univariate1D& out)
     {
-        gsSparseMatrix<T> M0, K0, M0b, B0;
-        shell_internal::assembleUnivariateInteriorSecondOrder(b1d, M0, K0);
-        shell_internal::assembleUnivariateInteriorFourthOrder(b1d, M0b, B0);
-        out.cholM.compute(M0);
-        out.sigMem  = shell_internal::estimate1DMaxEig(out.cholM, K0);
-        out.sigBend = shell_internal::estimate1DMaxEig(out.cholM, B0);
+        gsSparseMatrix<T> M0, K0, B0;
+        T hMin = T(1);
+        shell_internal::assembleUnivariateInteriorShellOperators(b1d, M0, K0, B0, hMin);
+        internal::buildUnivariateS0(b1d, M0, hMin, out.s0);
+
+        if (out.s0.n0 <= 0)
+        {
+            out.sigMem = T(1);
+            out.sigBend = T(1);
+            return;
+        }
+        if (out.s0.P0.isIdentity())
+        {
+            out.sigMem  = shell_internal::estimate1DMaxEig(out.s0.cholM00, K0);
+            out.sigBend = shell_internal::estimate1DMaxEig(out.s0.cholM00, B0);
+        }
+        else
+        {
+            const gsSparseMatrix<T> P0sp = out.s0.P0.toSparseMatrix();
+            const gsSparseMatrix<T> K00 = P0sp.transpose() * K0 * P0sp;
+            const gsSparseMatrix<T> B00 = P0sp.transpose() * B0 * P0sp;
+            out.sigMem  = shell_internal::estimate1DMaxEig(out.s0.cholM00, K00);
+            out.sigBend = shell_internal::estimate1DMaxEig(out.s0.cholM00, B00);
+        }
     }
 
-    /// Apply unscaled rotated patch-interior SCMS: y = M_p^{-1} r (O(p * mu * mv) cost).
-    static void applyPatchPrecond(const PatchShellSCMS& ps, const gsVector<T>& rLoc, gsVector<T>& yLoc)
+    /// Apply unscaled locally-rotated S_0 x S_0 patch-interior SCMS: y = M_p^{-1} r (zero heap allocations).
+    static void applyPatchPrecond(const PatchShellSCMS& ps,
+                                  const gsVector<T>& rLoc,
+                                  gsVector<T>& yLoc,
+                                  PatchWorkspace& ws)
     {
         const index_t mu = ps.mu, mv = ps.mv, n = ps.nInt;
         yLoc.resize(3 * n);
+        ws.C0.resize(mu, mv);
+        ws.C1.resize(mu, mv);
+        ws.C2.resize(mu, mv);
+        ws.E0.resize(mu, mv);
+        ws.E1.resize(mu, mv);
+        ws.E2.resize(mu, mv);
 
-        // Rotate residual into patch mean tangent-normal frame: r_rot = R^T * r
-        gsMatrix<T> C0(mu, mv), C1(mu, mv), C2(mu, mv);
+        const T* r0Ptr = rLoc.data();
+        const T* r1Ptr = r0Ptr + n;
+        const T* r2Ptr = r1Ptr + n;
+        const T* Rptr = ps.Rloc.data();
+        T* c0Ptr = ws.C0.data();
+        T* c1Ptr = ws.C1.data();
+        T* c2Ptr = ws.C2.data();
+
+        // Rotate residual into local Greville tangent-normal frame: r_rot = R_k^T * r_k
         for (index_t k = 0; k < n; ++k)
         {
-            const index_t i = k % mu, j = k / mu;
-            const T rx = rLoc(0 * n + k);
-            const T ry = rLoc(1 * n + k);
-            const T rz = rLoc(2 * n + k);
-            C0(i, j) = ps.R(0, 0) * rx + ps.R(1, 0) * ry + ps.R(2, 0) * rz;
-            C1(i, j) = ps.R(0, 1) * rx + ps.R(1, 1) * ry + ps.R(2, 1) * rz;
-            C2(i, j) = ps.R(0, 2) * rx + ps.R(1, 2) * ry + ps.R(2, 2) * rz;
+            const T rx = r0Ptr[k], ry = r1Ptr[k], rz = r2Ptr[k];
+            const T* Rk = Rptr + 9 * k;
+            c0Ptr[k] = Rk[0] * rx + Rk[1] * ry + Rk[2] * rz;
+            c1Ptr[k] = Rk[3] * rx + Rk[4] * ry + Rk[5] * rz;
+            c2Ptr[k] = Rk[6] * rx + Rk[7] * ry + Rk[8] * rz;
         }
 
-        // Apply O(p * mu * mv) banded tensor-product mass inverse with membrane/bending scaling
-        ps.u1.cholM.solveLeftInPlace(C0);  ps.u2.cholM.solveRightInPlace(C0); C0 *= ps.invMemSig;
-        ps.u1.cholM.solveLeftInPlace(C1);  ps.u2.cholM.solveRightInPlace(C1); C1 *= ps.invMemSig;
-        ps.u1.cholM.solveLeftInPlace(C2);  ps.u2.cholM.solveRightInPlace(C2); C2 *= ps.invBendSig;
+        // Apply O(p * mu * mv) pure Kronecker mass inverse on S_0 x S_0 with membrane/bending scaling
+        internal::applyUnscaledS00Mass(ps.u1->s0, ps.u2->s0, ws.C0, ws.E0, ws.T0, ws.W00, ws.U0);
+        internal::applyUnscaledS00Mass(ps.u1->s0, ps.u2->s0, ws.C1, ws.E1, ws.T0, ws.W00, ws.U0);
+        internal::applyUnscaledS00Mass(ps.u1->s0, ps.u2->s0, ws.C2, ws.E2, ws.T0, ws.W00, ws.U0);
 
-        // Rotate back to Cartesian coordinates: y = R * y_rot
+        const T sMem = ps.invMemSig;
+        const T sBend = ps.invBendSig;
+        const T* e0Ptr = ws.E0.data();
+        const T* e1Ptr = ws.E1.data();
+        const T* e2Ptr = ws.E2.data();
+        T* y0Ptr = yLoc.data();
+        T* y1Ptr = y0Ptr + n;
+        T* y2Ptr = y1Ptr + n;
+
+        // Rotate back to Cartesian coordinates: y_k = R_k * y_rot
         for (index_t k = 0; k < n; ++k)
         {
-            const index_t i = k % mu, j = k / mu;
-            const T y0 = C0(i, j), y1 = C1(i, j), y2 = C2(i, j);
-            yLoc(0 * n + k) = ps.R(0, 0) * y0 + ps.R(0, 1) * y1 + ps.R(0, 2) * y2;
-            yLoc(1 * n + k) = ps.R(1, 0) * y0 + ps.R(1, 1) * y1 + ps.R(1, 2) * y2;
-            yLoc(2 * n + k) = ps.R(2, 0) * y0 + ps.R(2, 1) * y1 + ps.R(2, 2) * y2;
+            const T y0 = sMem * e0Ptr[k];
+            const T y1 = sMem * e1Ptr[k];
+            const T y2 = sBend * e2Ptr[k];
+            const T* Rk = Rptr + 9 * k;
+            y0Ptr[k] = Rk[0] * y0 + Rk[3] * y1 + Rk[6] * y2;
+            y1Ptr[k] = Rk[1] * y0 + Rk[4] * y1 + Rk[7] * y2;
+            y2Ptr[k] = Rk[2] * y0 + Rk[5] * y1 + Rk[8] * y2;
         }
     }
 
-    static T calibratePatchScale(const PatchShellSCMS& ps, const gsSparseMatrix<T>& A_pp)
+    static T calibratePatchScale(const PatchShellSCMS& ps,
+                                 const gsSparseMatrix<T>& A_pp,
+                                 PatchWorkspace& ws)
     {
         const index_t m = A_pp.rows();
         if (m == 0) return T(1);
@@ -905,7 +1119,7 @@ private:
             Av.noalias() = A_pp * v;
             const T vAv = v.dot(Av);
             if (vAv <= T(1e-30)) break;
-            applyPatchPrecond(ps, Av, w);
+            applyPatchPrecond(ps, Av, w, ws);
             const T wAv = w.dot(Av);
             const T lam = (wAv > T(0)) ? (wAv / vAv) : T(0);
             if (lam > T(0)) lamMax = lam;
@@ -919,36 +1133,68 @@ private:
         return (lamMax > T(1e-12)) ? (T(0.95) / lamMax) : T(1);
     }
 
-    void relaxPatch(const PatchShellSCMS& ps, const gsMatrix<T>& rhs, gsMatrix<T>& x, bool xZero) const
+    void relaxPatch(const PatchShellSCMS& ps,
+                    const gsMatrix<T>& rhs,
+                    gsMatrix<T>& x,
+                    bool xZero,
+                    PatchWorkspace& ws) const
     {
+        const gsSparseMatrix<T>& A = m_matHolder.mat();
+        typedef typename gsSparseMatrix<T>::StorageIndex StorageIndex;
+        const StorageIndex* outer = xZero ? nullptr : A.outerIndexPtr();
+        const StorageIndex* inner = xZero ? nullptr : A.innerIndexPtr();
+        const T* vals = xZero ? nullptr : A.valuePtr();
+
         const index_t m = static_cast<index_t>(ps.dofs.size());
-        gsVector<T> rLoc(m), yLoc(m);
+        const index_t* dofsPtr = ps.dofs.data();
+        const index_t nRows = rhs.rows();
+        ws.rLoc.resize(m);
+        ws.yLoc.resize(m);
+        T* rLocPtr = ws.rLoc.data();
+
         for (index_t col = 0; col < rhs.cols(); ++col)
         {
-            const T* rPtr = rhs.data() + col * rhs.rows();
-            T* xPtr = x.data() + col * x.rows();
-            for (index_t k = 0; k < m; ++k)
+            const T* rPtr = rhs.data() + col * nRows;
+            T* xPtr = x.data() + col * nRows;
+            if (xZero)
             {
-                const index_t row = ps.dofs[k];
-                if (row < 0) { rLoc(k) = T(0); continue; }
-                T acc = rPtr[row];
-                if (!xZero)
-                    for (typename gsSparseMatrix<T>::InnerIterator it(m_mat, row); it; ++it)
-                        acc -= it.value() * xPtr[it.row()];
-                rLoc(k) = acc;
+                for (index_t k = 0; k < m; ++k)
+                {
+                    const index_t row = dofsPtr[k];
+                    rLocPtr[k] = (row >= 0) ? rPtr[row] : T(0);
+                }
             }
-            applyPatchPrecond(ps, rLoc, yLoc);
+            else
+            {
+                for (index_t k = 0; k < m; ++k)
+                {
+                    const index_t row = dofsPtr[k];
+                    if (row < 0) { rLocPtr[k] = T(0); continue; }
+                    T acc = rPtr[row];
+                    for (StorageIndex nz = outer[row], end = outer[row + 1]; nz < end; ++nz)
+                        acc -= vals[nz] * xPtr[inner[nz]];
+                    rLocPtr[k] = acc;
+                }
+            }
+
+            applyPatchPrecond(ps, ws.rLoc, ws.yLoc, ws);
+
+            const T sc = ps.scale;
+            const T* yLocPtr = ws.yLoc.data();
             for (index_t k = 0; k < m; ++k)
-                if (ps.dofs[k] >= 0)
-                    xPtr[ps.dofs[k]] += ps.scale * yLoc(k);
+                if (dofsPtr[k] >= 0)
+                    xPtr[dofsPtr[k]] += sc * yLocPtr[k];
         }
     }
 
-    gsSparseMatrix<T> m_mat;
+    internal::CompressedMatrixHolder<T> m_matHolder;
     bool m_useNodalGS;
+    bool m_patchesDecoupled = true;
+    index_t m_totalInteriorDofs = 0;
     typename gsNodalBlockGaussSeidelOp<T>::uPtr m_nodalGs;
     internal::SubspaceCholeskyBlock<T> m_skeleton;
     std::vector<PatchShellSCMS> m_patches;
+    mutable std::vector<PatchWorkspace> m_workspaces;
 };
 
 // ====================================================================
@@ -967,12 +1213,15 @@ public:
                                   const std::vector<gsArgyrisEmbedding<T>>& argBasis,
                                   const gsDofMapper& mapper,
                                   index_t r_p = -1)
-        : m_mat(mat)
+        : m_matHolder(mat)
     {
-        const index_t nFree = m_mat.rows();
+        const gsSparseMatrix<T>& A = m_matHolder.mat();
+        const index_t nFree = A.rows();
         std::vector<index_t> globToLoc(nFree, -1);
 
         // 1. Decoupled patch-interior 3-component exact sparse Cholesky blocks (parallelizable!)
+        std::vector<std::vector<index_t>> patchDofSets;
+        patchDofSets.reserve(mp.nPatches());
         for (size_t p = 0; p < mp.nPatches(); ++p)
         {
             const index_t nInt = argBasis[p].sizes[0];
@@ -987,9 +1236,14 @@ public:
                         if (g >= 0 && g < nFree) pDofs.push_back(g);
                     }
             internal::SubspaceCholeskyBlock<T> blk;
-            if (blk.init(m_mat, pDofs, globToLoc, 48))
+            if (blk.init(A, pDofs, globToLoc, 48))
+            {
+                m_totalInteriorDofs += blk.size();
+                patchDofSets.push_back(blk.dofs());
                 m_patchInteriors.push_back(std::move(blk));
+            }
         }
+        m_patchesDecoupled = shell_internal::areShellPatchInteriorsDecoupled(A, patchDofSets);
 
         // 2. Overlapping 3-component skeleton block (r_p = p + 1 by default)
         index_t maxDeg = 3;
@@ -999,7 +1253,7 @@ public:
 
         const std::vector<index_t> skelDofs =
             shell_internal::collectShellCoupledStripDofs(mp, dbasis, argBasis, mapper, effRp, true, 3);
-        m_skeleton.init(m_mat, skelDofs, globToLoc, 64);
+        m_skeleton.init(A, skelDofs, globToLoc, 64);
     }
 
     static uPtr make(const gsSparseMatrix<T>& mat,
@@ -1022,27 +1276,36 @@ public:
 
     void step(const gsMatrix<T>& rhs, gsMatrix<T>& x) const override
     {
-        const bool xZero = internal::isExactlyZero(x);
-        #pragma omp parallel for schedule(static) if(m_patchInteriors.size() > 1)
-        for (index_t p = 0; p < static_cast<index_t>(m_patchInteriors.size()); ++p)
-            m_patchInteriors[p].relax(m_mat, rhs, x, xZero);
-        m_skeleton.relax(m_mat, rhs, x);
+        const gsSparseMatrix<T>& A = m_matHolder.mat();
+        const bool xZero0 = internal::isExactlyZero(x);
+        internal::forEachPatch(
+            m_patchInteriors.size(), m_patchesDecoupled, m_totalInteriorDofs, m_patchInteriors.size(), /*reverse=*/false,
+            [&](size_t p, bool isFirstInSerial, size_t) {
+                m_patchInteriors[p].relax(A, rhs, x, xZero0 && isFirstInSerial);
+            });
+        m_skeleton.relax(A, rhs, x);
     }
 
     void stepT(const gsMatrix<T>& rhs, gsMatrix<T>& x) const override
     {
-        m_skeleton.relax(m_mat, rhs, x, internal::isExactlyZero(x));
-        #pragma omp parallel for schedule(static) if(m_patchInteriors.size() > 1)
-        for (index_t p = 0; p < static_cast<index_t>(m_patchInteriors.size()); ++p)
-            m_patchInteriors[p].relax(m_mat, rhs, x);
+        const gsSparseMatrix<T>& A = m_matHolder.mat();
+        m_skeleton.relax(A, rhs, x, internal::isExactlyZero(x));
+        const bool xZero0 = internal::isExactlyZero(x);
+        internal::forEachPatch(
+            m_patchInteriors.size(), m_patchesDecoupled, m_totalInteriorDofs, m_patchInteriors.size(), /*reverse=*/true,
+            [&](size_t p, bool isFirstInSerial, size_t) {
+                m_patchInteriors[p].relax(A, rhs, x, xZero0 && isFirstInSerial);
+            });
     }
 
-    typename gsLinearOperator<T>::Ptr underlyingOp() const override { return makeMatrixOp(m_mat); }
-    index_t rows() const override { return m_mat.rows(); }
-    index_t cols() const override { return m_mat.cols(); }
+    typename gsLinearOperator<T>::Ptr underlyingOp() const override { return makeMatrixOp(m_matHolder.mat()); }
+    index_t rows() const override { return m_matHolder.mat().rows(); }
+    index_t cols() const override { return m_matHolder.mat().cols(); }
 
 private:
-    gsSparseMatrix<T> m_mat;
+    internal::CompressedMatrixHolder<T> m_matHolder;
+    bool m_patchesDecoupled = true;
+    index_t m_totalInteriorDofs = 0;
     std::vector<internal::SubspaceCholeskyBlock<T>> m_patchInteriors;
     internal::SubspaceCholeskyBlock<T> m_skeleton;
 };
