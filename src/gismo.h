@@ -130,6 +130,9 @@ namespace internal
 #include <gsMSplines/gsMappedBasis.h>
 #include <gsMSplines/gsMappedSpline.h>
 
+/* ----------- Frog (FROG splines: quad mesh + per-face Bezier patches) ----------- */
+#include <gsFrog/gsFrog.h>
+
 /* ----------- Modeling ----------- */
 #include <gsModeling/gsTrimSurface.h>
 #include <gsModeling/gsCurveLoop.h>

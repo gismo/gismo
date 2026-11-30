@@ -1,0 +1,180 @@
+/** @file gsFrogMesh.hpp
+
+    @brief Implementation of gsFrogMesh.
+
+    This file is part of the G+Smo library.
+
+    This Source Code Form is subject to the terms of the Mozilla Public
+    License, v. 2.0. If a copy of the MPL was not distributed with this
+    file, You can obtain one at http://mozilla.org/MPL/2.0/.
+*/
+
+#include <queue>
+#include <map>
+
+namespace gismo
+{
+
+template<class T>
+void gsFrogMesh<T>::topologyVectors(std::vector<patchSide> & boundary,
+                                    std::vector<boundaryInterface> & interfaces) const
+{
+    boundary.clear();
+    interfaces.clear();
+
+    for (typename Mesh::Face_iterator it = m_mesh.faces_begin();
+         it != m_mesh.faces_end(); ++it)
+    {
+        const Face f = *it;
+        const index_t i = f.idx();
+        for (short_t k = 0; k < 4; ++k)
+        {
+            const Halfedge h  = halfedgeOfSide(f, k);
+            const Halfedge oh = m_mesh.opposite_halfedge(h);
+            const Face nf = m_mesh.face(oh);
+            if (nf.is_valid())
+            {
+                // interior edge: add the interface once (i < j)
+                const index_t j = nf.idx();
+                if (i < j)
+                {
+                    const short_t k2 = sideOfHalfedge(nf, oh);
+                    // orientation of the transverse direction: same iff both
+                    // halfedges point to the same vertex
+                    const bool o1 = (m_mesh.to_vertex(h) == m_mesh.to_vertex(oh));
+                    interfaces.push_back(boundaryInterface(
+                        patchSide(i, sideToBoxSide(k)),
+                        patchSide(j, sideToBoxSide(k2)), o1));
+                }
+            }
+            else
+            {
+                boundary.push_back(patchSide(i, sideToBoxSide(k)));
+            }
+        }
+    }
+}
+
+template<class T>
+gsMultiPatch<T> gsFrogMesh<T>::toMultiPatch(const std::vector<gsMatrix<T> > & faceCoefs) const
+{
+    const index_t nF = nFaces();
+    GISMO_ASSERT(static_cast<index_t>(faceCoefs.size()) == nF,
+                 "gsFrogMesh::toMultiPatch: need one coefficient grid per face.");
+
+    typename gsMultiPatch<T>::PatchContainer patches;
+    patches.reserve(nF);
+    for (index_t i = 0; i < nF; ++i)
+    {
+        GISMO_ASSERT(faceCoefs[i].rows() == (m_degU + 1) * (m_degV + 1),
+                     "gsFrogMesh::toMultiPatch: coefficient grid of face " << i
+                     << " must have (p+1)(q+1) rows.");
+        patches.push_back(new gsTensorBSpline<2,T>(bezierPatch(i, faceCoefs[i])));
+    }
+
+    std::vector<patchSide> boundary;
+    std::vector<boundaryInterface> interfaces;
+    topologyVectors(boundary, interfaces);
+
+    return gsMultiPatch<T>(patches, boundary, interfaces);
+}
+
+} // namespace gismo
+
+namespace gismo
+{
+
+template<class T>
+void gsFrogMesh<T>::checkEVSeparation(index_t minDist) const
+{
+    const std::vector<Vertex> evs = extraordinaryVertices();
+    // BFS from each EV over the edge graph (vertex adjacency)
+    for (size_t i = 0; i < evs.size(); ++i)
+    {
+        std::map<index_t, index_t> dist;
+        std::queue<Vertex> q;
+        dist[evs[i].idx()] = 0;
+        q.push(evs[i]);
+        while (!q.empty())
+        {
+            const Vertex v = q.front(); q.pop();
+            Halfedge h = m_mesh.halfedge(v);
+            if (!h.is_valid()) continue;
+            const Halfedge start = h;
+            do
+            {
+                const Vertex w = m_mesh.to_vertex(h);
+                if (dist.find(w.idx()) == dist.end())
+                {
+                    dist[w.idx()] = dist[v.idx()] + 1;
+                    q.push(w);
+                }
+                h = m_mesh.cw_rotated_halfedge(h);
+            } while (h.is_valid() && h != start);
+        }
+        for (size_t j = i + 1; j < evs.size(); ++j)
+        {
+            auto it = dist.find(evs[j].idx());
+            GISMO_ASSERT(it != dist.end() && it->second >= minDist,
+                "gsFrogMesh: extraordinary vertices " << evs[i].idx() << " and " << evs[j].idx()
+                << " are only " << (it == dist.end() ? -1 : it->second)
+                << " edges apart (need >= " << minDist << ").");
+        }
+    }
+}
+
+template<class T>
+std::vector<typename gsFrogMesh<T>::Face>
+gsFrogMesh<T>::facesAround(Vertex v) const
+{
+    std::vector<Face> res;
+    Halfedge h = m_mesh.halfedge(v);
+    if (!h.is_valid()) return res;
+    const Halfedge start = h;
+    do
+    {
+        const Face f = m_mesh.face(h);
+        if (f.is_valid()) res.push_back(f);
+        h = m_mesh.ccw_rotated_halfedge(h);
+    } while (h.is_valid() && h != start);
+    return res;
+}
+
+template<class T>
+gsFrogMesh<T> gsFrogMesh<T>::makeSingleEV(index_t valence, index_t rings, short_t p, short_t q)
+{
+    // Combinatorial disk matching the template layout: v sectors, each an
+    // rings x rings grid of quads; patch (s,a,b) of the template is exactly
+    // face (s,a,b) here. Grid point (s,a,b), 0<=s<v, 0<=a,b<=rings, with
+    // identifications (s,0,0) = center for all s, and (s,0,b) ~ (s-1,v? no: (s-1, rings, b))
+    // for b >= 1 (shared wedge edge between sector s-1 and s).
+    Mesh sm;
+    typedef typename Mesh::Vertex V;
+    typedef typename Mesh::Point  P;
+
+    const V center = sm.add_vertex(P(0, 0, 0));   // abstract: no positions
+    std::map<std::array<index_t,3>, V> pt;
+    // wedge boundary between sector s and s+1 (EV-Indexing-Scheme.md):
+    // the (0,x) side of sector s equals the (x,0) side of sector s+1,
+    // i.e. grid point (s,0,b) ~ (s+1,b,0); (s,0,0) is the EV for all s.
+    auto Pof = [&](index_t s, index_t a, index_t b) -> V
+    {
+        if (a == 0 && b == 0) return center;
+        if (a == 0) { index_t nb = b; s = (s + 1) % valence; a = nb; b = 0; }  // (s,0,b) ~ (s+1,b,0)
+        const std::array<index_t,3> key = std::array<index_t,3>{s, a, b};
+        auto it = pt.find(key);
+        if (it != pt.end()) return it->second;
+        const V vv = sm.add_vertex(P(0, 0, 0));
+        pt[key] = vv;
+        return vv;
+    };
+    for (index_t s = 0; s < valence; ++s)
+        for (index_t a = 0; a < rings; ++a)
+            for (index_t b = 0; b < rings; ++b)
+                sm.add_face(std::vector<V>{ Pof(s, a, b), Pof(s, a+1, b),
+                                            Pof(s, a+1, b+1), Pof(s, a, b+1) });
+
+    return gsFrogMesh<T>(sm, p, q);
+}
+
+} // namespace gismo
