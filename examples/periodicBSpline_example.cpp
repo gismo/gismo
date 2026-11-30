@@ -14,7 +14,8 @@
       - C2   : periodic basis built from the uniform stretched knot vector
                t_k = k*h - p*h, k = 0,...,N+2p, followed by setPeriodic().
       - base-x, C1-x, C2-x : the same spaces, applied to f(x) = x (1D only).
-    The C1 variants run by default; --withC1 skips them.
+    C1 and C2 are the same space built by two routes, so their rows agree to
+    the printed digits. The C1 variants run by default; --noC1 skips them.
 
     Source functions:
       - 1D: f(x) = sin(2 pi x) + cos(4 pi x)/2. It is smooth and periodic,
@@ -37,8 +38,8 @@
 
     Output columns: variant, p, N, domain (support of the basis under test),
     isPeriodic, size, m (numCrossingFunctions(); of component 0 in 2D),
-    L2error, EoC, and a status field (solve status, timings, or the error
-    message of a caught exception). EoC = log2(e_{l-1}/e_l) since N doubles
+    L2error, EoC, and a status field (solve status, or the error message of
+    a caught exception). EoC = log2(e_{l-1}/e_l) since N doubles
     per level; it is '-' at the first level, after a failed or skipped level,
     and when one of the errors is at round-off (< 1e-12).
 
@@ -104,43 +105,36 @@ std::string sci(const real_t v)
 real_t projectionError(const gsBasis<real_t> & basis,
                        const gsBasis<real_t> & ref,
                        const gsFunctionExpr<real_t> & fun,
-                       bool & solveOk,
-                       std::string & timings)
+                       bool & solveOk)
 {
     typedef gsExprAssembler<real_t>::space    space;
     typedef gsExprAssembler<real_t>::solution solution;
 
-    gsStopwatch sw;
-
+    // Assembler over the domain of the reference basis; no geometry map, so
+    // the integration measure is 1.
     gsExprAssembler<real_t> A(1, 1);
     A.setIntegrationDomain(ref.domain());
     space u = A.getSpace(basis, 1);
     auto f = A.getCoeff(fun);
 
-    sw.restart();
+    // Normal equations of the projection: mass matrix and load vector.
     A.initSystem();
     A.assemble(u * u.tr());
     A.assemble(u * f);
-    const double tAsm = sw.stop();
 
-    sw.restart();
     gsSparseSolver<real_t>::LU solver;
     solver.compute(A.matrix());
     gsMatrix<real_t> coefs = solver.solve(A.rhs());
     solveOk = solver.succeed();
-    const double tSolve = sw.stop();
 
-    sw.restart();
+    // L2 error; the rule has quA*p + quB points per direction (defaults
+    // quA = 1, quB = 1). quB = 3 gives p+3 points, two more than the
+    // assembly's p+1, so quadrature error does not spoil the measured error
+    // of a non-polynomial integrand.
     solution sol = A.getSolution(u, coefs);
     gsExprEvaluator<real_t> ev(A);
     ev.options().setInt("quB", 3);
-    const real_t err = math::sqrt(ev.integral((sol - f).sqNorm()));
-    const double tErr = sw.stop();
-
-    std::ostringstream os;
-    os << "tAsm=" << tAsm << "s tSolve=" << tSolve << "s tErr=" << tErr << "s";
-    timings = os.str();
-    return err;
+    return math::sqrt(ev.integral((sol - f).sqNorm()));
 }
 
 struct Case
@@ -158,6 +152,12 @@ struct Case
 void runCase(const Case & c, const index_t N0, const index_t lmax)
 {
     const short_t p = c.p;
+
+    // Below this an error is round-off (the functions are O(1), and round-off
+    // errors are about 1e-16), so a ratio of errors says nothing about the order.
+    const real_t roundOff = 1e-12;
+
+    // Source function, smooth and periodic unless the linear one is asked for.
     gsFunctionExpr<real_t> fun;
     if (c.dim == 1)
         fun = gsFunctionExpr<real_t>(c.linear ? "x" : "sin(2*pi*x)+0.5*cos(4*pi*x)", 1);
@@ -167,6 +167,8 @@ void runCase(const Case & c, const index_t N0, const index_t lmax)
     real_t prevErr = -1;
     bool prevValid = false;
 
+    // Level loop: N doubles per level; a level with fewer than p+1 functions
+    // admits no basis of degree p and is skipped.
     for (index_t l = 0; l <= lmax; ++l)
     {
         const index_t N = N0 << l;
@@ -190,6 +192,8 @@ void runCase(const Case & c, const index_t N0, const index_t lmax)
             std::unique_ptr<gsBasis<real_t> > basis;
             std::unique_ptr<gsBasis<real_t> > ref;
 
+            // Reference basis (clamped, degree p) fixes the integration domain;
+            // then the basis under test, one of the three variants.
             if (c.dim == 1)
             {
                 ref.reset(new gsBSplineBasis<real_t>(0.0, 1.0, N - 1, p));
@@ -197,9 +201,11 @@ void runCase(const Case & c, const index_t N0, const index_t lmax)
                 if (c.variant == "base")
                     b = new gsBSplineBasis<real_t>(0.0, 1.0, N - 1, p);
                 else if (c.variant == "C1")
+                    // Route 1: the periodic constructor.
                     b = new gsBSplineBasis<real_t>(0.0, 1.0, N - 1, p, 1, true);
                 else
                 {
+                    // Route 2: explicit stretched knot vector, then periodic.
                     b = new gsBSplineBasis<real_t>(stretchedKnots(N, p));
                     b->setPeriodic();
                 }
@@ -217,10 +223,12 @@ void runCase(const Case & c, const index_t N0, const index_t lmax)
                 if (c.variant == "base")
                     b = new Tb(clampedKnots(N, p), clampedKnots(N, p));
                 else if (c.variant == "C1")
+                    // Route 1: the periodic constructor in direction 0.
                     b = new Tb(new gsBSplineBasis<real_t>(0.0, 1.0, N - 1, p, 1, true),
                                new gsBSplineBasis<real_t>(0.0, 1.0, N - 1, p));
                 else
                 {
+                    // Route 2: explicit stretched knot vector, then periodic in direction 0.
                     b = new Tb(stretchedKnots(N, p), clampedKnots(N, p));
                     b->setPeriodic(0);
                 }
@@ -232,12 +240,13 @@ void runCase(const Case & c, const index_t N0, const index_t lmax)
             }
 
             bool solveOk = false;
-            std::string timings;
-            err = projectionError(*basis, *ref, fun, solveOk, timings);
+            err = projectionError(*basis, *ref, fun, solveOk);
             errStr = sci(err);
             valid = solveOk;
-            status = std::string("solve=") + (solveOk ? "ok" : "FAIL") + " " + timings;
-            if (prevValid && valid && prevErr > 1e-12 && err > 1e-12)
+            status = std::string("solve=") + (solveOk ? "ok" : "FAIL");
+
+            // EoC from the previous level, as N doubles.
+            if (prevValid && valid && prevErr > roundOff && err > roundOff)
             {
                 std::ostringstream os;
                 os << std::fixed << std::setprecision(3) << std::log(prevErr / err) / std::log(2.0);
@@ -250,6 +259,7 @@ void runCase(const Case & c, const index_t N0, const index_t lmax)
             status = std::string("exception: ") + e.what();
         }
 
+        // Table row; a caught exception is reported in the status column.
         row << std::setw(22) << dom << " " << std::setw(10) << per << " "
             << std::setw(5) << sz << " " << std::setw(2) << m << " "
             << std::setw(13) << errStr << " " << std::setw(7) << eocStr << " "
@@ -300,17 +310,21 @@ bool parseCase(const std::string & spec, Case & c)
 
 int main(int argc, char * argv[])
 {
+    // Defaults: the low degrees 1..3; N0 = 4 is the smallest N with N >= p+1
+    // for p = 3 (a periodic basis with fewer functions does not exist); lmax = 3
+    // reaches N = 32, enough levels for the order to show, in seconds.
     index_t pmin = 1, pmax = 3, lmax = 3, N0 = 4;
-    bool with2d = false, withC1 = true;
+    bool with2d = false, noC1 = false;
     std::string caseStr;
 
+    // Command line options.
     gsCmdLine cmd("L2-projection convergence on periodic and non-periodic B-spline spaces.");
     cmd.addInt("", "pmin", "Smallest degree", pmin);
     cmd.addInt("", "pmax", "Largest degree", pmax);
     cmd.addInt("", "lmax", "Levels 0..lmax; N = N0*2^level", lmax);
     cmd.addInt("", "N0", "Number of elements at level 0", N0);
     cmd.addSwitch("with2d", "Also run the 2D cases", with2d);
-    cmd.addSwitch("withC1", "Skip the C1 and C1-x variants (periodic constructor), which run by default", withC1);
+    cmd.addSwitch("noC1", "Skip the C1 and C1-x variants (periodic constructor); ignored with --case", noC1);
     cmd.addString("", "case", "Single case '<variant>,<p>,<dim>', e.g. C2,2,1 "
                   "(variant: base, C1, C2, base-x, C1-x, C2-x)", caseStr);
     try { cmd.getValues(argc, argv); } catch (int rv) { return rv; }
@@ -318,6 +332,7 @@ int main(int argc, char * argv[])
     gsInfo << "variant    p  N    domain                 isPeriodic size  m  L2error       EoC     status\n"
            << std::flush;
 
+    // A single case, if requested.
     if (!caseStr.empty())
     {
         Case c;
@@ -332,12 +347,13 @@ int main(int argc, char * argv[])
         return EXIT_SUCCESS;
     }
 
+    // Sweep over dimension, source function, variant and degree.
     const char * variants[] = {"base", "C1", "C2"};
     for (index_t dim = 1; dim <= (with2d ? 2 : 1); ++dim)
         for (index_t lin = 0; lin <= (dim == 1 ? 1 : 0); ++lin)
             for (const char * v : variants)
             {
-                if (!withC1 && std::string(v) == "C1")
+                if (noC1 && std::string(v) == "C1")
                     continue;
                 for (index_t p = pmin; p <= pmax; ++p)
                 {

@@ -93,7 +93,11 @@ gsKnotVector<> periodicKnots(index_t k, short_t p, index_t mu)
     for (index_t j = 0; j < static_cast<index_t>(t.size()); ++j)
     {
         index_t q = (j - m) / n, r = (j - m) - q * n; // floored division
-        if (r < 0) { r += n; --q; }
+        if (r < 0)
+        {
+            r += n;
+            --q;
+        }
         t[j] = (1 == q && r < mu) ? real_t(1) : s[r] + real_t(q);
     }
     gsKnotVector<> kv(t, p);
@@ -146,6 +150,7 @@ void seamMeasures(const gsGeometry<> & geo, real_t & gap, real_t & kink)
 {
     const gsMatrix<> supp = geo.support();
     const real_t a = supp(0, 0), b = supp(0, 1);
+    // Number of samples along the seam.
     const index_t Ns = 101;
     gsMatrix<> A(2, Ns), B(2, Ns);
     for (index_t s = 0; s < Ns; ++s)
@@ -177,16 +182,21 @@ struct FitStats
 bool fitOnce(const gsMatrix<> & uv, const gsMatrix<> & xyz, gsBasis<> & basis,
              real_t lambda, index_t numPc, FitStats & st, const std::string & plotName)
 {
+    // Accuracy of the closest-point search of the parameter correction (gsFitting's default)
+    const real_t closestPointTol = 1e-8;
+
+    // Fit, then optionally move the parameters towards the closest surface points.
     gsStopwatch sw;
     gsFitting<real_t> fit(uv, xyz, basis);
     fit.compute(lambda);
     if (fit.result() == NULL)
         return false;
     if (numPc > 0)
-        fit.parameterCorrection(1e-8, numPc, 1e-6);
+        fit.parameterCorrection(closestPointTol, numPc);
     fit.computeErrors();
     st.seconds = sw.stop();
 
+    // Max and root-mean-square distance of the cloud to the surface.
     st.maxErr = fit.maxPointError();
     const std::vector<real_t> & e = fit.pointWiseErrors();
     real_t sq = 0;
@@ -194,8 +204,11 @@ bool fitOnce(const gsMatrix<> & uv, const gsMatrix<> & xyz, gsBasis<> & basis,
         sq += e[i] * e[i];
     st.rmsErr = math::sqrt(sq / e.size());
 
+    // Position and tangent jump across the seam.
     seamMeasures(*fit.result(), st.gap, st.kink);
 
+    // 20000 sample points (default 1000) resolve the trailing-edge corner and
+    // the nose in a plot.
     if (!plotName.empty())
         gsWriteParaview(*fit.result(), plotName, 20000);
     return true;
@@ -205,6 +218,11 @@ bool fitOnce(const gsMatrix<> & uv, const gsMatrix<> & xyz, gsBasis<> & basis,
 
 int main(int argc, char * argv[])
 {
+    // Defaults are cheap (the full study is in the header): cubic in both
+    // directions; 8 x 4 is a coarse starting net (4 = q+1 is the least for
+    // q = 3); 2 levels is the least that shows the effect of refinement; the
+    // 64 x 17 = 1088 point cloud overdetermines the finest net, 16 x 8 = 128
+    // coefficients.
     index_t degU = 3, degV = 3, seamMult = -1, numU = 8, numV = 4, levels = 2;
     index_t numPc = 0, numPtsU = 64, numSec = 17;
     real_t lambda = 0, thick = 0.12, camber = 0.02, camberPos = 0.4;
@@ -241,27 +259,46 @@ int main(int argc, char * argv[])
     // Option validation
     if (seamMult == -1) seamMult = degU;
     if (degU < 1 || degV < 1)
-    { gsInfo << "Degrees must be at least 1.\n"; return EXIT_FAILURE; }
+    {
+        gsInfo << "Degrees must be at least 1.\n";
+        return EXIT_FAILURE;
+    }
     if (seamMult < 1 || seamMult > degU)
-    { gsInfo << "The seam multiplicity must be -1 (mu = p) or satisfy 1 <= mu <= p = " << degU
-             << " (got " << seamMult << ").\n"; return EXIT_FAILURE; }
+    {
+        gsInfo << "The seam multiplicity must be -1 (mu = p) or satisfy 1 <= mu <= p = " << degU
+               << " (got " << seamMult << ").\n";
+        return EXIT_FAILURE;
+    }
     if (numU < degU + 1 || numV < degV + 1)
-    { gsInfo << "Need numCoefsU >= p+1 and numCoefsV >= q+1.\n"; return EXIT_FAILURE; }
+    {
+        gsInfo << "Need numCoefsU >= p+1 and numCoefsV >= q+1.\n";
+        return EXIT_FAILURE;
+    }
     if (levels < 1)
-    { gsInfo << "Need at least one level.\n"; return EXIT_FAILURE; }
+    {
+        gsInfo << "Need at least one level.\n";
+        return EXIT_FAILURE;
+    }
     // The shift test comes first: shifting by >= the type width is undefined.
     if (levels - 1 >= std::numeric_limits<index_t>::digits
         || numU > (std::numeric_limits<index_t>::max() >> (levels - 1))
         || numV > (std::numeric_limits<index_t>::max() >> (levels - 1)))
-    { gsInfo << "Too many levels: numCoefs << (levels - 1) overflows the index type.\n";
-      return EXIT_FAILURE; }
+    {
+        gsInfo << "Too many levels: numCoefs << (levels - 1) overflows the index type.\n";
+        return EXIT_FAILURE;
+    }
     if (numPc < 0 || lambda < 0)
-    { gsInfo << "parcor and lambda must be non-negative.\n"; return EXIT_FAILURE; }
+    {
+        gsInfo << "parcor and lambda must be non-negative.\n";
+        return EXIT_FAILURE;
+    }
     if (fn.empty() && (numPtsU < 8 || numPtsU % 2 != 0 || numSec < 2))
-    { gsInfo << "Need an even number of points per section >= 8 and >= 2 sections.\n";
-      return EXIT_FAILURE; }
+    {
+        gsInfo << "Need an even number of points per section >= 8 and >= 2 sections.\n";
+        return EXIT_FAILURE;
+    }
 
-    // Point cloud
+    // Point cloud: synthetic blade, or the user's file
     gsStopwatch sw;
     gsMatrix<> uv, xyz;
     real_t v0 = 0, v1 = 1;
@@ -272,6 +309,9 @@ int main(int argc, char * argv[])
         uv.resize(2, Nu * Nv);
         xyz.resize(3, Nu * Nv);
         std::vector<real_t> Qx(Nu), Qy(Nu);
+        // One section per j: chord and twist vary linearly in v; the section
+        // points are cosine-spaced, scaled by the chord and rotated by the twist
+        // about the quarter-chord axis.
         for (index_t j = 0; j < Nv; ++j)
         {
             const real_t v = real_t(j) / real_t(Nv - 1);
@@ -318,25 +358,37 @@ int main(int argc, char * argv[])
     }
     else
     {
+        // Read the user cloud and check its shape and parameter ranges.
         gsFileData<> fd_in(fn);
         memory::unique_ptr<gsMatrix<> > uvPtr  = fd_in.getId<gsMatrix<> >(0);
         memory::unique_ptr<gsMatrix<> > xyzPtr = fd_in.getId<gsMatrix<> >(1);
         if (!uvPtr || !xyzPtr)
-        { gsInfo << "Wrong input: the file must contain matrix id 0 (2 x N) and id 1 (3 x N).\n";
-          return EXIT_FAILURE; }
+        {
+            gsInfo << "Wrong input: the file must contain matrix id 0 (2 x N) and id 1 (3 x N).\n";
+            return EXIT_FAILURE;
+        }
         uv  = give(*uvPtr);
         xyz = give(*xyzPtr);
         if (uv.rows() != 2 || xyz.rows() != 3 || uv.cols() != xyz.cols() || uv.cols() == 0)
-        { gsInfo << "Wrong input: expected a 2 x N and a 3 x N matrix.\n"; return EXIT_FAILURE; }
+        {
+            gsInfo << "Wrong input: expected a 2 x N and a 3 x N matrix.\n";
+            return EXIT_FAILURE;
+        }
         if (uv.row(0).minCoeff() < 0 || uv.row(0).maxCoeff() > 1)
-        { gsInfo << "Wrong input: u must lie in [0,1].\n"; return EXIT_FAILURE; }
+        {
+            gsInfo << "Wrong input: u must lie in [0,1].\n";
+            return EXIT_FAILURE;
+        }
         v0 = uv.row(1).minCoeff();
         v1 = uv.row(1).maxCoeff();
         if (v0 == v1)
-        { gsInfo << "Wrong input: v is constant.\n"; return EXIT_FAILURE; }
+        {
+            gsInfo << "Wrong input: v is constant.\n";
+            return EXIT_FAILURE;
+        }
         source = fn;
     }
-    const double tCloud = sw.stop();
+    const real_t tCloud = sw.stop();
 
     gsInfo << "Periodic blade fitting\n"
            << "  degrees (u,v)          : " << degU << ", " << degV << "\n"
@@ -351,7 +403,9 @@ int main(int argc, char * argv[])
 
     if (fn.empty())
     {
-        // Turning angle at the TE of the analytic section: one-sided directions in x
+        // Turning angle at the TE of the analytic section: one-sided directions in x.
+        // h is the step of the one-sided difference; truncation is O(h) and round-off
+        // about 1e-16/h, both far below the printed digits of the angle.
         const real_t h = 1e-6;
         real_t Ux, Uy, U0x, U0y, Lx, Ly, L0x, L0y;
         nacaPoint(1 - h, true, camber, camberPos, thick, Ux, Uy);
@@ -362,9 +416,13 @@ int main(int argc, char * argv[])
         gsInfo << "Reference TE turning angle (deg): " << angleDeg(t1, t2) << "\n";
     }
 
+    // Table header: periodic (per_) and clamped (cla_) fit per control-net size.
     gsInfo << "#   nu   nv      per_max      per_rms      per_gap     per_kink"
               "      cla_max      cla_rms      cla_gap     cla_kink\n";
 
+    // Level loop: the periodic and the clamped u knot vectors have equal
+    // numbers of functions, the clamped v knot vector is common; then both
+    // fits and one table row.
     std::vector<FitStats> sP(levels), sC(levels);
     for (index_t l = 0; l < levels; ++l)
     {
@@ -380,9 +438,15 @@ int main(int argc, char * argv[])
 
         const bool last = (l == levels - 1);
         if (!fitOnce(uv, xyz, bP, lambda, numPc, sP[l], last && plot ? "periodicBlade_periodic" : ""))
-        { gsInfo << "gsFitting returned no result for the periodic basis.\n"; return EXIT_FAILURE; }
+        {
+            gsInfo << "gsFitting returned no result for the periodic basis.\n";
+            return EXIT_FAILURE;
+        }
         if (!fitOnce(uv, xyz, bC, lambda, numPc, sC[l], last && plot ? "periodicBlade_clamped" : ""))
-        { gsInfo << "gsFitting returned no result for the clamped basis.\n"; return EXIT_FAILURE; }
+        {
+            gsInfo << "gsFitting returned no result for the clamped basis.\n";
+            return EXIT_FAILURE;
+        }
 
         std::ostringstream row;
         row << std::setw(4) << nu << " " << std::setw(4) << nv
@@ -394,11 +458,14 @@ int main(int argc, char * argv[])
         gsInfo << "  " << row.str() << "\n";
     }
 
+    // Timing summary: cloud generation and the fit of every level.
     gsInfo << "Timings [s]: cloud " << tCloud << "\n";
     for (index_t l = 0; l < levels; ++l)
         gsInfo << "  level " << l << ": periodic fit " << sP[l].seconds
                << ", clamped fit " << sC[l].seconds << "\n";
 
+    // Plot output: the cloud, both fitted surfaces and, for the synthetic cloud,
+    // the cloud as XML.
     if (plot)
     {
         gsWriteParaviewPoints(xyz, "periodicBlade_points");
