@@ -46,7 +46,7 @@ gsMultiPatch<T>::gsMultiPatch(const gsGeometry<T> & geo )
     m_patches.push_back(geo.clone().release());
     //m_patches[0]->setId(0); // Note: for the single-patch constructor the id remains unchanged
     addBox();
-    setPeriodicSides(0);
+    excludePeriodicSides(0);
     this->addAutoBoundaries();//inefficient
 }
 
@@ -101,7 +101,7 @@ gsMultiPatch<T>::gsMultiPatch(PatchContainer & patches )
     m_patches.swap(patches); // patches are consumed
     setIds();
     for (size_t p = 0; p != m_patches.size(); ++p)
-        setPeriodicSides(p);
+        excludePeriodicSides(p);
     this->addAutoBoundaries();
 }
 
@@ -112,7 +112,7 @@ gsMultiPatch<T>::gsMultiPatch(std::vector<gsGeometry<>::uPtr> patches)
     m_patches = memory::release(patches); // patches are consumed
     setIds();
     for (size_t p = 0; p != m_patches.size(); ++p)
-        setPeriodicSides(p);
+        excludePeriodicSides(p);
     this->addAutoBoundaries();
 }
 
@@ -125,7 +125,7 @@ gsMultiPatch<T>::gsMultiPatch( PatchContainer& patches,
     m_patches.swap(patches); // patches are consumed
     setIds();
     for (size_t p = 0; p != m_patches.size(); ++p)
-        setPeriodicSides(p);
+        excludePeriodicSides(p);
 
     // Sides of periodic directions are neither boundary nor interface
     for (typename BaseA::bContainer::iterator it = this->m_boundary.begin();
@@ -153,7 +153,7 @@ gsMultiPatch<T>::gsMultiPatch( PatchContainer& patches,
 }
 
 template<class T>
-void gsMultiPatch<T>::setPeriodicSides(index_t p)
+void gsMultiPatch<T>::excludePeriodicSides(index_t p)
 {
     BaseA::removeExcludedSides(p);
     if (nullptr == m_patches[p]) return;
@@ -280,7 +280,7 @@ index_t gsMultiPatch<T>::addPatch(typename gsGeometry<T>::uPtr g)
     g->setId(index);
     m_patches.push_back( g.release() ) ;
     addBox();
-    setPeriodicSides(index);
+    excludePeriodicSides(index);
     return index;
 }
 
@@ -440,7 +440,7 @@ bool gsMultiPatch<T>::computeTopology( T tol, bool cornersOnly, bool)
 
     const size_t   np    = m_patches.size();
     for (size_t p = 0; p != np; ++p)
-        setPeriodicSides(p);
+        excludePeriodicSides(p);
     const index_t  nCorP = 1 << m_dim;     // corners per patch
     const index_t  nCorS = 1 << (m_dim-1); // corners per side
 

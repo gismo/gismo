@@ -550,7 +550,7 @@ typename gsGeometry<T>::uPtr gsTensorBSpline<d,T>::localRep(const gsMatrix<T> & 
     index_t sz = 1; // number of control points in the local representation
 
     // Fill in the data defined above
-    for(unsigned i = 0; i!=d; ++i)
+    for(short_t i = 0; i!=d; ++i)
     {
         const int deg = degree(i);
         typename KnotVectorType::const_iterator span = knots(i).iFind(u(i,0));
@@ -566,7 +566,7 @@ typename gsGeometry<T>::uPtr gsTensorBSpline<d,T>::localRep(const gsMatrix<T> & 
     // slices, so the stretched index is replaced by the folded index of the 1D
     // basis (active_into, in the order of the stretched functions).
     gsMatrix<index_t> gidx[d];
-    for(unsigned i = 0; i!=d; ++i)
+    for(short_t i = 0; i!=d; ++i)
     {
         if ( knots(i).isPeriodic() )
         {
@@ -590,7 +590,7 @@ typename gsGeometry<T>::uPtr gsTensorBSpline<d,T>::localRep(const gsMatrix<T> & 
     index_t r = 0;
     do {
         index_t g = 0;
-        for(unsigned i = 0; i!=d; ++i)
+        for(short_t i = 0; i!=d; ++i)
             g += gidx[i](cur[i]-cfirst[i],0) * str[i];
         coefs.row(r++) = allCoefs.row( g );
     } while ( nextCubePoint(cur, cfirst, clast) );

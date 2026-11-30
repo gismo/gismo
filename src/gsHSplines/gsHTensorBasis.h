@@ -139,6 +139,7 @@ public:
             m_bases.reserve(3);
             if ( const tensorBasis * tb2 = dynamic_cast<const tensorBasis*>(&tbasis) )
             {
+                GISMO_ENSURE(!tb2->isPeriodic(), "Hierarchical splines do not support periodic level bases yet.");
                 m_bases.push_back(tb2->clone().release());
                 // For the tbasis, count the unique knot values
                 std::vector<std::vector<index_t>> lvlIndices(d);

@@ -33,9 +33,11 @@ namespace gismo
 At most one component may be periodic (see gsKnotVector for the notation
 n, m, [a,b]). periodicDirection() returns its index, or -1. It is
 recomputed from the components on every call, so it follows component
-edits and swapDirections(). Two periodic components make
-periodicDirection(), and every member that calls it, throw.
-Periodicity in two directions is not supported.
+edits and swapDirections(). Every constructor throws std::runtime_error
+when more than one component is periodic. A component made periodic
+afterwards through component(i) still makes periodicDirection(), and
+every member that calls it, throw. Periodicity in two directions is not
+supported.
 
 In the periodic direction pd:
  + indices fold modulo size(pd) (active_into(), elementActive_into());
@@ -142,6 +144,7 @@ public:
         Basis_t * bases[d] = { bb... };
         for(short_t i = 0; i != d; ++i)
             this->m_bases[i] = bases[i];
+        (void)periodicDirection();
     }
 
     explicit gsTensorBSplineBasis(std::vector< gsBasis<T>*> & bb );
@@ -225,9 +228,19 @@ public:
     std::ostream &print(std::ostream &os) const override
     {
         os << "TensorBSplineBasis: dim=" << this->dim()<< ", size="<< this->size() <<".";
-        const int pd = periodicDirection();
-        if( pd != -1 )
+        // Reads the components directly: periodicDirection() throws on the
+        // unsupported state this function must still be able to print.
+        short_t nPer = 0, pd = -1;
+        for ( short_t i = 0; i!=d; ++i )
+            if ( Self_t::component(i).isPeriodic() )
+            {
+                ++nPer;
+                pd = i;
+            }
+        if ( 1 == nPer )
             os << "Periodic in " << pd << "-th direction.\n";
+        else if ( nPer > 1 )
+            os << "Periodic in more than one direction (not supported).\n";
         for ( short_t i = 0; i!=d; ++i )
             os << "\n  Direction "<< i <<": "<< Self_t::component(i).knots() <<" ";
         os << "\n";
@@ -634,6 +647,7 @@ private:
         GISMO_ENSURE(d == KV.size(), "Invalid number of knot-vectors given." );
         for(short_t i = 0; i!=d; ++i)
             this->m_bases[i] = new Basis_t( give(KV[i]) );
+        (void)periodicDirection();
     }
 
     /// For each knot span, check if its midpoint is

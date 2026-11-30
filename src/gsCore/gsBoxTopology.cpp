@@ -131,14 +131,13 @@ void gsBoxTopology::checkConsistency() const
     GISMO_ASSERT(m_dim >= 0, "m_dim asserted to be positive");
     const size_t numSides = nboxes * 2 * m_dim;      // an n-D cube has 2*d sides
     if ( numSides != 2 * nInterfaces() + nBoundary() + nExcluded() ) {
-        std::cerr << "*** WARNING *** gsBoxTopology has inconsistent interfaces or boundaries!" <<
-                     std::endl;
-        std::cerr << "                " << nboxes << " patches with " << numSides << " sides" << std::endl;
-        std::cerr << "                " << nInterfaces() << " declared interfaces" << std::endl;
-        std::cerr << "                " << nBoundary() << " declared boundaries" << std::endl;
-        std::cerr << "                " << nExcluded() << " declared excluded (periodic) sides" << std::endl;
-        std::cerr << "                this leaves " << numSides - 2 * nInterfaces() - nBoundary() - nExcluded() <<
-                     " sides unaccounted for" << std::endl;
+        gsWarn << "gsBoxTopology has inconsistent interfaces or boundaries!\n"
+               << "                " << nboxes << " patches with " << numSides << " sides\n"
+               << "                " << nInterfaces() << " declared interfaces\n"
+               << "                " << nBoundary() << " declared boundaries\n"
+               << "                " << nExcluded() << " declared excluded (periodic) sides\n"
+               << "                this leaves " << numSides - 2 * nInterfaces() - nBoundary() - nExcluded()
+               << " sides unaccounted for\n";
     }
     for ( const_biterator i = bBegin(); i != bEnd(); ++i )
         if ( i->patch >= nboxes ) {

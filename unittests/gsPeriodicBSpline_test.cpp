@@ -831,18 +831,60 @@ TEST(tg_stretched_coefs_constructor)
     }
 }
 
-// A tensor geometry with two periodic directions, or a basis with two, throws instead of silently using the first one.
+// Two periodic directions are refused on every route, each time by the two-direction guard only: construction from two periodic knot
+// vectors (with a row count valid for two periodic directions), geometry setPeriodic on a consistent geometry periodic in direction 0
+// (which stays unchanged), and a component made periodic afterwards, after which a degree increase and the construction of a geometry
+// with as many rows as the basis has functions throw.
 TEST(tg_two_periodic_directions_refused)
 {
     const PeriodDesc d = caseC2u(2, 4);
+    // Construction from two periodic knot vectors.
+    CHECK_THROW((void)TG(convertKV(d), convertKV(d), gsMatrix<real_t>::Zero(d.n() * d.n(), 2)), std::runtime_error);
+
+    // A consistent geometry periodic in direction 0 refuses to become periodic in direction 1 as well.
     TB tb(stretchedKV(d), stretchedKV(d));
     tb.setPeriodic(0);
-    gsMatrix<real_t> c = gsMatrix<real_t>::Zero(d.n() * (d.n() + d.m()), 2);
-    TG g(tb, c);
+    TG g(tb, gsMatrix<real_t>::Zero(d.n() * (d.n() + d.m()), 2));
+    refuse(g, [](TG & x) { x.setPeriodic(1); }, "setPeriodic(1) on a geometry periodic in 0");
+
+    // A component made periodic behind the back of the basis; the coefficients are trimmed so that only the guard can refuse.
     g.basis().component(1).setPeriodic();
-    CHECK_THROW(g.degreeReduce((short_t)1, (short_t)0), std::runtime_error);
+    g.coefs().conservativeResize(g.basis().size(), gsEigen::NoChange);
     CHECK_THROW(g.degreeIncrease((short_t)1, (short_t)0), std::runtime_error);
-    CHECK_THROW(TG(g.basis(), gsMatrix<real_t>::Zero(1, 2)), std::runtime_error);
+    CHECK_THROW((void)TG(g.basis(), gsMatrix<real_t>::Zero(d.n() * d.n(), 2)), std::runtime_error);
+}
+
+// The one-dimensional geometry reduces its coefficients through the basis: n rows are kept, n+m rows lose the ghost rows when these equal
+// their twins, a ghost row that differs and any other row count throw; a non-periodic basis keeps all rows.
+TEST(tg1_reduceCoefs_periodicDirection)
+{
+    typedef gsTensorBSpline<1, real_t> TG1;
+    const PeriodDesc d = caseC2u(2, 4);
+    const Basis b = convert(d);
+    const gsMatrix<real_t> cn = crvCoefs(d), ex = expandRows(cn, d.n(), d.m());
+
+    // n rows: kept as they are.
+    const TG1 g(b, cn);
+    checkMatClose(g.coefs(), cn, "n rows kept", 0);
+    eq(g.basis().periodicDirection(), 0, "geometry basis periodic direction");
+    eq(b.periodicDirection(), 0, "basis periodic direction");
+
+    // n+m rows: only the ghost rows are dropped, so the geometry is the n-row one.
+    const TG1 gx(b, ex);
+    checkMatClose(gx.coefs(), cn, "n+m rows reduced", 0);
+    checkMatClose(gx.eval(samplePoints(d)), g.eval(samplePoints(d)), "values of the n+m row geometry", 0);
+
+    // A ghost row off its twin and a wrong row count are refused.
+    gsMatrix<real_t> bad = ex;
+    bad(d.n(), 0) += real_t(1e-3);
+    CHECK_THROW((void)TG1(b, bad), std::runtime_error);
+    CHECK_THROW((void)TG1(b, gsMatrix<real_t>::Zero(d.n() + d.m() + 1, 2)), std::runtime_error);
+
+    // A non-periodic basis reports no periodic direction and keeps all rows.
+    const Basis np(stretchedKV(d));
+    eq(np.periodicDirection(), -1, "non-periodic direction");
+    const TG1 gnp(np, gsMatrix<real_t>::Zero(np.size(), 2));
+    eq(gnp.coefs().rows(), np.size(), "non-periodic rows kept");
 }
 
 // refineCoeff of a function crossing the seam inserts knots on both sides of the seam, keeps the n reduced rows and the geometry, for a degree-3

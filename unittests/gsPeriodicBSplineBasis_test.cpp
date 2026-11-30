@@ -582,4 +582,72 @@ TEST(thb_periodic_level_refused)
     eq(ok.size(), flat.size(), "non-periodic level basis");
 }
 
+// The manual-levels constructor of a hierarchical basis refuses a periodic level basis in two and in one dimension, and builds a
+// non-periodic one.
+TEST(thb_manual_levels_periodic_refused)
+{
+    const TB flat(npKnots(), npKnots());
+    CHECK_THROW(gsTHBSplineBasis<2>(makeTB(caseC2u(2, 4), 0), true), std::runtime_error);
+    CHECK_THROW(gsTHBSplineBasis<2>(makeTB(caseC2u(2, 4), 1), true), std::runtime_error);
+    CHECK_THROW(gsTHBSplineBasis<1>(convert(caseC2u(2, 4)), true), std::runtime_error);
+    gsTHBSplineBasis<2> ok(flat, true);
+    eq(ok.size(), flat.size(), "non-periodic manual level basis");
+}
+
+// addLevel refuses a periodic next level and leaves the hierarchy unchanged; a non-periodic next level with the same knots is
+// accepted.  The first level is clamped on [a,b] of the period, whose end points are knots of the periodic level too.
+TEST(thb_addLevel_periodic_refused)
+{
+    const PeriodDesc d = caseC2u(2, 4);
+    const TB flat(KV(d.a, d.b, 0, d.p + 1), npKnots());
+    gsTHBSplineBasis<2> thb(flat, true);
+    const index_t sizeBefore = thb.size();
+    CHECK_THROW(thb.addLevel(makeTB(d, 0)), std::runtime_error);
+    eq(thb.size(), sizeBefore, "size after refused addLevel");
+
+    // The refused level was not stored: the next accepted one becomes level 1.
+    thb.addLevel(flat);
+    eq(thb.tensorLevel(1).isPeriodic(), false, "level 1 after refused and accepted addLevel");
+    eq(thb.tensorLevel(1).size(), flat.size(), "size of level 1");
+}
+
+// Every constructor of a tensor B-spline basis, and of a tensor geometry, throws for two periodic knot vectors or components; a
+// pointer vector handed to the constructor is emptied, since the basis owns (and frees) its components; setPeriodic of the second
+// direction is refused and leaves the basis unchanged.
+TEST(tb_two_periodic_directions_refused)
+{
+    const PeriodDesc d = caseC2u(2, 4);
+    CHECK_THROW((void)TB(convertKV(d), convertKV(d)), std::runtime_error);
+    CHECK_THROW((void)TB(std::vector<KV>{convertKV(d), convertKV(d)}), std::runtime_error);
+    CHECK_THROW((void)TB(new Basis(convertKV(d)), new Basis(convertKV(d))), std::runtime_error);
+
+    std::vector<Basis*> bb{new Basis(convertKV(d)), new Basis(convertKV(d))};
+    CHECK_THROW((void)TB(bb), std::runtime_error);
+    eq(bb.size(), (size_t)0, "pointer vector emptied");
+
+    std::vector<gsBasis<real_t>*> gb{new Basis(convertKV(d)), new Basis(convertKV(d))};
+    CHECK_THROW((void)TB(gb), std::runtime_error);
+    eq(gb.size(), (size_t)0, "gsBasis pointer vector emptied");
+
+    TB tb = makeTB(d, 0);
+    refuse(tb, [](TB & x) { x.setPeriodic(1); }, "setPeriodic(1) on a basis periodic in 0");
+
+    CHECK_THROW((void)TG(convertKV(d), convertKV(d), gsMatrix<real_t>::Zero(d.n() * d.n(), 2)), std::runtime_error);
+}
+
+// A basis made periodic in both directions through its components prints without throwing and names the state, whereas
+// periodicDirection() and the construction of a multi-basis from it throw.
+TEST(tb_two_periodic_components_print_multibasis)
+{
+    const PeriodDesc d = caseC2u(2, 4);
+    TB tb(stretchedKV(d), stretchedKV(d));
+    tb.component(0).setPeriodic();
+    tb.component(1).setPeriodic();
+    std::ostringstream os;
+    CHECK_THROW(tb.periodicDirection(), std::runtime_error);
+    tb.print(os);
+    CHECK(os.str().find("more than one direction") != std::string::npos);
+    CHECK_THROW((void)gsMultiBasis<real_t>(tb), std::runtime_error);
+}
+
 }

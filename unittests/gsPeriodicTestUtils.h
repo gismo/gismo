@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include "gismo_unittest.h"
+
 #include <algorithm>
 #include <functional>
 #include <sstream>

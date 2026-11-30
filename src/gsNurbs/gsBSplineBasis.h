@@ -197,7 +197,7 @@ public:
     /// \a mult_interior (also at the seam), i.e. C^{degree-mult_interior}
     /// continuity, with size() == (interior+1)*mult_interior functions and
     /// numCrossingFunctions() == degree+1-mult_interior.
-    /// Refused with GISMO_ERROR unless u0 < u1, 1 <= mult_interior <= degree and
+    /// Throws std::runtime_error unless u0 < u1, 1 <= mult_interior <= degree and
     /// (interior+1)*mult_interior >= degree+1.
     gsTensorBSplineBasis(const T u0, const T u1, const unsigned interior,
                    const int degree, const unsigned mult_interior=1,

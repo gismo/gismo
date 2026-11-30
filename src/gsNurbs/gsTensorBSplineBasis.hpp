@@ -35,6 +35,9 @@ gsTensorBSplineBasis<d,T>::gsTensorBSplineBasis(std::vector<typename gsTensorBSp
     GISMO_ASSERT( checkVectorPtrCast<Basis_t>(bb), "Invalid vector of basis pointers.");
     GISMO_ENSURE( d == bb.size(), "Wrong d in the constructor of gsTensorBSplineBasis." );
     bb.clear();
+    // The base owns the components from here on; checking after bb.clear()
+    // keeps the caller's vector free of pointers the base frees on a throw.
+    (void)periodicDirection();
 }
 
 template<short_t d, class T>
@@ -43,6 +46,7 @@ gsTensorBSplineBasis<d,T>::gsTensorBSplineBasis(std::vector<gsBasis<T>*> & bb )
 {
     GISMO_ENSURE( d == bb.size(), "Wrong d in the constructor of gsTensorBSplineBasis." );
     bb.clear();
+    (void)periodicDirection();
 }
 
 template<short_t d, class T>
@@ -116,7 +120,7 @@ refine_withCoefs(gsMatrix<T> & coefs,const std::vector< std::vector<T> >& refine
     {
         if (static_cast<int>(i) != pd && refineKnots[i].size()>0)
         {
-            for (unsigned j = 0; j < d; ++j) // strides after the preceding refinements
+            for (short_t j = 0; j < d; ++j) // strides after the preceding refinements
                 strides[j]=this->stride(j);
             gsTensorBoehmRefine(this->component(i).knots(), coefs, i, strides,
                                 refineKnots[i].begin(), refineKnots[i].end(), true);

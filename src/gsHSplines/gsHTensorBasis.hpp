@@ -35,6 +35,7 @@ template<short_t d, class T>
 void gsHTensorBasis<d,T>::addLevel( const gsTensorBSplineBasis<d, T>& next_basis)
 {
     GISMO_ENSURE(m_manualLevels,"Add level only works when m_manualLevels==true");
+    GISMO_ENSURE(!next_basis.isPeriodic(), "Hierarchical splines do not support periodic level bases yet.");
     // Fill the unique indices
     std::vector<std::vector<index_t>> lvlIndices(d);
     const tensorBasis * tb2 = dynamic_cast<const tensorBasis*>(m_bases.back());

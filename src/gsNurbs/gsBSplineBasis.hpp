@@ -419,7 +419,7 @@ void gsTensorBSplineBasis<1,T>::evalSingle_into(index_t i,
         this->active_into(u, act);
         result.setZero(1, u.cols());
         for (index_t c = 0; c < u.cols(); ++c)
-            for (int r = 0; r <= m_p; ++r)
+            for (index_t r = 0; r <= m_p; ++r)
                 if ( act(r,c) == i )
                     result(0,c) += vals(r,c);
         return;
@@ -502,7 +502,7 @@ void gsTensorBSplineBasis<1,T>::evalDerSingle_into(index_t i,
         this->evalAllDers_into(u, n, all);
         this->active_into(u, act);
         for (index_t c = 0; c < u.cols(); ++c)
-            for (int r = 0; r <= m_p; ++r)
+            for (index_t r = 0; r <= m_p; ++r)
                 if ( act(r,c) == i )
                     result(0,c) += all[n](r,c);
         return;
@@ -725,7 +725,7 @@ void gsTensorBSplineBasis<1,T>::derivSingle_into(index_t i,
         this->active_into(u, act);
         result.setZero(1, u.cols());
         for (index_t c = 0; c < u.cols(); ++c)
-            for (int r = 0; r <= m_p; ++r)
+            for (index_t r = 0; r <= m_p; ++r)
                 if ( act(r,c) == i )
                     result(0,c) += vals(r,c);
         return;
@@ -770,9 +770,9 @@ gsTensorBSplineBasis<1,T>::evalAllDersSingle_into(index_t i,
         this->evalAllDers_into(u, nn, all);
         this->active_into(u, act);
         for (index_t c = 0; c < u.cols(); ++c)
-            for (int r = 0; r <= m_p; ++r)
+            for (index_t r = 0; r <= m_p; ++r)
                 if ( act(r,c) == i )
-                    for (int k = 0; k <= nn; ++k)
+                    for (index_t k = 0; k <= nn; ++k)
                         result(k,c) += all[k](r,c);
         return;
     }
@@ -906,7 +906,7 @@ void gsTensorBSplineBasis<1,T>::deriv2Single_into(index_t i, const gsMatrix<T> &
         this->active_into(u, act);
         result.setZero(1, u.cols());
         for (index_t c = 0; c < u.cols(); ++c)
-            for (int r = 0; r <= m_p; ++r)
+            for (index_t r = 0; r <= m_p; ++r)
                 if ( act(r,c) == i )
                     result(0,c) += vals(r,c);
         return;

@@ -27,13 +27,16 @@ template<class T>
 gsMultiBasis<T>::gsMultiBasis( const gsBasis<T> & bb, bool NoRational)
 : m_topology( bb.dim() )
 {
-    if (NoRational)
-        m_bases.push_back( bb.source().clone().release() );
-    else
-        m_bases.push_back( bb.clone().release() );
+    typename gsBasis<T>::uPtr b = NoRational ? bb.source().clone() : bb.clone();
+    // isPeriodic() may throw. It is queried while the clone is held by b,
+    // because a throwing constructor does not run ~gsMultiBasis() to free m_bases.
+    std::vector<short_t> periodicDirs;
+    for (short_t dir = 0; dir != b->dim(); ++dir)
+        if (b->isPeriodic(dir)) periodicDirs.push_back(dir);
+    m_bases.push_back( b.release() );
     m_topology.addBox();
-    for (short_t dir = 0; dir != bb.dim(); ++dir)
-        if (bb.isPeriodic(dir)) m_topology.excludeDirection(0, dir);
+    for (size_t k = 0; k != periodicDirs.size(); ++k)
+        m_topology.excludeDirection(0, periodicDirs[k]);
     m_topology.addAutoBoundaries();
 }
 

@@ -334,7 +334,7 @@ int main(int argc, char * argv[])
 
     const char * variants[] = {"base", "C1", "C2"};
     for (index_t dim = 1; dim <= (with2d ? 2 : 1); ++dim)
-        for (int lin = 0; lin <= (dim == 1 ? 1 : 0); ++lin)
+        for (index_t lin = 0; lin <= (dim == 1 ? 1 : 0); ++lin)
             for (const char * v : variants)
             {
                 if (!withC1 && std::string(v) == "C1")
