@@ -898,7 +898,10 @@ public:
 
     /// @brief If flag is true, tries to convert the basis to periodic
     /// (GISMO_ERROR, leaving the basis unchanged, if the knot vector is
-    /// not suitable); if false, drops the periodic property.
+    /// not suitable); if false, drops the periodic property and keeps the
+    /// raw stretched knots (gsKnotVector::setPeriodic()): the result is
+    /// not clamped, and setPeriodic(true) restores the original basis. A
+    /// clamped open basis and curve come from gsBSpline::setPeriodic(false).
     void setPeriodic(bool flag = true)
     {
         m_knots.setPeriodic(flag);

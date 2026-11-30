@@ -444,10 +444,18 @@ void gsTensorBSpline<d,T>::_alongDirection(short_t dir, Op op)
 }
 
 template<short_t d, class T>
-void gsTensorBSpline<d,T>::setPeriodic( int dir )
+void gsTensorBSpline<d,T>::setPeriodic( int dir, bool flag )
 {
     GISMO_ENSURE( dir >= 0 && dir < static_cast<int>(d),
                   "gsTensorBSpline::setPeriodic: invalid direction "<< dir );
+    if (!flag)
+    {
+        // The clamp is linear in the coefficient rows, so applying the 1D
+        // unwrap to every iso-curve along dir clamps the tensor patch.
+        if (knots(dir).isPeriodic())
+            _alongDirection(static_cast<short_t>(dir), [](gsBSpline<T> & c){ c.setPeriodic(false); });
+        return;
+    }
     if (knots(dir).isPeriodic())
         return;
     GISMO_ENSURE( -1 == _periodicDir(),

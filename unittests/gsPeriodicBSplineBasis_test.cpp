@@ -298,6 +298,26 @@ TEST(basis_twin_and_coefs_helpers)
     checkMatClose(trimmed, reduced, "trimCoefs");
 }
 
+// Basis-level setPeriodic(false) only drops the flag: the knots stay the raw stretched knots (not clamped), the basis has n+m functions, and
+// setPeriodic(true) restores the original periodic basis.
+TEST(basis_unwrap_keeps_stretched_knots)
+{
+    const PeriodDesc cases[] = {caseC2u(2, 4), caseC3n(), caseE2()};
+    for (index_t i = 0; i != 3; ++i)
+    {
+        const PeriodDesc & d = cases[i];
+        const Basis orig = convert(d);
+        Basis b(orig);
+        b.setPeriodic(false);
+        eq(b.isPeriodic(), false, d.tag + " unwrapped flag");
+        eq(b.size(), d.n() + d.m(), d.tag + " unwrapped size");
+        eq(b.knots().isOpen(), false, d.tag + " unwrapped is not clamped");
+        checkKnots(knotsOf(b.knots()), stretchedKnots(d), d.scale(), d.tag + " unwrapped knots");
+        b.setPeriodic(true);
+        eq(sameState(b, orig), true, d.tag + " round trip restores the basis");
+    }
+}
+
 // Each refinement or degree operation gives the periodic basis of the expected description (sizes, ghost knots, values against folded R1);
 // seam knots, far knots, multiplicity above p+1 and operations leaving no valid periodic space throw and leave the basis unchanged.  Also: hand-computed
 // ghost knots after inserting .25 (insertKnot and direct knot edit); reverse() reflects domain and functions: function j at u is R1 function (m-1-j)

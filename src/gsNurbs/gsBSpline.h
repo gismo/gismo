@@ -60,7 +60,9 @@ namespace gismo
        row n+j equals row j within 100 eps max|coefs|, then compressed to n
        rows. Any other row count is refused.
 
-    setPeriodic(false) unwraps exactly onto the stretched knots.
+    setPeriodic(false) gives the same curve as an open (clamped) curve with
+    n+m rows on (p+1)*a, s_mu..s_{n-1}, (p+1)*b, by exact knot insertion at
+    a and b.
 
     Exact operations: knot insertion, degreeElevate() (exact in exact
     arithmetic) and reverse() (keeps [a,b], c'_j = c_{(m-1-j) mod n}).
@@ -410,9 +412,16 @@ public:
     /// within 100*eps*max|coef|, otherwise GISMO_ERROR. A refused
     /// conversion leaves the curve unchanged. No-op if already periodic.
     ///
-    /// flag == false: exact unwrapping onto the stretched knots with the
-    /// n+m expanded rows (c_{i mod n} for stretched function i), the same
-    /// curve in a non-periodic basis. No-op if not periodic.
+    /// flag == false: the same curve as an open (clamped) curve with n+m
+    /// coefficient rows on the knots (p+1)*a, s_mu..s_{n-1}, (p+1)*b, where
+    /// s_mu..s_{n-1} are the period knots after the seam. The curve is
+    /// unwrapped onto the stretched knots (n+m rows c_{i mod n}), the
+    /// multiplicity of a and of b is raised to p+1 by exact knot insertion
+    /// (m copies each, Boehm), and the m outer functions at either end,
+    /// which vanish on [a,b], are dropped. Cost O((n+m) p cols). A later
+    /// setPeriodic(true) takes the clamped route (seam multiplicity p,
+    /// m = 1), see gsKnotVector::setPeriodic(). Unchanged on exception.
+    /// No-op if not periodic.
     void setPeriodic(bool flag = true)
     {
         if( flag == this->basis().isPeriodic() )
@@ -428,10 +437,28 @@ public:
         }
         else
         {
+            const index_t m = this->basis().numCrossingFunctions();
+            const T a = domainStart();
+            const T b = domainEnd();
+
             gsMatrix<T> c = m_coefs;
             this->basis().expandCoefs(c);
-            this->basis().setPeriodic(false);
-            m_coefs.swap(c);
+            KnotVectorType kv = this->basis().knots();
+            kv.setPeriodic(false);
+            Basis nb(give(kv));
+
+            // Boehm refinement of the stretched basis; a and b are the
+            // domain ends, so knots[p] == a holds and the values are sorted.
+            std::vector<T> ins(m, a);
+            ins.insert(ins.end(), m, b);
+            nb.refine_withCoefs(c, ins);
+
+            nb.knots().trimLeft(m);
+            nb.knots().trimRight(m);
+            gsMatrix<T> cc = c.middleRows(m, c.rows() - 2*m);
+
+            this->basis().swap(nb);
+            m_coefs.swap(cc);
         }
     }
 

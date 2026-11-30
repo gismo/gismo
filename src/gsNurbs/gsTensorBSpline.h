@@ -42,7 +42,8 @@ void constructCoefsForSlice(index_t dir_fixed, const index_t index,
     A patch whose basis is periodic in direction pd stores n reduced
     coefficient slices in pd (see gsKnotVector for the notation). That is
     exactly \c basis().size() rows (I3), before and after every operation.
-    setPeriodic(dir) compresses n+m ghost slices to n.
+    setPeriodic(dir) compresses n+m ghost slices to n; setPeriodic(dir, false)
+    unwraps and clamps the periodic direction (see gsBSpline::setPeriodic).
 
     Operations along pd reshape the coefficients along pd, apply the 1D
     gsBSpline operation, and commit only on success, so a refusal leaves the
@@ -291,17 +292,25 @@ public:
     /// this patch
     void setFurthestCorner(gsMatrix<T> const &v);
     
-    /// @brief Makes the geometry periodic in direction \a dir.
+    /// @brief Makes the geometry periodic in direction \a dir (\a flag true)
+    /// or leaves periodicity (\a flag false).
     ///
-    /// The coefficients are given with n+m slices in \a dir (m = number of
-    /// crossing functions) and are compressed to the n slices of the reduced
-    /// storage, which every operation of a periodic geometry keeps. Ghost
-    /// slice n+j must equal its twin slice j (the tolerance is that of
-    /// gsBSpline::setPeriodic). Nothing happens if \a dir is already periodic.
-    /// Refused (GISMO_ENSURE, geometry unchanged) for \a dir out of range, if
-    /// another direction is periodic, if the knots do not admit a periodic
-    /// basis, or if a ghost slice differs from its twin.
-    void setPeriodic( int dir );
+    /// flag == true: the coefficients are given with n+m slices in \a dir
+    /// (m = number of crossing functions) and are compressed to the n slices
+    /// of the reduced storage, which every operation of a periodic geometry
+    /// keeps. Ghost slice n+j must equal its twin slice j (the tolerance is
+    /// that of gsBSpline::setPeriodic). Nothing happens if \a dir is already
+    /// periodic. Refused (GISMO_ENSURE, geometry unchanged) if another
+    /// direction is periodic, if the knots do not admit a periodic basis, or
+    /// if a ghost slice differs from its twin.
+    ///
+    /// flag == false: direction \a dir becomes an open (clamped) direction
+    /// with n+m slices, the geometry being unchanged (see
+    /// gsBSpline::setPeriodic); other directions are untouched. Nothing
+    /// happens if \a dir is not periodic.
+    ///
+    /// Refused (GISMO_ENSURE) for \a dir out of range.
+    void setPeriodic( int dir, bool flag = true );
     
     /// Returns a local representation of the geometry in the cell
     /// containing the point \a u

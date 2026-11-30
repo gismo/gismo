@@ -223,6 +223,42 @@ memory::unique_ptr<T> readText(const std::string & text, const std::string & nam
     return readBack<T>(path);
 }
 
+/// Knots of the clamped unwrapped curve of d: (p+1)*a, the period knots after the seam, (p+1)*b.
+std::vector<real_t> clampedKnots(PD d)
+{
+    std::vector<real_t> t;
+    pushMult(t, d.a, d.p + 1);
+    t.insert(t.end(), d.s.begin() + d.mu(), d.s.end());
+    pushMult(t, d.b, d.p + 1);
+    return t;
+}
+
+/// samplePoints(d) followed by 50 uniform points of [a,b].
+gsMatrix<real_t> clampPoints(PD d)
+{
+    const gsMatrix<real_t> P = samplePoints(d), G = gsPointGrid<real_t>(d.a, d.b, 50);
+    gsMatrix<real_t> U(1, P.cols() + G.cols());
+    U << P, G;
+    return U;
+}
+
+/// g.setPeriodic(restore) either gives a periodic geometry with the values v0 at U, or throws std::runtime_error
+/// and leaves g as it was.  Returns true if periodicity was restored.
+template<class G, class F>
+bool restoreOrRefuse(G & g, F restore, const gsMatrix<real_t> & U, const gsMatrix<real_t> & v0, const std::string & w)
+{
+    const G before(g);
+    try { restore(g); }
+    catch (std::runtime_error &)
+    {
+        if (!sameState(before, g)) fail(w + ": a refused setPeriodic(true) changed the geometry");
+        return false;
+    }
+    eq(g.basis().isPeriodic(), true, w + " restored periodic");
+    checkMatClose(g.eval(U), v0, w + " restored values");
+    return true;
+}
+
 } // namespace
 
 SUITE(gsPeriodicBSpline_test)
@@ -818,6 +854,89 @@ TEST(refineCoeff_seam_crossing)
     checkSeamRefineCoeff(c, 0, samplePoints(d), d.a, d.b, d.L() / d.n(), "curve");
     TG g = makeTG(d, 0, tgCoefs(d, 0));
     checkSeamRefineCoeff(g, 0, tgPoints(d, 0), d.a, d.b, d.L() / d.n(), "tensor D0");
+}
+
+// setPeriodic(false) on a periodic curve gives the clamped open curve: n+m rows on (p+1)*a, period knots after the seam, (p+1)*b, the same values
+// at the sample points and a 50-point grid, first and last control point equal to the old C(a); a second call changes nothing.  The clamped curve
+// then refines uniformly and by an inserted knot next to b with unchanged values, and setPeriodic(true) gives back the periodic curve with the same values.
+TEST(crv_unperiodic_clamps)
+{
+    const PeriodDesc cases[] = {caseC2u(2, 4), caseC3n(), caseC4i(), caseE2(), caseC1k(2, 4)};
+    for (index_t i = 0; i != 5; ++i)
+    {
+        const PeriodDesc & d = cases[i];
+        const gsMatrix<real_t> U = clampPoints(d);
+        Crv c = makeCurve(d, crvCoefs(d));
+        const gsMatrix<real_t> v0 = c.eval(U), endA = c.eval(pointMat(d.a)).transpose();
+
+        // Unwrap and clamp: flag, knots, row count, domain, values and end control points.
+        c.setPeriodic(false);
+        eq(c.isPeriodic(), false, d.tag + " unwrapped flag");
+        eq(c.basis().knots().isOpen(), true, d.tag + " clamped");
+        eq(c.coefs().rows(), d.n() + d.m(), d.tag + " rows");
+        checkKnots(knotsOf(c.knots()), clampedKnots(d), d.scale(), d.tag + " clamped knots");
+        checkNear(c.domainStart(), d.a, d.scale(), d.tag + " domain start");
+        checkNear(c.domainEnd(), d.b, d.scale(), d.tag + " domain end");
+        checkMatClose(c.eval(U), v0, d.tag + " unwrapped values");
+        checkMatClose(c.coefs().topRows(1), endA, d.tag + " first control point");
+        checkMatClose(c.coefs().bottomRows(1), endA, d.tag + " last control point");
+        const Crv once(c);
+        c.setPeriodic(false);
+        eq(sameState(once, c), true, d.tag + " second unwrap is a no-op");
+
+        // The clamped curve refines and the periodic curve is recovered.
+        Crv r(c);
+        r.uniformRefine();
+        checkMatClose(r.eval(U), v0, d.tag + " refined values");
+        eq(restoreOrRefuse(r, [](Crv & g) { g.setPeriodic(true); }, U, v0, d.tag + " refined"), true, d.tag + " refined restored");
+        Crv k(c);
+        k.insertKnot(d.b - d.L() / 64);
+        checkMatClose(k.eval(U), v0, d.tag + " inserted values");
+        eq(restoreOrRefuse(k, [](Crv & g) { g.setPeriodic(true); }, U, v0, d.tag + " inserted"), true, d.tag + " inserted restored");
+        eq(restoreOrRefuse(c, [](Crv & g) { g.setPeriodic(true); }, U, v0, d.tag + " plain"), true, d.tag + " plain restored");
+    }
+}
+
+// The same for a tensor patch periodic in direction 0 or 1: setPeriodic(dir, false) clamps that direction (n+m slices), leaves the other
+// direction's knots alone and keeps the values; the clamped patch refines uniformly and setPeriodic(dir) gives back the periodic patch.
+// On a non-periodic direction the call changes nothing and a direction out of range throws.
+TEST(tg_unperiodic_clamps)
+{
+    const PeriodDesc cases[] = {caseC2u(2, 4), caseE2()};
+    for (index_t i = 0; i != 2; ++i)
+    for (index_t id = 0; id != 2; ++id)
+    {
+        const int dir = static_cast<int>(id);
+        const PeriodDesc & d = cases[i];
+        const std::string w = d.tag + " D" + std::to_string(dir);
+        const gsMatrix<real_t> U = tgPoints(d, dir);
+        TG g = makeTG(d, dir, tgCoefs(d, dir));
+        const gsMatrix<real_t> v0 = g.eval(U);
+
+        // Unwrap and clamp the periodic direction only.
+        g.setPeriodic(dir, false);
+        eq(g.basis().periodicDirection(), -1, w + " unwrapped direction");
+        eq(g.knots(dir).isOpen(), true, w + " clamped");
+        checkKnots(knotsOf(g.knots(dir)), clampedKnots(d), d.scale(), w + " clamped knots");
+        checkKnots(knotsOf(g.knots(1 - dir)), knotsOf(npKnots()), 1, w + " other direction knots");
+        eq(g.coefs().rows(), (d.n() + d.m()) * NNP, w + " coefficient rows");
+        checkMatClose(g.eval(U), v0, w + " unwrapped values");
+
+        // No-ops and refusals.
+        const TG once(g);
+        g.setPeriodic(dir, false);
+        g.setPeriodic(1 - dir, false);
+        eq(sameState(once, g), true, w + " unwrap of a non-periodic direction is a no-op");
+        CHECK_THROW(g.setPeriodic(2, false), std::runtime_error);
+        CHECK_THROW(g.setPeriodic(-1, false), std::runtime_error);
+
+        // Refinement and conversion back.
+        TG r(g);
+        r.uniformRefine();
+        checkMatClose(r.eval(U), v0, w + " refined values");
+        eq(restoreOrRefuse(r, [=](TG & t) { t.setPeriodic(dir); }, U, v0, w + " refined"), true, w + " refined restored");
+        eq(restoreOrRefuse(g, [=](TG & t) { t.setPeriodic(dir); }, U, v0, w + " plain"), true, w + " plain restored");
+    }
 }
 
 }
