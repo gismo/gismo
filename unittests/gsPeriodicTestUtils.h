@@ -190,7 +190,11 @@ inline gsMatrix<real_t> denseEval(const gsBasis<real_t> & B, const gsMatrix<real
     if (0 == der) B.eval_into(u, vals);
     else if (1 == der) B.deriv_into(u, vals);
     else if (2 == der) B.deriv2_into(u, vals);
-    else { B.evalAllDers_into(u, der, all); vals = all[der]; }
+    else
+    {
+        B.evalAllDers_into(u, der, all);
+        vals = all[der];
+    }
     B.active_into(u, act);
     gsMatrix<real_t> out = gsMatrix<real_t>::Zero(nRows, u.cols());
     for (index_t c = 0; c != act.cols(); ++c)

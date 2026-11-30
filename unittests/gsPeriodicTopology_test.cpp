@@ -18,6 +18,9 @@
 
 using namespace gismo::periodic_test;
 
+SUITE(gsPeriodicTopology_test)
+{
+
 namespace {
 
 typedef gsMultiPatch<real_t> MP;
@@ -134,9 +137,6 @@ real_t poissonError(const MP & mp, index_t nref)
 
 } // namespace
 
-SUITE(gsPeriodicTopology_test)
-{
-
 // isPeriodic(dir) is true exactly in the periodic direction.  A periodic cylinder has only its clamped sides as boundaries, no interface,
 // and excludes its periodic sides (also after computeTopology and with explicit lists, which drop the periodic sides).
 TEST(topo_multipatch_construction)
@@ -144,17 +144,22 @@ TEST(topo_multipatch_construction)
     const PeriodDesc d = caseC2u(2, 4);
     const TB t0 = makeTB(d, 0), t1 = makeTB(d, 1), flat(npKnots(), npKnots());
     const gsBasis<real_t> * b[] = {&t0, &t1, &flat};
+    // Rows: the bases periodic in direction 0, periodic in direction 1 and non-periodic; columns: the directions.
     const bool expected[3][2] = {{true, false}, {false, true}, {false, false}};
     for (index_t i = 0; i != 3; ++i)
         for (index_t dir = 0; dir != 2; ++dir)
             eq(b[i]->isPeriodic(dir), expected[i][dir], "basis " + std::to_string(i) + " direction " + std::to_string(dir));
     eq(static_cast<const gsBasis<real_t> &>(convert(d)).isPeriodic(0), true, "1D basis");
+    // Constructor: the clamped sides south and north are the 2 boundaries, west and east are the 2 excluded sides, and there is no
+    // interface; computeTopology must give the same counts.
     MP mp(cyl(0));
     checkCounts(mp, 2, 0, 2, "constructor");
     eq(mp.isBoundary(0, boxSide(boundary::south)) && mp.isBoundary(0, boxSide(boundary::north)), true, "clamped sides are boundaries");
     eq(mp.isBoundary(0, boxSide(boundary::west)) || mp.isBoundary(0, boxSide(boundary::east)), false, "periodic sides are no boundaries");
     mp.computeTopology();
     checkCounts(mp, 2, 0, 2, "computeTopology");
+    // Explicit lists name the periodic sides west and east as a boundary and as a self-interface on purpose; the constructor must
+    // drop them and leave the 2 clamped boundaries and the 2 excluded sides.
     MP::PatchContainer pc;
     pc.push_back(cyl(0).clone().release());
     std::vector<patchSide> bnd;
@@ -169,6 +174,7 @@ TEST(topo_multipatch_construction)
 // added closed, and copy, move, assignment, swap and clearing.
 TEST(topo_multipatch_changes)
 {
+    // setPatch: after resize, replacing a flat patch by a cylinder and back, and filling two slots; each periodic patch excludes 2 sides.
     MP mr;
     mr.addPatch(flatPatch());
     mr.resize(2);
@@ -180,6 +186,7 @@ TEST(topo_multipatch_changes)
     mr.setPatch(1, cyl(0).clone());
     mr.setPatch(0, cyl(0).clone());
     eq(mr.nExcluded(), 4, "two cylinders");
+    // removePatch: removing the cylinder must not leave its excluded sides behind; the flat patch keeps its 4 boundaries.
     MP rp;
     rp.addPatch(flatPatch());
     rp.addPatch(cyl(5));
@@ -187,21 +194,25 @@ TEST(topo_multipatch_changes)
     rp.computeTopology();
     eq(rp.nExcluded() + rp.excludedSides().size(), 0, "removePatch leaves no excluded side");
     eq(rp.nBoundary(), 4, "removePatch boundaries of the flat patch");
+    // setPeriodic on a patch that was added in its stored n+m-slice (non-periodic) form: after computeTopology its periodic sides are excluded.
     const PeriodDesc d = caseC2u(2, 4);
     MP mc;
     mc.addPatch(TG(stretchedKV(d), npKnots(), expandTG(cyl(0).coefs(), d, 0)));
     static_cast<TG &>(mc.patch(0)).setPeriodic(0);
     mc.computeTopology();
     checkCounts(mc, 2, 0, 2, "setPeriodic then computeTopology");
+    // swap: the excluded sides travel with their patches.
     MP a(cyl(0)), b(flatPatch());
     a.swap(b);
     eq(a.nExcluded(), 0, "swap, flat patch");
     eq(b.nExcluded(), 2, "swap, cylinder");
+    // Copy, move and assignment of the cylinder multipatch carry the 2 excluded sides.
     const MP copied(b);
     MP src(cyl(0)), assigned;
     const MP moved(give(src));
     assigned = b;
     eq(copied.nExcluded() == 2 && moved.nExcluded() == 2 && assigned.nExcluded() == 2, true, "copy, move, assignment");
+    // Clearing: clearTopology drops boundaries and interfaces but keeps the exclusions; clearAll drops those too.
     gsBoxTopology t = b.topology();
     t.clearTopology();
     checkCounts(t, 0, 0, 2, "clearTopology", false);
@@ -213,12 +224,14 @@ TEST(topo_multipatch_changes)
 // map takes points of one patch to the same points of the other.
 TEST(topo_stacked_cylinders)
 {
+    // Topology: of the 4 clamped sides 2 are boundaries and 2 form the interface; the 4 periodic sides are excluded.
     MP mp;
     mp.addPatch(cyl(0));
     mp.addPatch(cyl(1));
     mp.computeTopology();
     checkCounts(mp, 2, 1, 4, "stacked cylinders");
     if (1 != mp.nInterfaces()) return;
+    // Interface map: a point on the first side at parameter ts[i] along the interface maps to the same physical point on the second side.
     const boundaryInterface bi = mp.interfaces()[0];
     const gsGeometry<real_t> & g1 = mp.patch(bi.first().patch), & g2 = mp.patch(bi.second().patch);
     const gsAffineFunction<real_t> af(bi.dirMap(), bi.dirOrientation(), g1.support(), g2.support());
@@ -238,6 +251,7 @@ TEST(topo_multibasis)
 {
     const TB tb = makeTB(caseC2u(2, 4), 0), flat(npKnots(), npKnots());
     checkCounts(MB(tb).topology(), 2, 0, 2, "from a basis");
+    // addBasis: the two periodic bases exclude their west and east sides, the flat one excludes none (the topology is not yet complete).
     MB mb;
     mb.addBasis(tb.clone());
     mb.addBasis(tb.clone().release());
@@ -247,6 +261,7 @@ TEST(topo_multibasis)
        excl(mb.topology(), 1, boundary::west) && excl(mb.topology(), 1, boundary::east), true, "periodic sides excluded");
     eq(excl(mb.topology(), 2, boundary::west) || excl(mb.topology(), 2, boundary::east) ||
        excl(mb.topology(), 2, boundary::south) || excl(mb.topology(), 2, boundary::north), false, "flat basis has none");
+    // A stale topology: t4 has all four sides as boundaries; `stale` has direction 0 excluded, which a flat basis must not inherit.
     gsBoxTopology t4(2, 1), stale(2, 1);
     t4.addAutoBoundaries();
     stale.excludeDirection(0, 0);
@@ -255,6 +270,8 @@ TEST(topo_multibasis)
     MB::BasisContainer bc(1, tb.clone().release()), bl(1, tb.clone().release()), fb(1, flat.clone().release());
     checkCounts(MB(bc, t4).topology(), 2, 0, 2, "basis list with a topology");
     eq(MB(fb, stale).topology().nExcluded(), 0, "stale excluded sides of a flat basis");
+    // Explicit lists naming the periodic side west as a boundary and west-east as an interface: the periodic sides are dropped from
+    // both lists, north stays a boundary.
     std::vector<patchSide> bnd;
     bnd.push_back(patchSide(0, boundary::west));
     bnd.push_back(patchSide(0, boundary::north));
@@ -263,14 +280,17 @@ TEST(topo_multibasis)
     const MB listed(bl, bnd, ifc);
     checkCounts(listed.topology(), 1, 0, 2, "basis list with explicit lists", false);
     eq(listed.topology().isBoundary(patchSide(0, boundary::north)), true, "north kept as boundary");
+    // A multipatch of the cylinder and a multipatch holding a periodic curve (1D: its two ends are the 2 excluded sides) give the same counts.
     const MP cylinder(cyl(0)), curve(makeCurve(caseC2u(2, 4), crvCoefs(caseC2u(2, 4))));
     checkCounts(MB(cylinder).topology(), 2, 0, 2, "from a multipatch");
     checkCounts(curve, 0, 0, 2, "curve");
 }
 
-// A NURBS basis over a periodic tensor basis reports the periodic direction, and a NURBS cylinder has no boundary or interface on its periodic sides.
+// A NURBS basis over a periodic tensor basis reports the periodic direction, and a NURBS cylinder has no boundary or interface on its periodic
+// sides.  With unit weights the NURBS cylinder is the B-spline cylinder: its values equal those of the B-spline geometry on a point grid.
 TEST(topo_nurbs_periodic)
 {
+    // Basis: the NURBS basis reports exactly the direction of the underlying periodic tensor basis as periodic.
     const PeriodDesc d = caseC2u(2, 4);
     for (index_t dir = 0; dir != 2; ++dir)
     {
@@ -278,11 +298,16 @@ TEST(topo_nurbs_periodic)
         eq(nb.isPeriodic(dir), true, "periodic direction " + std::to_string(dir));
         eq(nb.isPeriodic(1 - dir), false, "clamped direction " + std::to_string(1 - dir));
     }
+    // Geometry: the NURBS cylinder over the cylinder's basis (all weights one) has the same topology as the B-spline cylinder c.
     const TG c = cyl(0);
     const gsTensorNurbs<2, real_t> g(gsTensorNurbsBasis<2, real_t>(c.basis()), c.coefs());
     MP mp(g);
     checkCounts(mp, 2, 0, 2, "NURBS cylinder");
     eq(mp.isBoundary(0, boxSide(boundary::west)) || mp.isBoundary(0, boxSide(boundary::east)), false, "periodic sides are no boundaries");
+    // With unit weights the denominator of the rational basis is the sum of the B-spline basis functions, which is 1, so g and c
+    // coincide.  The grid includes both ends of the periodic direction.
+    const gsMatrix<real_t> U = gsPointGrid(c.support(), 200);
+    checkMatClose(g.eval(U), c.eval(U), "NURBS cylinder with unit weights");
 }
 
 // Across an interface of two annuli the coupled control points coincide, from either side, whether the angle of the second patch is
@@ -298,7 +323,12 @@ TEST(topo_matchwith_reversed_periodic)
             const std::string w = ds[id].tag + (reversed ? " reversed" : " aligned");
             const MP mp = twoAnnuli(ds[id], reversed);
             eq(static_cast<const TB &>(mp.patch(0).basis()).component(0).numCrossingFunctions(), expectedM[id], w + " crossing functions");
-            if (1 != mp.nInterfaces()) { eq(mp.nInterfaces(), 1, w + " interfaces"); continue; }
+            if (1 != mp.nInterfaces())
+            {
+                eq(mp.nInterfaces(), 1, w + " interfaces");
+                continue;
+            }
+            // The two sides of the interface: the coupled control points seen from patch 0 and, with the interface reversed, from patch 1.
             checkCoupled(mp, mp.interfaces()[0], ds[id].n(), w + ", from patch 0");
             checkCoupled(mp, boundaryInterface(patchSide(1, boundary::south), patchSide(0, boundary::north), !reversed),
                          ds[id].n(), w + ", from patch 1");

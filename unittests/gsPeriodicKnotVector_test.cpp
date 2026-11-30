@@ -26,6 +26,9 @@
 
 using namespace gismo::periodic_test;
 
+SUITE(gsPeriodicKnotVector_test)
+{
+
 namespace {
 
 typedef std::function<void(KV &)> KOp;
@@ -252,6 +255,7 @@ void sweepRemove(const KV & base, PD d, const std::string & w)
             [&](real_t c) { return math::abs(c - r) <= TOL_KNOT * d.scale(); });
         if (twin == cand.end())
             fail(who + ": twin is no period knot");
+        // Exact comparison: *twin is an element of cand, which holds d.a and d.b themselves.
         else if (*twin == d.a || *twin == d.b)
             refuse(kv, [=](KV & k) { k.remove(k.ubegin() + i, 1); }, who);
         else
@@ -302,9 +306,6 @@ KV periodicFromRaw(const std::vector<real_t> & k, short_t p)
 
 } // namespace
 
-SUITE(gsPeriodicKnotVector_test)
-{
-
 // setPeriodic (both overloads, repeated, unwrapped and rewrapped) gives the stretched knots of every constructible description and of
 // the from-scratch uniform family; the clamped conversion has n = N+p-1 functions and m = 1.
 TEST(kv_convert)
@@ -312,6 +313,7 @@ TEST(kv_convert)
     std::vector<PeriodDesc> cases = constructibleCases(), c1c = uniformCases(true);
     cases.insert(cases.end(), c1c.begin(), c1c.end());
     cases.push_back(caseC1c(3, 4, 2));
+    // Per case: both setPeriodic overloads on the raw stretched vector must give the vector of the description d; then unwrap and rewrap.
     for (size_t i = 0; i != cases.size(); ++i)
     {
         const PeriodDesc & d = cases[i];
@@ -323,14 +325,18 @@ TEST(kv_convert)
         checkKv(kv, d, d.tag + " setPeriodic(true)");
         const std::vector<real_t> knots = knotsOf(kv);
         kv.setPeriodic(true);
+        // Exact comparison: kv is compared with its own earlier copy, and a second setPeriodic returns early without touching the knots.
         eq(knotsOf(kv) == knots, true, d.tag + " knots unchanged by a second setPeriodic");
         kv.setPeriodic(false);
         eq(kv.isPeriodic(), false, d.tag + " flag after unwrap");
         eq(kv.numCrossingFunctions(), 0, d.tag + " crossing functions after unwrap");
+        // Exact comparison: setPeriodic(false) only drops the flag, and the conversion stored s[r] + q*L with q in {-1,0,1}, the same
+        // formula on the same operands as stretchedKnots.
         eq(kv == stretchedKV(d), true, d.tag + " unwrapped equals the raw stretched vector");
         kv.setPeriodic(true);
         checkKv(kv, d, d.tag + " rewrapped");
     }
+    // Clamped knots with N spans: the p+1 copies of a become p, hence m = 1 and n = N+p-1.
     const std::vector<PeriodDesc> c1k = c1kCases();
     for (size_t i = 0; i != c1k.size(); ++i)
     {
@@ -348,13 +354,18 @@ TEST(kv_convert)
 TEST(kv_setPeriodic_refused_and_tolerance)
 {
     std::vector<std::pair<std::string, KV> > bad;
+    // C3x: the ghost knots are not translates of the period knots by L.
     bad.push_back(std::make_pair("C3x", KV(std::vector<real_t>{-1.5, -.5, 0, .5, 1.5, 2, 3, 3.5, 4, 4.5, 5.5}, 2)));
+    // S31: the seam knot has multiplicity 2 at a and 1 at b.
     bad.push_back(std::make_pair("S31", KV(std::vector<real_t>{-1, 0, 0, 1, 2, 3, 4, 5, 6}, 2)));
+    // C1kP3N1, C5a, C5b and C2uP4N4 have n < p+1 periodic functions.
     bad.push_back(std::make_pair("C1kP3N1", KV(real_t(0), real_t(1), 0u, 4, 1, 3)));
     bad.push_back(std::make_pair("C5a", stretchedKV(caseC5a())));
     bad.push_back(std::make_pair("C5b", stretchedKV(caseC5b())));
     bad.push_back(std::make_pair("C2uP4N4", stretchedKV(caseC2u(4, 4))));
     for (size_t i = 0; i != bad.size(); ++i) refuse(bad[i].second, [](KV & k) { k.setPeriodic(true); }, bad[i].first);
+    // Period [1e6, 1e6+1]: the seam tolerance 100 eps * 1e6 is 2.2e-8 in double, so a first-knot offset of 1e-9 lies below it (the knot is
+    // regenerated), 1e-7 and 1e-4 lie above it (refused).
     std::vector<real_t> s;
     for (index_t i = 0; i != 4; ++i) s.push_back(1e6 + real_t(i) / 4);
     const PeriodDesc e6 = mkDesc("E6", 2, 1e6, 1e6 + 1, s);
@@ -364,9 +375,14 @@ TEST(kv_setPeriodic_refused_and_tolerance)
         std::vector<real_t> t = stretchedKnots(e6);
         t[0] += offsets[i];
         KV kv(t, 2);
-        if (0 == i) { kv.setPeriodic(true); checkKv(kv, e6, "delta 1e-9"); }
+        if (0 == i)
+        {
+            kv.setPeriodic(true);
+            checkKv(kv, e6, "delta 1e-9");
+        }
         else refuse(kv, [](KV & k) { k.setPeriodic(true); }, "delta " + std::to_string(offsets[i]));
     }
+    // Clamped knots at non-dyadic ends: m = 1; nextafter(b) lies within the seam tolerance of b, so inserting it is refused.
     const real_t a = -7.312715117751976, b = 1.1631479142509775, mid = (a + b) / 2;
     KV kv = periodicFromRaw({a, a, a, mid, b, b, b}, 2);
     eq(kv.periodicSize(), 3, "random clamped periodic size");
@@ -382,8 +398,10 @@ TEST(kv_setPeriodic_refused_and_tolerance)
 // constructible is refused instead.  coarsen(1,1) also returns the removed knots.
 TEST(kv_ops_accepted)
 {
+    // The mutation table: each row is checked against the description algebra by runRow.
     const std::vector<Row> rows = acceptedRows();
     for (size_t i = 0; i != rows.size(); ++i) runRow(rows[i]);
+    // coarsen(1,1) must return the knots that the coarsened description lacks, i.e. the set difference of the two descriptions' knots.
     std::vector<PeriodDesc> cases = fourCases();
     cases.push_back(caseC2u(2, 8));
     for (size_t i = 0; i != cases.size(); ++i)
@@ -415,6 +433,7 @@ TEST(kv_remove_every_iterator)
 // values beyond them, even though a knot of the vector lies there; the right ghost of the near-a knot still raises its multiplicity.
 TEST(kv_near_seam_knot_shifted_values)
 {
+    // eps = 1e-15 is a few ulps of 1 and lies inside the seam tolerance 100 eps = 2.2e-14 of the unit period.
     const real_t eps = 1e-15;
     KV nearA = periodicFromRaw({0, 0, 0, eps, .5, 1, 1, 1}, 2), nearB = periodicFromRaw({0, 0, 0, .5, 1 - eps, 1, 1, 1}, 2);
     refuse(nearA, [](KV & k) { k.insert(real_t(-1)); }, "near a: insert a-L");
@@ -472,6 +491,7 @@ TEST(kv_degenerate_and_refused)
 {
     KV kv = periodicFromRaw({0, 0, 0, .1, .5, .9, 1, 1, 1}, 2);
     const KV s0 = kv;
+    // Multiplicity 0 inserts nothing, even for the seam knots 0 and 1 and the far value 7.
     const real_t xs[] = {0, 1, 7};
     for (index_t i = 0; i != 3; ++i)
     {
@@ -480,12 +500,15 @@ TEST(kv_degenerate_and_refused)
     }
     kv.insert(std::vector<real_t>(), 0);
     eq(sameState(s0, kv), true, "insert of an empty list");
+    // A negative multiplicity is refused for a seam value (0) and for an interior one (.3).
     for (index_t i = 0; i != 2; ++i)
         refuse(kv, [=](KV & k) { k.insert(std::vector<real_t>(1, i * real_t(0.3)), -1); }, "insert multiplicity -1");
+    // .25 is no knot of C3n, so there is nothing to remove.
     KV c3 = convertKV(caseC3n());
     const KV c0 = c3;
     c3.remove(real_t(.25), 1);
     eq(sameState(c0, c3), true, "remove of a value that is no knot");
+    // The refused rows: seam, far and near-seam values, atomic lists and raw surgery, each leaving the vector unchanged.
     const std::vector<Row> rows = refusedRows();
     for (size_t i = 0; i != rows.size(); ++i) runRow(rows[i]);
 }
@@ -497,6 +520,7 @@ TEST(kv_ghost_twin_insert_remove)
 {
     const PeriodDesc d = caseND();
     const std::vector<real_t> t = stretchedKnots(d);
+    // The two left and the two right ghost knots of caseND: t[0], t[1], t[10], t[11].
     const index_t ghosts[] = {0, 1, d.n() + d.p + 1, d.n() + d.p + 2};
     for (index_t i = 0; i != 4; ++i)
     {
@@ -529,18 +553,23 @@ TEST(kv_uniform_refinement_knots_periodic)
             const PeriodDesc & d = cases[i];
             const std::string w = d.tag + " mult " + std::to_string(mul);
             const KV kv = convertKV(d);
+            // One new knot per element and multiplicity step, all strictly inside (a,b).
             KV::knotContainer nk;
             kv.getUniformRefinementKnots(1, nk, mul);
             const size_t elements = breakpoints(d).size() - 1;
             eq(nk.size(), elements * mul, w + " number of refinement knots");
             for (size_t j = 0; j != nk.size(); ++j)
                 eq(nk[j] > d.a && nk[j] < d.b, true, w + " knot " + std::to_string(j) + " inside (a,b)");
+            // Two routes to the same refined basis: inserting nk, and uniformRefine_withCoefs.
             Basis bk = convert(d), bu = convert(d);
             gsMatrix<real_t> ck = crvCoefs(d), cu = ck;
             bk.refine_withCoefs(ck, nk);
             bu.uniformRefine_withCoefs(cu, 1, mul);
+            // Exact comparison: uniformRefine_withCoefs calls getUniformRefinementKnots and refine_withCoefs itself, so both routes run
+            // identical operations on identical input.
             eq(knotsOf(bk.knots()) == knotsOf(bu.knots()), true, w + " knots of refine_withCoefs and uniformRefine_withCoefs");
             checkMatClose(ck, cu, w + " coefficients", TOL_VAL);
+            // 19 = n' + m + p + 1 with n' = 7 + 7 = 14 periodic functions after refinement, m = 2, p = 2.
             if (0 == i && 1 == mul)
                 eq(bk.knots().size(), (size_t)19, w + " number of stored knots");
         }
@@ -557,6 +586,7 @@ TEST(kv_xml)
     bad[0] = real_t(-0.45);
     const std::string head = "<KnotVector degree=\"2\" periodic=\"1\" format=\"", tail = "</KnotVector>";
     const std::string uni = "<KnotVector degree=\"2\" mode=\"uniform\" csize=\"6\" periodic=\"1\">" + tail;
+    // Accepted rows: uniform p=2 and p=3 (clamped conversions), an ascii list, and base64 in both spellings of the format.
     const std::string rows[] = {uni, "<KnotVector degree=\"3\" mode=\"uniform\" csize=\"7\" periodic=\"1\">" + tail,
                                 kvListXml(stretchedKnots(c2), 2, true),
                                 head + "b64float64\">" + Base64::Encode(std::vector<double>(t.begin(), t.end())) + tail,
@@ -568,6 +598,8 @@ TEST(kv_xml)
         kvFromXml(rows[i], kv);
         checkKv(kv, expected[i], "row " + std::to_string(i));
     }
+    // Refused rows: csize 3 is too small for a periodic space of degree 2; degree 0; a list whose seam knot is off by .05 (bad[0] = -.45
+    // against -.5); a base64 list whose first knot is off by .25.
     t[0] += real_t(.25);
     const std::string refused[] = {"<KnotVector degree=\"2\" mode=\"uniform\" csize=\"3\" periodic=\"1\">" + tail,
                                    "<KnotVector degree=\"0\" periodic=\"1\">0 0.5 1" + tail, kvListXml(bad, 2, true),
@@ -577,6 +609,7 @@ TEST(kv_xml)
         KV kv = convertKV(c3);
         refuse(kv, [&](KV & k) { kvFromXml(refused[i], k); }, "refused row " + std::to_string(i));
     }
+    // Without the periodic flag the same bad list is an ordinary knot vector and is read as given.
     KV plain;
     kvFromXml(kvListXml(bad, 2, false), plain);
     eq(plain.isPeriodic(), false, "bad seam without the flag");
@@ -586,6 +619,7 @@ TEST(kv_xml)
 
 
 // greville in all its forms equals the one of the raw stretched vector (the non-periodic code path) and leaves the periodic vector as it was.
+// Without clamping, entry k is the mean of the knots t[k+1..k+p] of the stretched vector.
 TEST(kv_greville)
 {
     const PeriodDesc cases[] = {caseC2u(2, 4), caseC3n()};
@@ -593,11 +627,24 @@ TEST(kv_greville)
     {
         const PeriodDesc & d = cases[i];
         const KV per = convertKV(d), twin = stretchedKV(d);
-        gsMatrix<real_t> g1, t1;
+        gsMatrix<real_t> g1, t1, g0, t0;
         per.greville_into(g1, true);  twin.greville_into(t1, true);
+        per.greville_into(g0, false); twin.greville_into(t0, false);
         eq(per.greville().cols(), d.n() + d.m(), d.tag + " number of points");
         checkMatClose(per.greville(), twin.greville(), d.tag + " greville()");
         checkMatClose(g1, t1, d.tag + " greville_into(true)");
+        checkMatClose(g0, t0, d.tag + " greville_into(false)");
+        // Reference independent of the class: the mean of the p knots after the first, computed from the description's knots.  The
+        // breakpoints are simple, so no coinciding points are shifted apart.
+        const std::vector<real_t> t = stretchedKnots(d);
+        gsMatrix<real_t> e(1, d.n() + d.m());
+        for (index_t k = 0; k != d.n() + d.m(); ++k)
+        {
+            real_t sum = 0;
+            for (index_t j = 1; j <= d.p; ++j) sum += t[k + j];
+            e(0, k) = sum / d.p;
+        }
+        checkMatClose(g0, e, d.tag + " unclamped points are knot means");
         for (index_t k = 0; k != d.n() + d.m(); ++k)
             checkNear(per.grevilleOf(k), twin.grevilleOf(k), d.scale(), d.tag + " grevilleOf " + std::to_string(k));
         checkKv(per, d, d.tag + " after greville");
@@ -608,6 +655,7 @@ TEST(kv_greville)
 // n = 6 and period 1.
 TEST(kv_flag_reset)
 {
+    // The six init overloads (uniform, clamped, graded; each with and without explicit ends).
     std::vector<KOp> inits;
     inits.push_back([](KV & k) { k.initUniform(real_t(0), real_t(1), 3u, 3u, 1u, (short_t)2); });
     inits.push_back([](KV & k) { k.initUniform(5u, 3u, 1u, (short_t)2); });
@@ -623,8 +671,10 @@ TEST(kv_flag_reset)
         const std::string w = "init " + std::to_string(i);
         eq(kv.isPeriodic(), false, w + " flag");
         eq(kv.numCrossingFunctions(), 0, w + " crossing functions");
+        // Exact comparison: both vectors come from the same init call with the same arguments.
         eq(kv == ref, true, w + " equals a fresh vector");
     }
+    // Constructors from raw knots and the default constructor never set the periodic state.
     const KV fromKnots(knotsOf(convertKV(caseC3n())), 2), empty;
     eq(fromKnots.isPeriodic() || empty.isPeriodic() || fromKnots.numCrossingFunctions() != 0, false, "raw constructors");
     const KV c6 = c6Knots();
@@ -639,6 +689,8 @@ TEST(kv_value_semantics)
 {
     const PeriodDesc d = caseC3n();
     const KV src = convertKV(d), raw = stretchedKV(d);   // equal knots, different flag
+    // One object per way of transferring src: copy construction, copy assignment, clone, move construction, move assignment and swap;
+    // the targets of assignment and swap start as the non-periodic c6 vector, so a missed transfer of the periodic data shows.
     const KV copy(src);
     KV assigned = c6Knots(), s1 = convertKV(d), s2 = convertKV(d), p = convertKV(d), q = c6Knots();
     assigned = src;
@@ -653,6 +705,7 @@ TEST(kv_value_semantics)
     checkKv(moved, d, "move constructor");
     checkKv(moveAssigned, d, "move assignment");
     checkKv(q, d, "swap");
+    // operator== compares the periodic flag as well as the knots: src and raw have equal knots but differ in the flag.
     eq(p == c6Knots() && !p.isPeriodic(), true, "swap hands over the non-periodic vector");
     eq(copy == src && assigned == src && *cloned == src && moved == moveAssigned, true, "copies compare equal");
     eq(src == raw, false, "periodic vector equals the raw vector");

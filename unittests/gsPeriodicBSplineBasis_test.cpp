@@ -18,6 +18,9 @@
 
 using namespace gismo::periodic_test;
 
+SUITE(gsPeriodicBSplineBasis_test)
+{
+
 namespace {
 
 typedef std::function<void(Basis &)> Op;
@@ -97,19 +100,18 @@ SpM identity3() { SpM T(3, 3); T.setIdentity(); return T; }
 
 void checkIdentity3(const SpM & T, const std::string & w)
 {
+    // Tolerance 0: the output matrix must be untouched, not merely close to the identity.
     checkMatClose(gsMatrix<real_t>(T.toDense()), gsMatrix<real_t>::Identity(3, 3), w + " output kept", 0);
 }
 
 } // namespace
-
-SUITE(gsPeriodicBSplineBasis_test)
-{
 
 // Oracle anchors: the stretched-knot generator reproduces hand-computed knot lists, and folded R1 of the uniform quadratic case the
 // hand-computed B-spline values (at u=1/8 the weights 1/8, 3/4, 1/8).
 TEST(oracle_literals)
 {
     struct Lit { PeriodDesc d; std::vector<real_t> t; };
+    // Hand-written stretched knot lists of each description: the ghost knots are the period knots shifted by -L and +L.
     const Lit lits[] = {
         {caseC2u(2, 4), {-.5, -.25, 0, .25, .5, .75, 1, 1.25, 1.5}},
         {caseC3n(), {-1, -.5, 0, .5, 1.5, 2, 3, 3.5, 4, 4.5, 5.5}},
@@ -119,6 +121,8 @@ TEST(oracle_literals)
         {caseC1k(2, 4, 4), {-1, 0, 0, 1, 2, 3, 4, 4, 5}},
         {mkDesc("seam multiplicity 2", 2, 0, 4, {0, 0, 1, 2, 3}), {-1, 0, 0, 1, 2, 3, 4, 4, 5}}};
     for (index_t i = 0; i != 7; ++i) checkKnots(stretchedKnots(lits[i].d), lits[i].t, lits[i].d.scale(), lits[i].d.tag);
+    // E holds the four quadratic B-splines (rows) of the uniform N=4 space at u = 1/4 (a knot: values 1/2, 1/2) and at u = 1/8 and 7/8
+    // (weights 1/8, 3/4, 1/8 of the three active functions).
     gsMatrix<real_t> U(1, 3), E(4, 3);
     U << 0.25, 0.125, 0.875;
     E << 0,    0.125, 0.75,
@@ -133,6 +137,7 @@ TEST(oracle_literals)
 TEST(basis_periodic_contract)
 {
     const std::vector<PeriodDesc> cs = constructibleCases(), c1c = uniformCases(true), c1k = c1kCases();
+    // Conversion of the stretched knots, once and twice.
     for (size_t i = 0; i != cs.size(); ++i)
     {
         Basis twice = convert(cs[i]);
@@ -140,11 +145,16 @@ TEST(basis_periodic_contract)
         checkContract(convert(cs[i]), cs[i], cs[i].tag + " setPeriodic");
         checkContract(twice, cs[i], cs[i].tag + " setPeriodic twice");
     }
+    // From-scratch constructor: n-1 interior elements on [0,1], degree p, multiplicity 1.
     for (size_t i = 0; i != c1c.size(); ++i)
         checkContract(Basis(0.0, 1.0, (unsigned)(c1c[i].n() - 1), (int)c1c[i].p, 1u, true), c1c[i], c1c[i].tag + " ctor");
+    // The same constructor with interior multiplicity 2.
     checkContract(Basis(0.0, 1.0, 3u, 3, 2u, true), caseC1c(3, 4, 2), "C1cP3N4M2 ctor");
+    // Conversion of clamped knots (m = 1).
     for (size_t i = 0; i != c1k.size(); ++i) checkContract(clampedConv(c1k[i]), c1k[i], c1k[i].tag + " clamped conversion");
+    // Constructor taking the knot vector and the flag.
     checkContract(Basis(stretchedKV(caseC3n()), true), caseC3n(), "C3n flag constructor");
+    // The int overload of setPeriodic (direction 0).
     Basis viaInt(stretchedKV(caseC2u(2, 4)));
     viaInt.setPeriodic(0);
     checkContract(viaInt, caseC2u(2, 4), "C2uP2N4 setPeriodic(0)");
@@ -154,15 +164,22 @@ TEST(basis_periodic_contract)
 // function is zero and the evaluation still returns a column per point.
 TEST(basis_construction_refused)
 {
+    // n = 4 functions with degree 4: fewer than p+1 = 5.
     CHECK_THROW((void)Basis(0.0, 1.0, 3u, 4, 1u, true), std::runtime_error);
+    // Interior multiplicity 3 exceeds the degree p = 2.
     CHECK_THROW((void)Basis(0.0, 1.0, 3u, 2, 3u, true), std::runtime_error);
+    // Reversed interval.
     CHECK_THROW((void)Basis(real_t(1), real_t(0), 3u, 2, 1u, true), std::runtime_error);
+    // Empty interval.
     CHECK_THROW((void)Basis(real_t(0), real_t(0), 3u, 2, 1u, true), std::runtime_error);
+    // Control: the same arguments with valid data build the periodic basis of C1cP2N4.
     const Basis ok(real_t(0), real_t(1), 3u, 2, 1u, true);
     eq(ok.isPeriodic() && ok.size() == caseC1c(2, 4).n(), true, "valid arguments");
+    // Knot lists that are no stretched knots of a periodic space (C3x: ghosts not translates by L; C5a: n < p+1).
     Basis c3x(KV(std::vector<real_t>{-1.5, -.5, 0, .5, 1.5, 2, 3, 3.5, 4, 4.5, 5.5}, 2)), c5a(stretchedKV(caseC5a()));
     refuse(c3x, [](Basis & x) { x.setPeriodic(); }, "C3x");
     refuse(c5a, [](Basis & x) { x.setPeriodic(); }, "C5a");
+    // Points outside [0,1]: every function vanishes there.
     gsMatrix<real_t> u(1, 2), vals;
     u << -0.1, 1.1;
     convert(caseC2u(2, 4)).eval_into(u, vals);
@@ -176,6 +193,7 @@ TEST(basis_anchors_seam_in_domain)
     const Basis b(real_t(0.1), real_t(0.7), 4u, 3, 1u, true);
     const gsMatrix<real_t> A = b.anchors();
     eq(A.cols(), 5, "number of anchors");
+    // Greville abscissae of the stretched knots: .1 + .12 (j-1) for function j; the first, -.02, lies left of a and folds to .58.
     const real_t e[] = {0.58, 0.1, 0.22, 0.34, 0.46};
     for (index_t j = 0; j != (std::min)((index_t)5, A.cols()); ++j)
     {
@@ -194,6 +212,7 @@ TEST(basis_single_function_routines)
     const PeriodDesc d = caseC2u(2, 4);
     const Basis b = convert(d);
     const gsMatrix<real_t> U = samplePoints(d);
+    // Reference rows: values and first two derivatives of every function from folded R1, orders 0, 1, 2.
     gsMatrix<real_t> ref[3], r;
     for (index_t k = 0; k != 3; ++k) ref[k] = r1Dense(d, U, k);
     for (index_t i = 0; i != d.n(); ++i)
@@ -211,6 +230,8 @@ TEST(basis_single_function_routines)
         for (index_t k = 0; k != 3; ++k)
             checkMatClose(r.row(k), ref[k].row(i), w + " evalAllDersSingle order " + std::to_string(k), 0 == k ? TOL_VAL : TOL_DER);
     }
+    // Non-periodic regression with hand values of f(x) = (1-4x)^2 on [0,.25]: f(.1) = .36 and f'(.1) = -8(1-4x) = -4.8; the function
+    // is zero at .9 and at the end point 1.
     const Basis c6(c6Knots());
     gsMatrix<real_t> u(1, 3), e(1, 3), all, eAll(2, 3);
     u << 0.9, 0.1, 1.0;
@@ -230,6 +251,7 @@ TEST(basis_supports)
     const PeriodDesc d = caseC2u(2, 4);
     const Basis b = convert(d), r1 = makeR1(d);
     const std::vector<real_t> t = stretchedKnots(d);
+    // Sample points: the four element midpoints and points approaching b from the left by h/2^k (h = .25).
     std::vector<real_t> us;
     for (index_t i = 0; i != 4; ++i) us.push_back((i + 0.5) / 4);
     for (index_t k = 4; k <= 8; ++k) us.push_back(1 - 0.25 / real_t(1 << k));
@@ -238,13 +260,25 @@ TEST(basis_supports)
         const std::string w = "function " + std::to_string(j);
         gsMatrix<real_t> e(1, 2);
         gsMatrix<index_t, 1, 2> es, esRef;
-        if (j < d.m()) { e << d.a, d.b; esRef << 0, 4; }
-        else { e << (std::max)(d.a, t[j]), (std::min)(d.b, t[j + d.p + 1]); r1.elementSupport_into(j, esRef); }
+        // A crossing function has the hull [a,b] as support, i.e. the element range (0, 4) of all four elements; the others have
+        // their knot span clipped to [a,b], with the element range taken from the reference basis.
+        if (j < d.m())
+        {
+            e << d.a, d.b;
+            esRef << 0, 4;
+        }
+        else
+        {
+            e << (std::max)(d.a, t[j]), (std::min)(d.b, t[j + d.p + 1]);
+            r1.elementSupport_into(j, esRef);
+        }
         checkMatClose(b.support(j), e, w + " support");
         b.elementSupport_into(j, es);
         eq(es(0, 0) == esRef(0, 0) && es(0, 1) == esRef(0, 1), true, w + " element support");
         const gsMatrix<real_t> el = b.elementInSupportOf(j);
         eq(r1Dense(d, pointMat(0.5 * (el(0, 0) + el(0, 1))))(j, 0) > TOL_KNOT, true, w + " element midpoint inside the support");
+        // TOL_KNOT separates a zero function from the smallest positive sampled value of a function, about 7.6e-6 (half the square of
+        // 2^-8, from the last sample point 1 - .25/2^8).
         for (size_t c = 0; c != us.size(); ++c)
         {
             gsVector<real_t> uv(1);
@@ -261,6 +295,7 @@ TEST(basis_boundary_ops_refused)
     Basis b = convert(caseC2u(2, 4)), c6(c6Knots());
     const Basis c6b(c6Knots()), per = b;
     eq(b.allBoundary().size(), 0, "allBoundary");
+    // Every boundary operation of the periodic basis throws and leaves it unchanged.
     refuse(b, [](Basis & x) { x.boundaryOffset(boundary::west, 0); }, "boundaryOffset west");
     refuse(b, [](Basis & x) { x.boundaryOffset(boundary::east, 0); }, "boundaryOffset east");
     refuse(b, [](Basis & x) { x.functionAtCorner(boxCorner(1)); }, "functionAtCorner 1");
@@ -271,6 +306,7 @@ TEST(basis_boundary_ops_refused)
     refuse(b, [&](Basis & x) { x.matchWith(bi, c6, bt, bo); }, "matchWith periodic this");
     refuse(c6, [&](Basis & x) { x.matchWith(bi, per, bt, bo); }, "matchWith periodic other");
     refuse(b, [&](Basis & x) { x.matchWith(bi, c6, bt, bo, 0); }, "matchWith five arguments");
+    // Control: the five-argument matchWith between two clamped bases succeeds, so the refusals above come from the periodic side.
     c6.matchWith(bi, c6b, bt, bo, 0);
 }
 
@@ -281,8 +317,10 @@ TEST(basis_twin_and_coefs_helpers)
     const PeriodDesc d = caseC2u(2, 4);
     const Basis b = convert(d);
     const index_t n = d.n(), m = d.m();
+    // Twin pairs: crossing function i < m pairs with i + n, the ghost i >= n with i - n, every other function with itself.
     for (index_t i = 0; i != n + m; ++i) eq(b.twin(i), i < m ? i + n : (i >= n ? i - n : i), "twin of " + std::to_string(i));
     eq(b.twin(b.size()), 0, "twin of size()");
+    // Row r of `full` is (r+1, 10(r+1)), so every row is distinct; `ghosted` repeats the rows of the twins, `reduced` keeps n rows.
     gsMatrix<real_t> reduced(n, 2), ghosted(n + m, 2), full(n + m, 2);
     for (index_t r = 0; r != n + m; ++r)
     {
@@ -314,6 +352,7 @@ TEST(basis_unwrap_keeps_stretched_knots)
         eq(b.knots().isOpen(), false, d.tag + " unwrapped is not clamped");
         checkKnots(knotsOf(b.knots()), stretchedKnots(d), d.scale(), d.tag + " unwrapped knots");
         b.setPeriodic(true);
+        // Exact comparison: the round trip regenerates the knots from the unchanged period part.
         eq(sameState(b, orig), true, d.tag + " round trip restores the basis");
     }
 }
@@ -326,6 +365,7 @@ TEST(refine_table)
 {
     const PeriodDesc u = caseC2u(2, 4), n3 = caseC3n(), i4 = caseC4i(), o4 = caseC4o(), e2 = caseE2(), u8 = caseC2u(2, 8);
     std::vector<Row> v;
+    // Accepted rows: each operation against the description that the algebra of gsPeriodicTestUtils.h gives for the result.
     v.push_back(Row(u, "uniformRefine", [](Basis & b) { b.uniformRefine(1, 1); }, opUniformRefine(u, 1, 1)));
     v.push_back(Row(u, "uniformRefine mul 2", [](Basis & b) { b.uniformRefine(1, 2); }, opUniformRefine(u, 1, 2)));
     v.push_back(Row(n3, "uniformRefine", [](Basis & b) { b.uniformRefine(1, 1); }, opUniformRefine(n3, 1, 1)));
@@ -373,6 +413,8 @@ TEST(refine_table)
     v.push_back(Row(u, "refused uniformCoarsen", [](Basis & b) { b.uniformCoarsen(1); }));
     v.push_back(Row(u, "refused refine_k with another degree", [other](Basis & b) { b.refine_k(other, 1); }));
     for (size_t i = 0; i != v.size(); ++i) runRow(v[i]);
+    // Ghost knots of C3n after inserting .25, written out by hand (period 4: the knot .25 reappears as 4.25 on the right and the
+    // left ghosts -1, -.5 are unchanged); insertKnot and a direct edit of the knot vector must give the same list.
     const PeriodDesc d = caseC3n(), dp = opInsert(d, 0.25);
     const std::vector<real_t> expected = {-1, -.5, 0, .25, .5, 1.5, 2, 3, 3.5, 4, 4.25, 4.5};
     Basis a = convert(d), b = convert(d);
@@ -381,6 +423,8 @@ TEST(refine_table)
     eq(a.numCrossingFunctions() == dp.m() && b.numCrossingFunctions() == dp.m(), true, "crossing functions after insertion");
     checkKnots(knotsOf(a.knots()), expected, d.scale(), "insertKnot");
     checkKnots(knotsOf(b.knots()), expected, d.scale(), "knots().insert");
+    // reverse(): the domain is kept, function j at u equals R1 function (m-1-j) mod n at a+b-u, and the values equal those of the
+    // reversed description.
     const PeriodDesc cases[] = {caseC3n(), caseC2u(2, 4)};
     for (index_t i = 0; i != 2; ++i)
     {
@@ -405,6 +449,7 @@ TEST(refine_table)
 // transfers and coefficients describe the curve of the old basis.
 TEST(transfer_refine_explicit)
 {
+    // Columns: description, inserted knots, the same knots reduced into [a,b) (what the expected description inserts).
     struct Entry { PeriodDesc d; std::vector<real_t> v, reduced; };
     const Entry rows[] = {
         {caseC3n(), {0.25, 2.5, 4.25}, {.25, 2.5, .25}},      {caseC4i(), {-3.5, 0.5, 2.5}, {.5, .5, 2.5}},
@@ -430,6 +475,7 @@ TEST(transfer_refine_explicit)
             checkMatClose(c, T * cn, w + " coefficients of both routes agree");
         }
     }
+    // uniformRefine_withCoefs for a description and a knot multiplicity, against the refined description and the curve of the old basis.
     struct MulEntry { PeriodDesc d; index_t mul; };
     const MulEntry coefs[] = {{caseC3n(), 1}, {caseC2u(3, 4), 1}, {caseC3n(), 2}};
     for (index_t i = 0; i != 3; ++i)
@@ -444,6 +490,8 @@ TEST(transfer_refine_explicit)
         eq(c.rows(), dp.n(), w + " rows");
         if (c.rows() == dp.n()) checkMatClose(curveRef(dp, c, U), curveRef(d, cn, U), w + " curve");
     }
+    // Refine/coarsen pair: the uniform refinement transfer of one description and the coarsening transfer of another, each checked
+    // through the curve it must preserve.
     const PeriodDesc refined[] = {caseC4o(), caseC2u(5, 8)}, coarsened[] = {caseC2u(2, 8), caseC4o()};
     for (index_t i = 0; i != 2; ++i)
     {
@@ -470,6 +518,9 @@ TEST(transfer_refine_explicit)
 TEST(transfer_refused)
 {
     const PeriodDesc d = caseC3n();
+    // Per entry (period [0,4], p = 2): the seam knots 0 and 4; the seam translates -4 and 8; values more than a period away (10, -6);
+    // three more copies of the knot 2, so the multiplicity 1+3 exceeds p+1 = 3; an acceptable knot together with the seam (the call is
+    // atomic: nothing is applied).
     const std::vector<std::vector<real_t> > bad = {{0}, {4}, {-4}, {8}, {10}, {-6}, {2, 2, 2}, {0.25, 4}};
     for (size_t i = 0; i != bad.size(); ++i)
     {
@@ -478,6 +529,7 @@ TEST(transfer_refused)
         refuse(b, [&](Basis & y) { y.refine_withTransfer(T, bad[i]); }, "refine_withTransfer " + std::to_string(i));
         checkIdentity3(T, "refine_withTransfer " + std::to_string(i));
     }
+    // refine_withCoefs: i = 0 passes n+m rows instead of the n reduced ones, i = 1 a valid reduced matrix with the seam knot 0.
     for (index_t i = 0; i != 2; ++i)
     {
         Basis b = convert(d);
@@ -485,6 +537,7 @@ TEST(transfer_refused)
         gsMatrix<real_t> c = i ? crvCoefs(d) : expandRows(crvCoefs(d), d.n(), d.m());
         const gsMatrix<real_t> c0 = c;
         refuse(b, [&](Basis & y) { y.refine_withCoefs(c, v); }, "refine_withCoefs " + std::to_string(i));
+        // Tolerance 0: a refused call must not write the coefficient matrix.
         checkMatClose(c, c0, "refine_withCoefs " + std::to_string(i) + " coefficients kept", 0);
     }
     Basis b = convert(caseC2u(2, 4));
@@ -500,6 +553,7 @@ TEST(refine_ghost_twin)
 {
     const PeriodDesc d = caseND();
     const std::vector<real_t> t = stretchedKnots(d);
+    // The two left and two right ghost knots of caseND; each is inserted once as itself and once as its twin in [a,b).
     const index_t ghosts[] = {0, 1, d.n() + d.p + 1, d.n() + d.p + 2};
     for (index_t i = 0; i != 4; ++i)
     {
@@ -512,6 +566,7 @@ TEST(refine_ghost_twin)
         bg.refine_withCoefs(cg, std::vector<real_t>(1, x));
         bt.refine_withCoefs(ct, std::vector<real_t>(1, twin));
         checkBasis(bg, dp, w + " refine_withCoefs");
+        // Exact comparison: the ghost value is snapped onto the stored twin, so both runs insert the same number.
         eq(knotsOf(bg.knots()) == knotsOf(bt.knots()), true, w + " knots equal those of the twin insertion");
         checkMatClose(cg, ct, w + " coefficients equal those of the twin insertion", TOL_VAL);
         SpM T;
@@ -519,6 +574,7 @@ TEST(refine_ghost_twin)
         checkBasis(bw, dp, w + " refine_withTransfer");
         checkTransfer(d, dp, T, w + " refine_withTransfer");
     }
+    // tol is the seam tolerance; tol/2 lies within it, so a value that close to a or b counts as the seam and is refused, like b+L and a-L.
     const real_t tol = 100 * math::limits::epsilon() * d.scale();
     const real_t bad[] = {d.b + d.L(), d.a - d.L(), d.a + tol / 2, d.b + tol / 2};
     for (index_t i = 0; i != 4; ++i)
@@ -528,6 +584,7 @@ TEST(refine_ghost_twin)
         const gsMatrix<real_t> c0 = c;
         const std::vector<real_t> v(1, bad[i]);
         refuse(b, [&](Basis & y) { y.refine_withCoefs(c, v); }, "ND refine_withCoefs " + num(bad[i]));
+        // Tolerance 0: a refused call must not write the coefficient matrix.
         checkMatClose(c, c0, "ND refine_withCoefs " + num(bad[i]) + " coefficients kept", 0);
         SpM T = identity3();
         refuse(b, [&](Basis & y) { y.refine_withTransfer(T, v); }, "ND refine_withTransfer " + num(bad[i]));
@@ -541,6 +598,8 @@ TEST(refine_ghost_twin)
 TEST(refine_boxes_periodic)
 {
     const PeriodDesc d = caseBox052();
+    // The two boxes; the expected results are the uniform refinement and the insertion of .065, the midpoint of the first span, which
+    // is the smallest span .13 of the basis.  Halving it gives the smallest span .065 that the span check below allows.
     const real_t lo[] = {-0.9, -0.2}, hi[] = {1.9, 0.2};
     const PeriodDesc dps[] = {opUniformRefine(d, 1, 1), opInsert(d, real_t(0.065))};
     for (index_t i = 0; i != 2; ++i)
@@ -617,10 +676,12 @@ TEST(thb_addLevel_periodic_refused)
 TEST(tb_two_periodic_directions_refused)
 {
     const PeriodDesc d = caseC2u(2, 4);
+    // Routes taking knot vectors and component bases by value or pointer.
     CHECK_THROW((void)TB(convertKV(d), convertKV(d)), std::runtime_error);
     CHECK_THROW((void)TB(std::vector<KV>{convertKV(d), convertKV(d)}), std::runtime_error);
     CHECK_THROW((void)TB(new Basis(convertKV(d)), new Basis(convertKV(d))), std::runtime_error);
 
+    // Pointer-vector routes: the basis owns its components, so a refused construction empties the vector it was given.
     std::vector<Basis*> bb{new Basis(convertKV(d)), new Basis(convertKV(d))};
     CHECK_THROW((void)TB(bb), std::runtime_error);
     eq(bb.size(), (size_t)0, "pointer vector emptied");
