@@ -320,6 +320,8 @@ endif()
 
 #first time
 include_directories(${GISMO_INCLUDE_DIRS})
+# Eigen is third-party: -isystem silences warnings (e.g. -Wmaybe-uninitialized false positives) inside its headers
+include_directories(SYSTEM ${EIGEN_INCLUDE_DIR})
 
 # Add externals directory
 add_subdirectory(external)
