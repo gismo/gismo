@@ -1078,4 +1078,28 @@ TEST(tg_unperiodic_clamps)
     }
 }
 
+namespace {
+
+/// Selected when G::setPeriodic accepts the single argument of type Arg.
+template<class G, class Arg>
+auto takesPeriodicArg(int) -> decltype(std::declval<G &>().setPeriodic(std::declval<Arg>()), std::true_type());
+template<class G, class Arg>
+std::false_type takesPeriodicArg(...);
+
+} // namespace
+
+// setPeriodic of a tensor patch takes a direction of any integer type, and a single bool does not compile: false would mean direction 0.
+// A curve has no direction argument, so there bool is the flag.
+TEST(tg_setPeriodic_refuses_bool)
+{
+    CHECK(!decltype(takesPeriodicArg<TG, bool>(0))::value);
+    CHECK((!decltype(takesPeriodicArg<gsTensorBSpline<3, real_t>, bool>(0))::value));
+    CHECK(decltype(takesPeriodicArg<TG, int>(0))::value);
+    CHECK(decltype(takesPeriodicArg<TG, short_t>(0))::value);
+    CHECK(decltype(takesPeriodicArg<TG, index_t>(0))::value);
+    CHECK(decltype(takesPeriodicArg<TG, size_t>(0))::value);
+    CHECK(decltype(takesPeriodicArg<TG, long long>(0))::value);
+    CHECK(decltype(takesPeriodicArg<Crv, bool>(0))::value);
+}
+
 }

@@ -311,6 +311,13 @@ public:
     ///
     /// Refused (GISMO_ENSURE, geometry unchanged) for \a dir out of range.
     void setPeriodic( int dir, bool flag = true );
+
+    /// Deleted: setPeriodic(false) would convert false to direction 0 and
+    /// make it periodic; use setPeriodic(dir, false). Only an argument of
+    /// type bool selects this overload, so every integer type still
+    /// converts to the direction \a dir.
+    template<class B, typename util::enable_if<std::is_same<B,bool>::value, int>::type = 0>
+    void setPeriodic( B ) = delete;
     
     /// Returns a local representation of the geometry in the cell
     /// containing the point \a u

@@ -96,6 +96,13 @@ farther than one period away is refused. A knot whose translate (the
 knot itself if it is in (a,b)) lies in (a,b) but within the seam
 tolerance of a or b is refused too, unless the knot passed is itself a
 stored knot of the vector. The near-seam test applies before the snap.
+The test applies to knot values passed to insert() and remove():
+uniformRefine(), refineSpans() and coarsen() do not apply it, whereas
+refinement with coefficients or with a transfer matrix
+(gsBSplineBasis::refine_withCoefs(), refine_withTransfer(), and the
+uniform variants built on them) inserts knots and does. The two can
+differ when a knot to be inserted, or re-inserted after coarsening, lies
+within the tolerance of the seam.
 
 A clamped vector given to setPeriodic() is wrapped with mu = p: a C^0
 seam with one crossing function. setPeriodic() validates the seam

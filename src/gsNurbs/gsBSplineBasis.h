@@ -682,7 +682,9 @@ public:
     /// refined ones, T*coefs with the exact n'xn transfer T of
     /// uniformRefine_withTransfer(). Throws std::runtime_error, leaving the basis and
     /// \a coefs unchanged, if the knots are refused (multiplicity above
-    /// degree+1) or if \a coefs does not have n rows. Cost as refine_withCoefs().
+    /// degree+1, or a new knot within the seam tolerance of the seam, a test
+    /// that uniformRefine() does not apply) or if \a coefs does not have n rows.
+    /// Cost as refine_withCoefs().
     void uniformRefine_withCoefs(gsMatrix<T>& coefs, int numKnots = 1, int mul = 1, short_t const dir = -1);
 
     /// Look at gsBasis class for a description.
@@ -691,7 +693,8 @@ public:
     /// domain [a,b] only, as in uniformRefine(), through
     /// refine_withTransfer(); the result is the exact n'xn transfer of
     /// reduced coefficients. Throws std::runtime_error, leaving the basis
-    /// and \a transfer unchanged, if the knots are refused. Cost as refine_withTransfer().
+    /// and \a transfer unchanged, if the knots are refused (see
+    /// uniformRefine_withCoefs()). Cost as refine_withTransfer().
     void uniformRefine_withTransfer(gsSparseMatrix<T,RowMajor> & transfer, int numKnots = 1, int mul = 1);
 
     // Look at gsBasis class for a description
