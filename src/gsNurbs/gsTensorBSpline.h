@@ -98,11 +98,6 @@ public:
 
     using gsGeometry<T>::swap;
 
-#if !EIGEN_HAS_RVALUE_REFERENCES
-    gsTensorBSpline & operator=(gsTensorBSpline other)
-    { this->swap(other); return *this;}
-#endif
-
     // Construct B-Spline by basis functions and coefficient matrix
     //gsTensorBSpline( const gsConstantBasis<T> & basis, const gsMatrix<T> & coefs )
     //{ }
@@ -235,7 +230,7 @@ public:
     /// Exact on a periodic direction, by the 1D periodic transfer of
     /// gsBSpline::insertKnot (the knot rules and refusals are those of the
     /// curve; the geometry is unchanged if refused).
-    void insertKnot( T knot, int dir, int i = 1) override;
+    void insertKnot( T knot, index_t dir, index_t i = 1) override;
 
     /// Returns a reference to the knot vector in direction \a i
     KnotVectorType & knots(const int i) { return this->basis().knots(i); }
