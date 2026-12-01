@@ -557,6 +557,8 @@ TEST(near_seam_transfer_refused)
         KV kv(near[i], 2);
         kv.setPeriodic(true);
         SpM T = identity3();
+
+        // Univariate. The period holds 4 knots (seam of multiplicity 2, two interior), so 4 functions; refinement adds the 3 midpoints.
         Basis b(kv);
         refuse(b, [&](Basis & y) { y.uniformRefine_withTransfer(T); }, w + " uniformRefine_withTransfer");
         b.uniformRefine();
@@ -564,6 +566,8 @@ TEST(near_seam_transfer_refused)
         refuse(b, [&](Basis & y) { y.uniformCoarsen_withTransfer(T); }, w + " uniformCoarsen_withTransfer");
         b.uniformCoarsen();
         eq(b.size(), (index_t)4, w + " coarsened size");
+
+        // Tensor basis with the near-seam direction first and second.
         for (index_t dir = 0; dir != 2; ++dir)
         {
             const std::string wd = w + " D" + std::to_string(dir);

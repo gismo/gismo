@@ -150,7 +150,8 @@ void seamMeasures(const gsGeometry<> & geo, real_t & gap, real_t & kink)
 {
     const gsMatrix<> supp = geo.support();
     const real_t a = supp(0, 0), b = supp(0, 1);
-    // Number of samples along the seam.
+    // The maxima are taken over Ns uniform parameters on the seam, ends included;
+    // they are sampled values, hence lower bounds of the true maxima.
     const index_t Ns = 101;
     gsMatrix<> A(2, Ns), B(2, Ns);
     for (index_t s = 0; s < Ns; ++s)

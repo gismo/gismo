@@ -1092,9 +1092,12 @@ std::false_type takesPeriodicArg(...);
 // mean direction 0. A curve has no direction argument, so there bool is the flag.
 TEST(tg_setPeriodic_refuses_bool)
 {
+    // Refused: a bool on patches and bases.
     CHECK(!decltype(takesPeriodicArg<TG, bool>(0))::value);
     CHECK((!decltype(takesPeriodicArg<gsTensorBSpline<3, real_t>, bool>(0))::value));
     CHECK(!decltype(takesPeriodicArg<TB, bool>(0))::value);
+
+    // Accepted: integer directions.
     CHECK(decltype(takesPeriodicArg<TB, int>(0))::value);
     CHECK(decltype(takesPeriodicArg<TB, size_t>(0))::value);
     CHECK(decltype(takesPeriodicArg<TG, int>(0))::value);
@@ -1102,6 +1105,8 @@ TEST(tg_setPeriodic_refuses_bool)
     CHECK(decltype(takesPeriodicArg<TG, index_t>(0))::value);
     CHECK(decltype(takesPeriodicArg<TG, size_t>(0))::value);
     CHECK(decltype(takesPeriodicArg<TG, long long>(0))::value);
+
+    // Accepted: the flag of a curve.
     CHECK(decltype(takesPeriodicArg<Crv, bool>(0))::value);
 }
 
@@ -1115,10 +1120,13 @@ TEST(tg_refused_refinement_changes_nothing)
     {
         KV kv(near[i], 2);
         kv.setPeriodic(true);
+        // Patch with the near-seam direction first or second; any distinct coefficient rows will do.
         const TB tb = 0 == dir ? TB(kv, npKnots()) : TB(npKnots(), kv);
         gsMatrix<real_t> c(tb.size(), 2);
         for (index_t r = 0; r != c.rows(); ++r) c.row(r) << real_t(r), real_t(r % 3);
         TG g(tb, c);
+
+        // The refusal keeps knots and coefficients.
         const std::string w = "case " + std::to_string(i) + " D" + std::to_string(dir);
         refuse(g, [](TG & x) { x.uniformRefine(); }, w + " uniformRefine");
         eq(g.coefs().rows(), g.basis().size(), w + " rows match the basis");
