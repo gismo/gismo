@@ -66,6 +66,7 @@ public:
     short_t dim() const { return m_dim; }
     index_t nFaces() const { return static_cast<index_t>(m_coefs.size()); }
 
+    const std::vector<gsMatrix<T> > & coefs() const { return m_coefs; }
     const gsMatrix<T> & coefs(index_t f) const { return m_coefs[f]; }
     gsMatrix<T> &       coefs(index_t f)       { return m_coefs[f]; }
 

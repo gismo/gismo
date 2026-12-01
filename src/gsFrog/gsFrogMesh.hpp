@@ -11,9 +11,150 @@
 
 #include <queue>
 #include <map>
+#include <cstdio>
+#include <fstream>
+#include <iterator>
+#include <gsIO/gsFileManager.h>
+#include <gsIO/gsXml.h>
 
 namespace gismo
 {
+
+// ---- geometry storage ----
+
+template<class T>
+void gsFrogMesh<T>::setCoefs(const std::vector<gsMatrix<T> > & coefs)
+{
+    const index_t nF = nFaces();
+    const index_t per = (m_degree + 1) * (m_degree + 1);
+    GISMO_ASSERT(static_cast<index_t>(coefs.size()) == nF,
+                 "gsFrogMesh::setCoefs: need one coefficient grid per face.");
+    GISMO_ASSERT(!coefs.empty(), "gsFrogMesh::setCoefs: empty coefficient list.");
+    const index_t g = coefs[0].cols();
+    for (index_t f = 0; f < nF; ++f)
+        GISMO_ASSERT(coefs[f].rows() == per && coefs[f].cols() == g,
+                     "gsFrogMesh::setCoefs: grid of face " << f << " must be (p+1)^2 x geoDim.");
+    m_coefs = coefs;
+}
+
+template<class T>
+void gsFrogMesh<T>::addDims(const std::vector<gsMatrix<T> > & extra)
+{
+    const index_t nF = nFaces();
+    const index_t per = (m_degree + 1) * (m_degree + 1);
+    GISMO_ASSERT(static_cast<index_t>(extra.size()) == nF,
+                 "gsFrogMesh::addDims: need one coefficient block per face.");
+    GISMO_ASSERT(!extra.empty(), "gsFrogMesh::addDims: empty coefficient list.");
+    const index_t k = extra[0].cols();
+    GISMO_ASSERT(k > 0, "gsFrogMesh::addDims: cannot add zero dimensions.");
+    for (index_t f = 0; f < nF; ++f)
+        GISMO_ASSERT(extra[f].rows() == per && extra[f].cols() == k,
+                     "gsFrogMesh::addDims: block of face " << f << " must be (p+1)^2 x k.");
+    if (m_coefs.empty())
+        m_coefs.assign(nF, gsMatrix<T>(per, 0));
+    for (index_t f = 0; f < nF; ++f)
+    {
+        gsMatrix<T> res(per, m_coefs[f].cols() + k);
+        res.leftCols(m_coefs[f].cols()) = m_coefs[f];
+        res.rightCols(k) = extra[f];
+        m_coefs[f] = res;
+    }
+}
+
+template<class T>
+void gsFrogMesh<T>::addDims(const gsMatrix<T> & block)
+{
+    const index_t nF = nFaces();
+    const index_t per = (m_degree + 1) * (m_degree + 1);
+    GISMO_ASSERT(block.rows() == per,
+                 "gsFrogMesh::addDims: block must have (p+1)^2 rows.");
+    std::vector<gsMatrix<T> > extra(nF, block);
+    addDims(extra);
+}
+
+template<class T>
+void gsFrogMesh<T>::dropDims(index_t k)
+{
+    GISMO_ASSERT(!m_coefs.empty(), "gsFrogMesh::dropDims: no geometry stored.");
+    GISMO_ASSERT(k <= static_cast<index_t>(m_coefs[0].cols()),
+                 "gsFrogMesh::dropDims: cannot drop more dims than geoDim.");
+    const index_t per = (m_degree + 1) * (m_degree + 1);
+    const index_t g = m_coefs[0].cols() - k;
+    for (index_t f = 0; f < nFaces(); ++f)
+    {
+        gsMatrix<T> res(per, g);
+        res = m_coefs[f].leftCols(g);
+        m_coefs[f] = res;
+    }
+    if (g == 0) m_coefs.clear();
+}
+
+template<class T>
+index_t gsFrogMesh<T>::addDimsFromFile(const std::string & fn)
+{
+    GISMO_ASSERT(m_layoutValence > 0 && m_layoutRings > 0,
+                 "gsFrogMesh::addDimsFromFile: mesh has no single-EV layout (use makeSingleEV); "
+                 "for other meshes use setCoefs/addDims with per-face blocks.");
+    std::string path = gsFileManager::findInDataDir(fn);
+    if (path.empty()) path = gsFileManager::find(fn);
+    if (path.empty() && gsFileManager::fileExists(fn)) path = fn;
+    GISMO_ASSERT(!path.empty(), "gsFrogMesh::addDimsFromFile: cannot find " << fn);
+
+    // parse with gismo's bundled rapidxml (same as gsFileData::readGismoXmlStream)
+    std::ifstream file(path.c_str(), std::ios::in);
+    GISMO_ASSERT(!file.fail(), "gsFrogMesh::addDimsFromFile: cannot open " << path);
+    std::vector<char> buffer((std::istreambuf_iterator<char>(file)),
+                              std::istreambuf_iterator<char>());
+    buffer.push_back('\0');
+    internal::gsXmlTree doc;
+    doc.parse<0>(&buffer[0]);
+    internal::gsXmlNode * root = doc.last_node("xml");
+    GISMO_ASSERT(root, "gsFrogMesh::addDimsFromFile: no <xml> root in " << path);
+
+    const index_t per = (m_degree + 1) * (m_degree + 1);
+    const index_t R2 = m_layoutRings * m_layoutRings;
+    std::map<std::array<index_t,3>, gsMatrix<T> > patches;
+    index_t geoDim = -1;
+    for (internal::gsXmlNode * node = root->first_node("Geometry");
+         node; node = node->next_sibling("Geometry"))
+    {
+        const internal::gsXmlAttribute * aType = node->first_attribute("type");
+        if (!aType || std::string(aType->value()) != "TensorBSpline2") continue;
+        const internal::gsXmlAttribute * aLabel = node->first_attribute("label");
+        GISMO_ASSERT(aLabel, "gsFrogMesh::addDimsFromFile: Geometry without label in " << path);
+        int si = -1, ai = -1, bi = -1;
+        // NB: sscanf must not sit inside GISMO_ASSERT (compiled out under NDEBUG)
+        int nParsed = std::sscanf(aLabel->value(), "patch_%d_%d_%d", &si, &ai, &bi);
+        if (nParsed != 3)
+            nParsed = std::sscanf(aLabel->value(), "surface_%d_%d_%d", &si, &ai, &bi);
+        GISMO_ASSERT(nParsed == 3, "gsFrogMesh::addDimsFromFile: unexpected label '"
+                     << aLabel->value() << "' in " << path << " (need patch_s_a_b or surface_s_a_b).");
+        const index_t s = si, a = ai, b = bi;
+        GISMO_ASSERT(s < m_layoutValence && a < m_layoutRings && b < m_layoutRings,
+                     "gsFrogMesh::addDimsFromFile: patch index out of range in " << path);
+
+        memory::unique_ptr<gsGeometry<T> > geo( internal::gsXml<gsGeometry<T> >::get(node) );
+        GISMO_ASSERT(geo, "gsFrogMesh::addDimsFromFile: failed to decode geometry in " << path);
+        GISMO_ASSERT(geo->coefs().rows() == per,
+                     "gsFrogMesh::addDimsFromFile: patch " << aLabel->value()
+                     << " must have (p+1)^2 coefficient rows.");
+        if (geoDim < 0) geoDim = geo->coefs().cols();
+        GISMO_ASSERT(geo->coefs().cols() == geoDim,
+                     "gsFrogMesh::addDimsFromFile: inconsistent geoDim in " << path);
+        patches[std::array<index_t,3>{s, a, b}] = geo->coefs();
+    }
+    GISMO_ASSERT(!patches.empty(), "gsFrogMesh::addDimsFromFile: no patches found in " << path);
+    GISMO_ASSERT(static_cast<index_t>(patches.size()) == nFaces(),
+                 "gsFrogMesh::addDimsFromFile: file has " << patches.size()
+                 << " patches but the mesh has " << nFaces() << " faces.");
+
+    std::vector<gsMatrix<T> > extra(nFaces(), gsMatrix<T>::Zero(per, geoDim));
+    for (auto & kv : patches)
+        extra[kv.first[0] * R2 + kv.first[1] * m_layoutRings + kv.first[2]] = kv.second;
+    addDims(extra);
+    return geoDim;
+}
+
 
 template<class T>
 void gsFrogMesh<T>::topologyVectors(std::vector<patchSide> & boundary,
@@ -174,7 +315,10 @@ gsFrogMesh<T> gsFrogMesh<T>::makeSingleEV(index_t valence, index_t rings, short_
                 sm.add_face(std::vector<V>{ Pof(s, a, b), Pof(s, a+1, b),
                                             Pof(s, a+1, b+1), Pof(s, a, b+1) });
 
-    return gsFrogMesh<T>(sm, p);
+    gsFrogMesh<T> res(sm, p);
+    res.m_layoutValence = valence;
+    res.m_layoutRings   = rings;
+    return res;
 }
 
 } // namespace gismo

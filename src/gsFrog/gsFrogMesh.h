@@ -20,6 +20,9 @@
 namespace gismo
 {
 
+template<class T> class gsFrogSpline;
+
+
 /**
     @brief Quad mesh with a global degree p for FROG splines.
 
@@ -28,6 +31,12 @@ namespace gismo
     This class bundles the combinatorial mesh (gsSurfMesh) with the degree
     and provides the topological glue (edge interfaces / boundary sides) that
     G+Smo assemblers expect from a gsMultiPatch / gsMultiBasis.
+
+    The mesh may additionally carry a geometry: one (p+1)^2 x geoDim control
+    grid per face (empty by default, i.e. purely combinatorial). The number of
+    geometry dimensions geoDim can be extended at runtime, e.g. by appending
+    a matrix of coefficients, a FROG spline (element of a gsFrogBasis), or the
+    geometry stored in a G+Smo XML file (see addDims / addDimsFromFile).
 
     Convention: the four corners of a face f are the to_vertex() of its four
     halfedges in counter-clockwise order (next_halfedge), starting from
@@ -62,9 +71,66 @@ public:
     short_t degree() const { return m_degree; }
     void setDegree(short_t p) { m_degree = p; }
 
-    /// Mesh with the same combinatorics but degree elevated by k
+    /// Mesh with the same combinatorics but degree elevated by k; a stored
+    /// geometry is elevated as well (same function, larger control grids)
     Ptr degreeElevated(short_t k = 1) const
-    { return Ptr(new gsFrogMesh<T>(m_mesh, m_degree + k)); }
+    {
+        Ptr res(new gsFrogMesh<T>(m_mesh, m_degree + k));
+        res->m_layoutValence = m_layoutValence;
+        res->m_layoutRings   = m_layoutRings;
+        if (!m_coefs.empty())
+        {
+            std::vector<gsMatrix<T> > ec(nFaces());
+            for (index_t f = 0; f < nFaces(); ++f)
+            {
+                gsTensorBSpline<2,T> patch = bezierPatch(f, m_coefs[f]);
+                patch.degreeElevate(k);
+                ec[f] = patch.coefs();
+            }
+            res->setCoefs(ec);
+        }
+        return res;
+    }
+
+    // ---- geometry storage (per-face control grids, variable geoDim) ----
+
+    /// Number of geometry dimensions currently stored (0 = combinatorial only)
+    index_t geoDim() const { return m_coefs.empty() ? 0 : static_cast<index_t>(m_coefs[0].cols()); }
+
+    /// Per-face control grids ((p+1)^2 x geoDim); empty if no geometry stored
+    const std::vector<gsMatrix<T> > & coefs() const { return m_coefs; }
+    const gsMatrix<T> & coefs(index_t f) const { return m_coefs[f]; }
+    gsMatrix<T> &       coefs(index_t f)       { return m_coefs[f]; }
+
+    /// Set the per-face control grids (all faces, same geoDim = coefs[0].cols())
+    void setCoefs(const std::vector<gsMatrix<T> > & coefs);
+
+    /// Append \a extra as new geometry dimensions: extra[f] is the
+    /// (p+1)^2 x k block added to face f (all faces, same k). If no geometry
+    /// is stored yet, the storage is created (geoDim becomes k).
+    void addDims(const std::vector<gsMatrix<T> > & extra);
+
+    /// Append the single (p+1)^2 x k matrix \a block as new dimensions to every face
+    void addDims(const gsMatrix<T> & block);
+
+    /// Append the coefficients of the FROG spline \a s (an element of a
+    /// gsFrogBasis on this mesh) as new geometry dimensions
+    void addDims(const gsFrogSpline<T> & s);
+
+    /// Remove the last \a k geometry dimensions
+    void dropDims(index_t k = 1);
+
+    /// Load a G+Smo XML file with one TensorBSpline2 geometry per face,
+    /// labeled "patch_s_a_b" or "surface_s_a_b" (single-EV layout, see
+    /// makeSingleEV), and append its coefficient columns as new geometry
+    /// dimensions. Returns the number of dimensions added (the geoDim of the
+    /// file's geometries). The file is read with gismo's gsXml loaders.
+    index_t addDimsFromFile(const std::string & fn);
+
+    /// Single-EV layout of a mesh created by makeSingleEV: valence and rings
+    /// (0 if the mesh was not created by makeSingleEV)
+    index_t layoutValence() const { return m_layoutValence; }
+    index_t layoutRings()   const { return m_layoutRings; }
 
     index_t nFaces() const    { return static_cast<index_t>(m_mesh.n_faces()); }
     index_t nVertices() const { return static_cast<index_t>(m_mesh.n_vertices()); }
@@ -161,6 +227,13 @@ public:
     /// what gets written to Paraview/XML.
     gsMultiPatch<T> toMultiPatch(const std::vector<gsMatrix<T> > & faceCoefs) const;
 
+    /// Multi-patch of the stored geometry (requires geoDim() > 0)
+    gsMultiPatch<T> toMultiPatch() const
+    {
+        GISMO_ASSERT(!m_coefs.empty(), "gsFrogMesh::toMultiPatch: no geometry stored (geoDim=0).");
+        return toMultiPatch(m_coefs);
+    }
+
 private:
     void checkQuads() const
     {
@@ -178,6 +251,9 @@ private:
 
     Mesh   m_mesh;
     short_t m_degree;
+    std::vector<gsMatrix<T> > m_coefs;      // per-face geometry, empty = none
+    index_t m_layoutValence = 0;            // single-EV layout (makeSingleEV)
+    index_t m_layoutRings   = 0;
 };
 
 } // namespace gismo

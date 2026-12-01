@@ -31,4 +31,15 @@ gsFrogSpline<T> gsFrogSpline<T>::degreeElevate(short_t k) const
     return res;
 }
 
+// defined here because gsFrogSpline must be complete
+template<class T>
+void gsFrogMesh<T>::addDims(const gsFrogSpline<T> & s)
+{
+    GISMO_ASSERT(s.mesh().get() == this,
+                 "gsFrogMesh::addDims: spline lives on a different mesh object.");
+    GISMO_ASSERT(s.nFaces() == nFaces() && s.mesh()->degree() == m_degree,
+                 "gsFrogMesh::addDims: spline mesh/degree mismatch.");
+    addDims(s.coefs());
+}
+
 } // namespace gismo
