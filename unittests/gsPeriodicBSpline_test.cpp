@@ -297,7 +297,7 @@ TEST(crv_constructors_and_queries)
     gsMatrix<real_t> bad = expandRows(crvCoefs(d), d.n(), d.m());
     bad(d.n(), 0) += 1e-3;
     CHECK_THROW((void)Crv(stretchedKV(d), bad, true), std::runtime_error);
-    // 12 = (3+1)*3 rows for 3 interior elements of multiplicity 3, which exceeds the degree p = 2.
+    // 12 = (3+1)*3 rows for 3 interior knots of multiplicity 3, which exceeds the degree p = 2.
     const gsMatrix<real_t> rnd = gsMatrix<real_t>::Random(12, 2);
     CHECK_THROW((void)Crv(real_t(0), real_t(1), 3u, 2, rnd, 3u, true), std::runtime_error);
     // From-scratch constructors give the uniform curves.
@@ -580,6 +580,7 @@ TEST(tb_refine)
         eq(tk.size(), d.n() * (NNP + 1), w + " insertKnot in the clamped direction");
         eq(tk.knots(dir).isPeriodic(), true, w + " insertKnot keeps the periodic direction");
     }
+    // uniformRefine_withCoefs along direction 1 only: the periodic direction is refined uniformly, the clamped one keeps its knots.
     const gsMatrix<real_t> cn = tgCoefs(d, 1), U = tgPoints(dp, 1);
     TB tb = makeTB(d, 1);
     gsMatrix<real_t> c = cn;
@@ -796,7 +797,7 @@ TEST(tg_slice_3d)
 }
 
 // Basis, curve and tensor geometry (periodic in either direction) survive an XML round trip: flag, sizes, stretched knots and values.  Files
-// without a periodic attribute (older files) are read as non-periodic, the n+m stretched knots and the n+m coefficient rows kept as stored.
+// without a periodic attribute (older files) are read as non-periodic, the n+m+p+1 stretched knots and the n+m coefficient rows kept as stored.
 TEST(xml_round_trips)
 {
     const PeriodDesc d = caseC2u(2, 4), cases[] = {d, caseC3n()};
@@ -833,7 +834,7 @@ TEST(xml_round_trips)
             checkTGVsRef(*rg, d, dir, tn, tgPoints(d, dir), "tensor D" + std::to_string(dir));
         }
     }
-    // Files without the periodic attribute: hand-written XML holding the n+m stretched knots and n+m coefficient rows of d.
+    // Files without the periodic attribute: hand-written XML holding the n+m+p+1 stretched knots and the n+m coefficient rows of d.
     const std::string knots = "<Basis type=\"BSplineBasis\"><KnotVector degree=\"2\">-0.5 -0.25 0 0.25 0.5 0.75 1 1.25 1.5</KnotVector></Basis>\n";
     std::ostringstream curve;
     const gsMatrix<real_t> ex = expandRows(cn, d.n(), d.m());

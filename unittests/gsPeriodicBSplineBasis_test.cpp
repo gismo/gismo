@@ -145,7 +145,7 @@ TEST(basis_periodic_contract)
         checkContract(convert(cs[i]), cs[i], cs[i].tag + " setPeriodic");
         checkContract(twice, cs[i], cs[i].tag + " setPeriodic twice");
     }
-    // From-scratch constructor: n-1 interior elements on [0,1], degree p, multiplicity 1.
+    // From-scratch constructor: n-1 simple interior knots, i.e. n elements, on [0,1], degree p.
     for (size_t i = 0; i != c1c.size(); ++i)
         checkContract(Basis(0.0, 1.0, (unsigned)(c1c[i].n() - 1), (int)c1c[i].p, 1u, true), c1c[i], c1c[i].tag + " ctor");
     // The same constructor with interior multiplicity 2.

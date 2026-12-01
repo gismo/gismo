@@ -280,7 +280,8 @@ TEST(topo_multibasis)
     const MB listed(bl, bnd, ifc);
     checkCounts(listed.topology(), 1, 0, 2, "basis list with explicit lists", false);
     eq(listed.topology().isBoundary(patchSide(0, boundary::north)), true, "north kept as boundary");
-    // A multipatch of the cylinder and a multipatch holding a periodic curve (1D: its two ends are the 2 excluded sides) give the same counts.
+    // A multibasis from the cylinder multipatch has the counts of the basis itself; a multipatch holding a periodic curve has no
+    // boundary and no interface, its two ends are the 2 excluded sides.
     const MP cylinder(cyl(0)), curve(makeCurve(caseC2u(2, 4), crvCoefs(caseC2u(2, 4))));
     checkCounts(MB(cylinder).topology(), 2, 0, 2, "from a multipatch");
     checkCounts(curve, 0, 0, 2, "curve");

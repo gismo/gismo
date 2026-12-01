@@ -117,11 +117,12 @@ real_t projectionError(const gsBasis<real_t> & basis,
     space u = A.getSpace(basis, 1);
     auto f = A.getCoeff(fun);
 
-    // Normal equations of the projection: mass matrix and load vector.
+    // Assemble the normal equations of the projection: mass matrix and load vector.
     A.initSystem();
     A.assemble(u * u.tr());
     A.assemble(u * f);
 
+    // Solve for the coefficients with a direct sparse LU.
     gsSparseSolver<real_t>::LU solver;
     solver.compute(A.matrix());
     gsMatrix<real_t> coefs = solver.solve(A.rhs());
@@ -167,8 +168,8 @@ void runCase(const Case & c, const index_t N0, const index_t lmax)
     real_t prevErr = -1;
     bool prevValid = false;
 
-    // Level loop: N doubles per level; a level with fewer than p+1 functions
-    // admits no basis of degree p and is skipped.
+    // Level loop: N doubles per level. A periodic basis has N functions and
+    // exists only for N >= p+1; smaller levels are skipped for every variant.
     for (index_t l = 0; l <= lmax; ++l)
     {
         const index_t N = N0 << l;

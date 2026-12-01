@@ -598,8 +598,8 @@ TEST(kv_xml)
         kvFromXml(rows[i], kv);
         checkKv(kv, expected[i], "row " + std::to_string(i));
     }
-    // Refused rows: csize 3 is too small for a periodic space of degree 2; degree 0; a list whose seam knot is off by .05 (bad[0] = -.45
-    // against -.5); a base64 list whose first knot is off by .25.
+    // Refused rows: csize 3 is too small for a periodic space of degree 2; degree 0; a list whose first ghost knot is off by .05
+    // (bad[0] = -.45 against -.5); a base64 list whose first knot is off by .25.
     t[0] += real_t(.25);
     const std::string refused[] = {"<KnotVector degree=\"2\" mode=\"uniform\" csize=\"3\" periodic=\"1\">" + tail,
                                    "<KnotVector degree=\"0\" periodic=\"1\">0 0.5 1" + tail, kvListXml(bad, 2, true),
