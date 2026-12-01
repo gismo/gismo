@@ -1088,18 +1088,41 @@ std::false_type takesPeriodicArg(...);
 
 } // namespace
 
-// setPeriodic of a tensor patch takes a direction of any integer type, and a single bool does not compile: false would mean direction 0.
-// A curve has no direction argument, so there bool is the flag.
+// setPeriodic of a tensor patch or tensor basis takes a direction of any integer type, and a single bool does not compile: false would
+// mean direction 0. A curve has no direction argument, so there bool is the flag.
 TEST(tg_setPeriodic_refuses_bool)
 {
     CHECK(!decltype(takesPeriodicArg<TG, bool>(0))::value);
     CHECK((!decltype(takesPeriodicArg<gsTensorBSpline<3, real_t>, bool>(0))::value));
+    CHECK(!decltype(takesPeriodicArg<TB, bool>(0))::value);
+    CHECK(decltype(takesPeriodicArg<TB, int>(0))::value);
+    CHECK(decltype(takesPeriodicArg<TB, size_t>(0))::value);
     CHECK(decltype(takesPeriodicArg<TG, int>(0))::value);
     CHECK(decltype(takesPeriodicArg<TG, short_t>(0))::value);
     CHECK(decltype(takesPeriodicArg<TG, index_t>(0))::value);
     CHECK(decltype(takesPeriodicArg<TG, size_t>(0))::value);
     CHECK(decltype(takesPeriodicArg<TG, long long>(0))::value);
     CHECK(decltype(takesPeriodicArg<Crv, bool>(0))::value);
+}
+
+// A knot 1e-15 from the seam, p = 2 on [0,1]: the midpoint of its span lies within the seam tolerance, so refinement with coefficients
+// is refused. The patch must be unchanged whichever direction is the periodic one, so that basis and coefficients still match.
+TEST(tg_refused_refinement_changes_nothing)
+{
+    const std::vector<std::vector<real_t> > near = {{0, 0, 0, 1e-15, 0.5, 1, 1, 1}, {0, 0, 0, 0.5, 1 - 1e-15, 1, 1, 1}};
+    for (size_t i = 0; i != near.size(); ++i)
+    for (index_t dir = 0; dir != 2; ++dir)
+    {
+        KV kv(near[i], 2);
+        kv.setPeriodic(true);
+        const TB tb = 0 == dir ? TB(kv, npKnots()) : TB(npKnots(), kv);
+        gsMatrix<real_t> c(tb.size(), 2);
+        for (index_t r = 0; r != c.rows(); ++r) c.row(r) << real_t(r), real_t(r % 3);
+        TG g(tb, c);
+        const std::string w = "case " + std::to_string(i) + " D" + std::to_string(dir);
+        refuse(g, [](TG & x) { x.uniformRefine(); }, w + " uniformRefine");
+        eq(g.coefs().rows(), g.basis().size(), w + " rows match the basis");
+    }
 }
 
 }

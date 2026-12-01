@@ -868,13 +868,18 @@ void gsTensorBasis<d,T>::uniformRefine_withCoefs(gsMatrix<T>& coefs, int numKnot
 template<short_t d, class T>
 void gsTensorBasis<d,T>::uniformRefine_withTransfer(gsSparseMatrix<T,RowMajor> & transfer, int numKnots, int mul)
 {
-    gsSparseMatrix<T,RowMajor> B[d];
+    gsSparseMatrix<T,RowMajor> B[d], tmp;
 
-    // refine component bases and obtain their transfer matrices
+    // Obtain the transfer matrices from copies of the component bases: a
+    // component may refuse the refinement, which must leave all of them
+    // unchanged.
     for (short_t i = 0; i < d; ++i)
-    {
-        m_bases[i]->uniformRefine_withTransfer( B[i], numKnots, mul );
-    }
+        m_bases[i]->clone()->uniformRefine_withTransfer( B[i], numKnots, mul );
+
+    // Refine the components in place, which keeps references to them valid.
+    // The repeated univariate work is small compared to the tensor product.
+    for (short_t i = 0; i < d; ++i)
+        m_bases[i]->uniformRefine_withTransfer( tmp, numKnots, mul );
 
     tensorCombineTransferMatrices<d, T>( B, transfer );
 }
@@ -883,13 +888,13 @@ void gsTensorBasis<d,T>::uniformRefine_withTransfer(gsSparseMatrix<T,RowMajor> &
 template<short_t d, class T>
 void gsTensorBasis<d,T>::uniformCoarsen_withTransfer(gsSparseMatrix<T,RowMajor> & transfer, int numKnots)
 {
-    gsSparseMatrix<T,RowMajor> B[d];
+    gsSparseMatrix<T,RowMajor> B[d], tmp;
 
-    // refine component bases and obtain their transfer matrices
+    // Copies first, then in place, as in uniformRefine_withTransfer
     for (short_t i = 0; i < d; ++i)
-    {
-        m_bases[i]->uniformCoarsen_withTransfer( B[i], numKnots );
-    }
+        m_bases[i]->clone()->uniformCoarsen_withTransfer( B[i], numKnots );
+    for (short_t i = 0; i < d; ++i)
+        m_bases[i]->uniformCoarsen_withTransfer( tmp, numKnots );
 
     tensorCombineTransferMatrices<d, T>( B, transfer );
 }

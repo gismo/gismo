@@ -173,10 +173,10 @@ void gsBoehmRefine( KnotVectorType & knots,
 
     typedef typename std::iterator_traits<ValIt>::value_type T;
 
-    GISMO_ASSERT( (*valBegin >= knots[p]), "Value is before first knot: "
-                  << *valBegin <<" < " <<knots[p] );
-    // && (val[val.size()-1]<=knots[knots.size()-p-1]));
-    //assert( knots[knots.size()-p-1]<=val[val.size()-1] );
+    // Outside the domain iFind() or the loop below would index out of bounds
+    GISMO_ENSURE( knots[p] <= *valBegin && *(valEnd-1) <= knots[knots.size()-p-1],
+                  "gsBoehmRefine: values ["<< *valBegin <<", "<< *(valEnd-1)
+                  <<"] not in the domain ["<< knots[p] <<", "<< knots[knots.size()-p-1] <<"]" );
     const int np= coefs.rows();
     const int nk= std::distance( valBegin, valEnd );
     coefs.conservativeResize(np+nk, coefs.cols());

@@ -1322,8 +1322,13 @@ void gsTensorBSplineBasis<1,T>::uniformCoarsen_withTransfer(gsSparseMatrix<T,Row
 {
     // Simple implementation: coarsen and refine again.
     // Could be done more efficiently if needed.
-    std::vector<T> removedKnots = m_knots.coarsen(numKnots);
-    this->clone()->refine_withTransfer( transfer, removedKnots );
+    // On copies, since the re-insertion may refuse a knot.
+    KnotVectorType kvCoarse(m_knots);
+    const std::vector<T> removedKnots = kvCoarse.coarsen(numKnots);
+    uPtr coarse = this->clone();
+    coarse->knots() = kvCoarse;
+    coarse->refine_withTransfer( transfer, removedKnots );
+    m_knots.swap(kvCoarse);
 }
 
 template <class T>

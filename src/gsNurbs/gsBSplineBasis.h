@@ -210,7 +210,7 @@ public:
                 "Periodic basis: the multiplicity must be at least 1." );
             GISMO_ENSURE( degree >= 1 && mult_interior <= static_cast<unsigned>(degree),
                 "Periodic basis: the multiplicity must be at most the degree." );
-            GISMO_ENSURE( (interior+1)*static_cast<index_t>(mult_interior) >= degree+1,
+            GISMO_ENSURE( static_cast<index_t>(interior+1)*static_cast<index_t>(mult_interior) >= degree+1,
                 "Periodic basis: the number of functions must be at least degree+1." );
 
             m_p = degree;
@@ -708,7 +708,9 @@ public:
     /// transfer is the exact n x n_c map from the n_c reduced coarse
     /// coefficients to the n reduced fine ones. Throws std::runtime_error,
     /// leaving the basis and \a transfer unchanged, if the knot vector
-    /// refuses the coarsening. Cost as refine_withTransfer().
+    /// refuses the coarsening or the re-insertion of a removed knot (one
+    /// within the seam tolerance of the seam, a test that uniformCoarsen()
+    /// does not apply). Cost as refine_withTransfer().
     void uniformCoarsen_withTransfer(gsSparseMatrix<T,RowMajor> & transfer, int numKnots = 1);
 
     /// @brief Refine the basis by inserting the given knots and perform knot
@@ -905,7 +907,9 @@ public:
     /// (GISMO_ERROR, leaving the basis unchanged, if the knot vector is
     /// not suitable); if false, drops the periodic property and keeps the
     /// raw stretched knots (gsKnotVector::setPeriodic()): the result is
-    /// not clamped, and setPeriodic(true) restores the original basis. A
+    /// not clamped, so uniformRefine_withCoefs() and
+    /// uniformRefine_withTransfer(), which insert a knot in every span, throw
+    /// (gsBoehmRefine()), and setPeriodic(true) restores the original basis. A
     /// clamped open basis and curve come from gsBSpline::setPeriodic(false).
     void setPeriodic(bool flag = true)
     {

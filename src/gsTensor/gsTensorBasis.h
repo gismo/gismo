@@ -339,7 +339,8 @@ public:
     void uniformRefine_withCoefs(gsMatrix<T>& coefs, int numKnots = 1, int mul = 1, short_t const dir = -1) override;
 
     /// Refine the basis uniformly and produce a sparse matrix which
-    /// maps coarse coefficient vectors to refined ones
+    /// maps coarse coefficient vectors to refined ones. If a component
+    /// basis throws, all components and \a transfer are unchanged.
     void uniformRefine_withTransfer(gsSparseMatrix<T,RowMajor> & transfer, int numKnots = 1, int mul = 1) override;
 
     // Look at gsBasis class for documentation
@@ -349,7 +350,8 @@ public:
             m_bases[j]->uniformCoarsen(numKnots);
     }
 
-    // Look at gsBasis class for documentation
+    /// Look at gsBasis class for documentation. If a component basis
+    /// throws, all components and \a transfer are unchanged.
     void uniformCoarsen_withTransfer(gsSparseMatrix<T,RowMajor> & transfer, int numKnots = 1) override;
 
     // Look at gsBasis class for documentation

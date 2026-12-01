@@ -550,6 +550,12 @@ public:
         Self_t::component(dir).setPeriodic(true);
     }
 
+    /// Deleted: setPeriodic(false) would convert false to direction 0 and
+    /// make it periodic. Only an argument of type bool selects this
+    /// overload, so every integer type still converts to the direction.
+    template<class B, typename util::enable_if<std::is_same<B,bool>::value, int>::type = 0>
+    void setPeriodic( B ) = delete;
+
     /// Sets the coefficients so that the resulting TensorBSpline is periodic in direction dir.
     ///
     /// Ghost-layout helper: input and output have trueSize() = n+m slices in

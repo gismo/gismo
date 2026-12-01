@@ -61,6 +61,11 @@ void gsBoehmSingle( iter knot,   // Knot iterator
 /// Performs knot refinement on "knots" and coefficients "coefs", by
 /// adding new knots vals
 /// NURBS book p.165 modified
+///
+/// The values must be sorted. Throws std::runtime_error, leaving knots and
+/// coefs unchanged, if knots is periodic or if the first or last value is
+/// outside the domain [knots[p], knots[size-p-1]]; on a vector that is not
+/// clamped this includes every value in the spans outside the domain.
 template<class KnotVectorType, class Mat, class ValIt>
 void gsBoehmRefine( KnotVectorType & knots,
                     Mat & coefs, //all Coefficients

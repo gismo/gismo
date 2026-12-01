@@ -546,6 +546,69 @@ TEST(transfer_refused)
     checkIdentity3(T, "uniformCoarsen_withTransfer");
 }
 
+// A knot 1e-15 from the seam, p = 2 on [0,1]: the coefficient-free uniform refinement and coarsening accept its span, those with a
+// transfer matrix refuse the midpoint. A refusal leaves the univariate basis, every direction of a tensor basis and the transfer unchanged.
+TEST(near_seam_transfer_refused)
+{
+    const std::vector<std::vector<real_t> > near = {{0, 0, 0, 1e-15, 0.5, 1, 1, 1}, {0, 0, 0, 0.5, 1 - 1e-15, 1, 1, 1}};
+    for (size_t i = 0; i != near.size(); ++i)
+    {
+        const std::string w = "case " + std::to_string(i);
+        KV kv(near[i], 2);
+        kv.setPeriodic(true);
+        SpM T = identity3();
+        Basis b(kv);
+        refuse(b, [&](Basis & y) { y.uniformRefine_withTransfer(T); }, w + " uniformRefine_withTransfer");
+        b.uniformRefine();
+        eq(b.size(), (index_t)7, w + " refined size");
+        refuse(b, [&](Basis & y) { y.uniformCoarsen_withTransfer(T); }, w + " uniformCoarsen_withTransfer");
+        b.uniformCoarsen();
+        eq(b.size(), (index_t)4, w + " coarsened size");
+        for (index_t dir = 0; dir != 2; ++dir)
+        {
+            const std::string wd = w + " D" + std::to_string(dir);
+            TB tb = 0 == dir ? TB(kv, npKnots()) : TB(npKnots(), kv);
+            refuse(tb, [&](TB & y) { y.uniformRefine_withTransfer(T); }, wd + " tensor uniformRefine_withTransfer");
+            tb.uniformRefine();
+            refuse(tb, [&](TB & y) { y.uniformCoarsen_withTransfer(T); }, wd + " tensor uniformCoarsen_withTransfer");
+        }
+        checkIdentity3(T, w + " transfer kept");
+    }
+}
+
+// The raw stretched knots of an unwrapped basis are not clamped. Refinement with coefficients or a transfer accepts knots in the domain
+// [a,b] and refuses any knot outside it, so also the uniform refinement, which inserts a knot in every span; basis and coefficients are kept.
+TEST(basis_unwrapped_refinement_range)
+{
+    const PeriodDesc cases[] = {caseC2u(2, 4), caseC3n(), caseE2()};
+    for (index_t i = 0; i != 3; ++i)
+    {
+        const PeriodDesc & d = cases[i];
+        Basis b = convert(d);
+        b.setPeriodic(false);
+        gsMatrix<real_t> c = expandRows(crvCoefs(d), d.n(), d.m());
+        const gsMatrix<real_t> c0 = c;
+        SpM T = identity3();
+        refuse(b, [&](Basis & y) { y.uniformRefine_withCoefs(c); }, d.tag + " uniformRefine_withCoefs");
+        refuse(b, [&](Basis & y) { y.uniformRefine_withTransfer(T); }, d.tag + " uniformRefine_withTransfer");
+        const real_t outside[] = {d.a - d.L() / 64, d.b + d.L() / 64};
+        for (index_t k = 0; k != 2; ++k)
+        {
+            const std::vector<real_t> v(1, outside[k]);
+            refuse(b, [&](Basis & y) { y.refine_withCoefs(c, v); }, d.tag + " knot outside " + std::to_string(k));
+        }
+        // Tolerance 0: a refused call must not write the coefficient matrix.
+        checkMatClose(c, c0, d.tag + " coefficients kept", 0);
+        checkIdentity3(T, d.tag + " transfer kept");
+
+        // A knot of the domain keeps the function.
+        const gsMatrix<real_t> U = samplePoints(d), v0 = b.evalFunc(U, c);
+        b.refine_withCoefs(c, std::vector<real_t>(1, d.a + d.L() / 64));
+        eq(b.size(), d.n() + d.m() + 1, d.tag + " refined size");
+        checkMatClose(b.evalFunc(U, c), v0, d.tag + " refined values");
+    }
+}
+
 // On a non-dyadic period the value of a ghost knot reduced by one shift differs from its twin by round-off.  refine_withCoefs and
 // refine_withTransfer insert the ghost value as its twin (the knots equal those of the twin insertion exactly and the transfer describes
 // the same space as the regenerated basis); b+L, a-L and values within the seam tolerance are refused with the coefficients kept.
