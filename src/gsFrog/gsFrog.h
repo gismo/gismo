@@ -1,7 +1,7 @@
 /** @file gsFrog.h
 
     @brief FROG splines: quad meshes with per-face tensor-product Bezier
-    patches of a global bidegree.
+    patches of a global degree.
 
     This file is part of the G+Smo library.
 

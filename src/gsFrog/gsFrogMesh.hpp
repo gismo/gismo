@@ -66,9 +66,9 @@ gsMultiPatch<T> gsFrogMesh<T>::toMultiPatch(const std::vector<gsMatrix<T> > & fa
     patches.reserve(nF);
     for (index_t i = 0; i < nF; ++i)
     {
-        GISMO_ASSERT(faceCoefs[i].rows() == (m_degU + 1) * (m_degV + 1),
+        GISMO_ASSERT(faceCoefs[i].rows() == (m_degree + 1) * (m_degree + 1),
                      "gsFrogMesh::toMultiPatch: coefficient grid of face " << i
-                     << " must have (p+1)(q+1) rows.");
+                     << " must have (p+1)^2 rows.");
         patches.push_back(new gsTensorBSpline<2,T>(bezierPatch(i, faceCoefs[i])));
     }
 
@@ -141,7 +141,7 @@ gsFrogMesh<T>::facesAround(Vertex v) const
 }
 
 template<class T>
-gsFrogMesh<T> gsFrogMesh<T>::makeSingleEV(index_t valence, index_t rings, short_t p, short_t q)
+gsFrogMesh<T> gsFrogMesh<T>::makeSingleEV(index_t valence, index_t rings, short_t p)
 {
     // Combinatorial disk matching the template layout: v sectors, each an
     // rings x rings grid of quads; patch (s,a,b) of the template is exactly
@@ -174,7 +174,7 @@ gsFrogMesh<T> gsFrogMesh<T>::makeSingleEV(index_t valence, index_t rings, short_
                 sm.add_face(std::vector<V>{ Pof(s, a, b), Pof(s, a+1, b),
                                             Pof(s, a+1, b+1), Pof(s, a, b+1) });
 
-    return gsFrogMesh<T>(sm, p, q);
+    return gsFrogMesh<T>(sm, p);
 }
 
 } // namespace gismo

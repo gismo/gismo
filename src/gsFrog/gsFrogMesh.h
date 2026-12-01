@@ -1,6 +1,6 @@
 /** @file gsFrogMesh.h
 
-    @brief Quad mesh with a global bidegree, carrying FROG-spline topology.
+    @brief Quad mesh with a global degree, carrying FROG-spline topology.
 
     This file is part of the G+Smo library.
 
@@ -21,11 +21,11 @@ namespace gismo
 {
 
 /**
-    @brief Quad mesh with a global bidegree (p,q) for FROG splines.
+    @brief Quad mesh with a global degree p for FROG splines.
 
     A FROG spline lives on a mesh of quadrangular faces; every face carries a
-    tensor-product Bezier patch of the same bidegree (p,q) on the whole mesh.
-    This class bundles the combinatorial mesh (gsSurfMesh) with the bidegree
+    tensor-product Bezier patch of the same degree p on the whole mesh.
+    This class bundles the combinatorial mesh (gsSurfMesh) with the degree
     and provides the topological glue (edge interfaces / boundary sides) that
     G+Smo assemblers expect from a gsMultiPatch / gsMultiBasis.
 
@@ -50,21 +50,21 @@ public:
     typedef memory::shared_ptr<gsFrogMesh>       Ptr;
     typedef memory::shared_ptr<const gsFrogMesh> ConstPtr;
 
-    gsFrogMesh() : m_degU(0), m_degV(0) { }
+    gsFrogMesh() : m_degree(0) { }
 
-    gsFrogMesh(const Mesh & mesh, short_t degU, short_t degV)
-        : m_mesh(mesh), m_degU(degU), m_degV(degV) { checkQuads(); }
+    gsFrogMesh(const Mesh & mesh, short_t degree)
+        : m_mesh(mesh), m_degree(degree) { checkQuads(); }
 
     const Mesh & mesh() const { return m_mesh; }
     Mesh &       mesh()       { return m_mesh; }
 
-    /// Bidegree: degree(0)=p (u-direction), degree(1)=q (v-direction)
-    short_t degree(short_t dir) const { return dir == 0 ? m_degU : m_degV; }
-    void setDegree(short_t p, short_t q) { m_degU = p; m_degV = q; }
+    /// Global degree p (same in both tensor directions)
+    short_t degree() const { return m_degree; }
+    void setDegree(short_t p) { m_degree = p; }
 
-    /// Mesh with the same combinatorics but bidegree elevated by k in both directions
+    /// Mesh with the same combinatorics but degree elevated by k
     Ptr degreeElevated(short_t k = 1) const
-    { return Ptr(new gsFrogMesh<T>(m_mesh, m_degU + k, m_degV + k)); }
+    { return Ptr(new gsFrogMesh<T>(m_mesh, m_degree + k)); }
 
     index_t nFaces() const    { return static_cast<index_t>(m_mesh.n_faces()); }
     index_t nVertices() const { return static_cast<index_t>(m_mesh.n_vertices()); }
@@ -99,9 +99,9 @@ public:
     /// valence*rings*rings faces); patch (s,a,b) of a FROG template is exactly
     /// face (s,a,b) here, with the wedge identification (s,0,x) ~ (s+1,x,0)
     /// and the center vertex shared by all sectors. Vertex positions are left
-    /// at the origin (the mesh is combinatorial). Bidegree (p,q) can be set
-    /// directly here (default 0,0 = unset).
-    static gsFrogMesh makeSingleEV(index_t valence, index_t rings, short_t p = 0, short_t q = 0);
+    /// at the origin (the mesh is combinatorial). The degree p can be set
+    /// directly here (default 0 = unset).
+    static gsFrogMesh makeSingleEV(index_t valence, index_t rings, short_t p = 0);
 
     /// Local side k (0..3) of face f as a halfedge: side k is the edge from
     /// corner k to corner k+1 (corner k = from_vertex of side k). Note that
@@ -140,13 +140,13 @@ public:
     static gsKnotVector<T> bezierKnotVector(short_t deg)
     { return gsKnotVector<T>(T(0), T(1), 0, deg + 1, 1, deg); }
 
-    /// Tensor-product Bezier basis of bidegree (p,q) on the unit square
+    /// Tensor-product Bezier basis of degree (p,p) on the unit square
     gsTensorBSplineBasis<2,T> bezierBasis() const
-    { return gsTensorBSplineBasis<2,T>(bezierKnotVector(m_degU), bezierKnotVector(m_degV)); }
+    { return gsTensorBSplineBasis<2,T>(bezierKnotVector(m_degree), bezierKnotVector(m_degree)); }
 
     /// Tensor-product Bezier patch on face \a face with control grid \a coefs
-    /// (coefs: (p+1)(q+1) x dim, G+Smo geometry convention; grid index (i,j)
-    /// corresponds to local parameter (i/p, j/q))
+    /// (coefs: (p+1)^2 x dim, G+Smo geometry convention; grid index (i,j)
+    /// corresponds to local parameter (i/p, j/p))
     gsTensorBSpline<2,T> bezierPatch(index_t face, const gsMatrix<T> & coefs) const
     { return gsTensorBSpline<2,T>(bezierBasis(), coefs); }
 
@@ -177,7 +177,7 @@ private:
     }
 
     Mesh   m_mesh;
-    short_t m_degU, m_degV;
+    short_t m_degree;
 };
 
 } // namespace gismo

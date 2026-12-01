@@ -22,10 +22,10 @@ namespace gismo
 /**
     @brief Basis of FROG splines on a gsFrogMesh.
 
-    A FROG basis on a quad mesh with bidegree (p,q) is a sparse coupling map
+    A FROG basis on a quad mesh with degree p is a sparse coupling map
     (local-to-global, G+Smo gsWeightMapper convention)
 
-        S : R^{ nFaces * (p+1)(q+1) }  x  R^{ nDofs }  ->  R,
+        S : R^{ nFaces * (p+1)^2 }  x  R^{ nDofs }  ->  R,
 
     i.e. S(i_local, j_global) is the weight of per-face Bezier coefficient
     i_local in global basis function j_global.
@@ -41,7 +41,7 @@ namespace gismo
     gsOptProblem.
 
     The basis is constructed in place from a mesh and a map; loading from file
-    (gsFileData XML: gsSurfMesh + bidegree + sparse map) will be added later.
+    (gsFileData XML: gsSurfMesh + degree + sparse map) will be added later.
 
     \ingroup Frog
 */
@@ -58,16 +58,16 @@ public:
     explicit gsFrogBasis(MeshConstPtr mesh) { initIdentity(mesh); }
 
     /// In-place construction from a mesh and a coupling map S
-    /// (S.rows() must equal nFaces*(p+1)(q+1) local dofs; S.cols() = global dofs)
+    /// (S.rows() must equal nFaces*(p+1)^2 local dofs; S.cols() = global dofs)
     void init(MeshConstPtr mesh, const gsSparseMatrix<T> & map);
 
     /// C^-1 basis: S = identity
     void initIdentity(MeshConstPtr mesh);
 
     /// Load a FROG basis from a template directory (e.g. "frog/systems/lagrange"):
-    /// mesh bidegree must already be set to (p,p); builds the coupling map with
-    /// EV neighborhoods from full-v<valence>p<p>.xml and the regular C1 stencil
-    /// elsewhere, then init(mesh, S). See gsFrogBuildCouplingMap.
+    /// mesh degree must already be set to p (mesh->setDegree(p)); builds the
+    /// coupling map with EV neighborhoods from full-v<valence>p<p>.xml and the
+    /// regular C1 stencil elsewhere, then init(mesh, S). See gsFrogBuildCouplingMap.
     void loadFromTemplate(MeshConstPtr mesh, const std::string & templateDir, short_t p);
 
     MeshConstPtr mesh() const { return m_mesh; }
@@ -96,7 +96,7 @@ public:
     /// Global dof vector -> scalar FROG spline (S applied, split per face)
     gsFrogSpline<T> makeSpline(const gsVector<T> & globalCoefs) const;
 
-    /// Whole-mesh degree elevation (p,q) -> (p+k,q+k): the Bezier multi-basis is
+    /// Whole-mesh degree elevation p -> p+k: the Bezier multi-basis is
     /// elevated and S is composed with the block-diagonal per-face elevation
     /// operators (basis functions are unchanged as functions).
     gsFrogBasis degreeElevate(short_t k = 1) const;

@@ -16,9 +16,9 @@ template<class T>
 void gsFrogBasis<T>::init(MeshConstPtr mesh, const gsSparseMatrix<T> & map)
 {
     GISMO_ASSERT(mesh, "gsFrogBasis::init: no mesh.");
-    const index_t per = (mesh->degree(0) + 1) * (mesh->degree(1) + 1);
+    const index_t per = (mesh->degree() + 1) * (mesh->degree() + 1);
     GISMO_ASSERT(map.rows() == mesh->nFaces() * per,
-                 "gsFrogBasis::init: map must have nFaces*(p+1)(q+1) rows (local dofs).");
+                 "gsFrogBasis::init: map must have nFaces*(p+1)^2 rows (local dofs).");
 
     m_mesh = mesh;
     m_map  = map;
@@ -34,7 +34,7 @@ void gsFrogBasis<T>::init(MeshConstPtr mesh, const gsSparseMatrix<T> & map)
 template<class T>
 void gsFrogBasis<T>::initIdentity(MeshConstPtr mesh)
 {
-    const index_t per = (mesh->degree(0) + 1) * (mesh->degree(1) + 1);
+    const index_t per = (mesh->degree() + 1) * (mesh->degree() + 1);
     const index_t n   = mesh->nFaces() * per;
     m_map = gsSparseMatrix<T>(n, n);
     m_map.setIdentity();
@@ -45,8 +45,8 @@ template<class T>
 void gsFrogBasis<T>::loadFromTemplate(MeshConstPtr mesh, const std::string & templateDir, short_t p)
 {
     GISMO_ASSERT(mesh, "gsFrogBasis::loadFromTemplate: no mesh.");
-    GISMO_ASSERT(mesh->degree(0) == p && mesh->degree(1) == p,
-                 "gsFrogBasis::loadFromTemplate: set the mesh bidegree to (p,p) first (mesh->setDegree(p,p)).");
+    GISMO_ASSERT(mesh->degree() == p,
+                 "gsFrogBasis::loadFromTemplate: set the mesh degree to p first (mesh->setDegree(p)).");
     init(mesh, gsFrogBuildCouplingMap<T>(*mesh, templateDir, p));
 }
 
@@ -65,7 +65,7 @@ gsFrogSpline<T> gsFrogBasis<T>::makeSpline(const gsVector<T> & globalCoefs) cons
 {
     GISMO_ASSERT(globalCoefs.size() == size(),
                  "gsFrogBasis::makeSpline: coefficient vector has wrong size.");
-    const index_t per = (m_mesh->degree(0) + 1) * (m_mesh->degree(1) + 1);
+    const index_t per = (m_mesh->degree() + 1) * (m_mesh->degree() + 1);
     const gsVector<T> local = m_map * globalCoefs;
 
     std::vector<gsMatrix<T> > coefs(m_mesh->nFaces());
@@ -80,8 +80,8 @@ template<class T>
 gsFrogBasis<T> gsFrogBasis<T>::degreeElevate(short_t k) const
 {
     typename FrogMesh::Ptr emesh = m_mesh->degreeElevated(k);
-    const index_t per  = (m_mesh->degree(0) + 1) * (m_mesh->degree(1) + 1);
-    const index_t perE = (emesh->degree(0) + 1) * (emesh->degree(1) + 1);
+    const index_t per  = (m_mesh->degree() + 1) * (m_mesh->degree() + 1);
+    const index_t perE = (emesh->degree() + 1) * (emesh->degree() + 1);
 
     // block-diagonal elevation operator S_elev: per-face Bezier elevation E_f,
     // obtained by elevating the identity control grid of each face

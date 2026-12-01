@@ -21,7 +21,8 @@
     Command line parameters (see also --help):
     \code
     -v, --valence    Valence of the extraordinary vertex.          (default: 3)
-    -p, --degree     Bidegree of the Bezier patches.               (default: 4)
+    -p, --degree     Degree of the Bezier patches (equal in both
+                     tensor directions).                          (default: 4)
     -d, --frogDir    Frog directory containing the file
                      full-v<valence>p<degree>.xml, resolved via
                      gsFileManager (data dir first, then cwd).    (default: frog/systems/lagrange)
@@ -58,7 +59,7 @@ int main(int argc, char* argv[])
 
     gsCmdLine cmd("Export the functions of a FROG generating system to ParaView timesteps.");
     cmd.addInt   ("v", "valence", "Valence of the extraordinary vertex", valence);
-    cmd.addInt   ("p", "degree",  "Bidegree of the Bezier patches", degree);
+    cmd.addInt   ("p", "degree",  "Degree of the Bezier patches (equal in both tensor directions)", degree);
     cmd.addString("d", "frogDir", "Frog directory containing full-v<valence>p<degree>.xml (resolved via gsFileManager)", frogDir);
     cmd.addString("r", "refDir",  "Reference-configuration directory containing refconfig-v<valence>p<degree>.xml", refDir);
     cmd.addString("o", "output",  "Output folder; a subfolder named after the frog directory is created inside it", output);
@@ -105,7 +106,7 @@ int main(int argc, char* argv[])
 
     // (3) combinatorial single-EV mesh (R rings) for the patch layout/topology;
     //     face index = s*R*R + a*R + b matches patch (s,a,b)
-    gsFrogMesh<real_t> mesh = gsFrogMesh<real_t>::makeSingleEV(v, R, p, p);
+    gsFrogMesh<real_t> mesh = gsFrogMesh<real_t>::makeSingleEV(v, R, p);
     const index_t nF = mesh.nFaces();
     const index_t per = (p + 1) * (p + 1);
 
@@ -150,7 +151,7 @@ int main(int argc, char* argv[])
                     coefs[face] = c;
                 }
         gsMultiPatch<real_t> mp = mesh.toMultiPatch(coefs);
-        pc.newTimeStep(mp, static_cast<real_t>(f));  // timestep value = function index (file order)
+        pc.newTimeStep(mp, (real_t)f);  // timestep value = function index (file order)
         pc.saveTimeStep();
         if (pcNet)
         {
@@ -163,7 +164,10 @@ int main(int argc, char* argv[])
             }
         }
     }
+
     pc.save();
+    gsInfo << "Wrote " << collFn << " with " << T << " timesteps (one .vts per patch per function)\n";
+
     if (pcNet)
     {
         pcNet->save();
@@ -171,6 +175,5 @@ int main(int argc, char* argv[])
                << " timesteps (one .vtp control net per patch per function)\n";
     }
 
-    gsInfo << "Wrote " << collFn << " with " << T << " timesteps (one .vts per patch per function)\n";
     return EXIT_SUCCESS;
 }

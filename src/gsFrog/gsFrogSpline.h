@@ -19,16 +19,16 @@ namespace gismo
 /**
     @brief One FROG spline on a gsFrogMesh.
 
-    A FROG spline is a quad mesh with a global bidegree (p,q) together with one
+    A FROG spline is a quad mesh with a global degree p together with one
     tensor-product Bezier control grid per face: grid f has size
-    dim x (p+1)(q+1), where dim is the target dimension (dim=1 for a scalar
+    dim x (p+1)^2, where dim is the target dimension (dim=1 for a scalar
     FROG spline, dim=2/3 when the spline itself is the geometry/domain).
 
     Smoothness across edges is NOT stored here; a priori the spline is C^-1
     (the per-face patches are independent). Smoothness is a property of the
     basis (the coupling map), see gsFrogBasis.
 
-    FROG splines on the same mesh (same gsFrogMesh object and bidegree) form a
+    FROG splines on the same mesh (same gsFrogMesh object and degree) form a
     vector space: linear combinations are componentwise on the face grids.
 
     \ingroup Frog
@@ -58,7 +58,7 @@ public:
     {
         m_mesh = mesh;
         m_dim  = dim;
-        const index_t per = (mesh->degree(0) + 1) * (mesh->degree(1) + 1);
+        const index_t per = (mesh->degree() + 1) * (mesh->degree() + 1);
         m_coefs.assign(mesh->nFaces(), gsMatrix<T>::Zero(per, dim));
     }
 
@@ -69,7 +69,7 @@ public:
     const gsMatrix<T> & coefs(index_t f) const { return m_coefs[f]; }
     gsMatrix<T> &       coefs(index_t f)       { return m_coefs[f]; }
 
-    /// true if both splines live on the same mesh with the same bidegree and dim
+    /// true if both splines live on the same mesh with the same degree and dim
     bool sameMesh(const gsFrogSpline & other) const
     { return m_mesh == other.m_mesh && m_dim == other.m_dim && nFaces() == other.nFaces(); }
 
@@ -77,7 +77,7 @@ public:
 
     gsFrogSpline operator+(const gsFrogSpline & o) const
     {
-        GISMO_ASSERT(sameMesh(o), "gsFrogSpline: addition requires the same mesh and bidegree.");
+        GISMO_ASSERT(sameMesh(o), "gsFrogSpline: addition requires the same mesh and degree.");
         gsFrogSpline res(m_mesh, m_coefs);
         for (index_t f = 0; f < nFaces(); ++f) res.m_coefs[f] += o.m_coefs[f];
         return res;
@@ -85,7 +85,7 @@ public:
 
     gsFrogSpline operator-(const gsFrogSpline & o) const
     {
-        GISMO_ASSERT(sameMesh(o), "gsFrogSpline: subtraction requires the same mesh and bidegree.");
+        GISMO_ASSERT(sameMesh(o), "gsFrogSpline: subtraction requires the same mesh and degree.");
         gsFrogSpline res(m_mesh, m_coefs);
         for (index_t f = 0; f < nFaces(); ++f) res.m_coefs[f] -= o.m_coefs[f];
         return res;
@@ -127,7 +127,7 @@ public:
 
     gsMultiPatch<T> toMultiPatch() const { return m_mesh->toMultiPatch(m_coefs); }
 
-    // ---- whole-mesh degree elevation (p,q) -> (p+k,q+k) ----
+    // ---- whole-mesh degree elevation p -> p+k ----
 
     gsFrogSpline degreeElevate(short_t k = 1) const;
 
@@ -137,7 +137,7 @@ private:
         GISMO_ASSERT(m_mesh, "gsFrogSpline: no mesh.");
         GISMO_ASSERT(static_cast<index_t>(m_coefs.size()) == m_mesh->nFaces(),
                      "gsFrogSpline: need one coefficient grid per face.");
-        const index_t per = (m_mesh->degree(0) + 1) * (m_mesh->degree(1) + 1);
+        const index_t per = (m_mesh->degree() + 1) * (m_mesh->degree() + 1);
         for (index_t f = 0; f < nFaces(); ++f)
         {
             GISMO_ASSERT(m_coefs[f].rows() == per && m_coefs[f].cols() == m_dim,
@@ -147,7 +147,7 @@ private:
 
     MeshConstPtr             m_mesh;
     short_t                  m_dim;
-    std::vector<gsMatrix<T> > m_coefs;   // per face: (p+1)(q+1) x dim (geometry convention)
+    std::vector<gsMatrix<T> > m_coefs;   // per face: (p+1)^2 x dim (geometry convention)
 };
 
 } // namespace gismo
