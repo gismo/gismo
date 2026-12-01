@@ -624,7 +624,7 @@ namespace gismo
 #elif __APPLE__
 
     std::string CPUBrandString;
-    std::size_t size = 32;
+    std::size_t size = 128;
 
     // Supply an oversized buffer, and avoid an extra call to sysctlbyname.
     CPUBrandString.resize(size);
@@ -636,7 +636,7 @@ namespace gismo
         return CPUBrandString;
     }
     else
-        return 0;
+        return "Unknown-CPU";
 
 #elif __linux__ || __unix__
 #   if defined(__x86_64__) && ( defined(__GNUC__) || defined(__clang__) || defined(__INTEL_COMPILER) || defined(__SUNCC_PRO))

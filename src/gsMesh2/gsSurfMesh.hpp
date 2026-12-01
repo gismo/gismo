@@ -1198,9 +1198,9 @@ void gsXml< gsSurfMesh<Scalar> >::get_into(gsXmlNode * node, gsSurfMesh<Scalar> 
                 str.clear();
                 str.str( child->value() );
                 auto heprop = result.template halfedge_property<bool>( child->first_attribute("name")->value() );
-                index_t r,c;
-                while( (str >> r) && (str >> c) )
-                    heprop[ result.find_halfedge(Vertex(r),Vertex(c))] = true;
+                index_t v0, v1;
+                while( (str >> v0) && (str >> v1) )
+                    heprop[ result.find_halfedge(Vertex(v0),Vertex(v1))] = true;
             }
             else if ( !strcmp( child->first_attribute("type")->value(), "Point" ) )
             {
