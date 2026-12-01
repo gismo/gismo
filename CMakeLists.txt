@@ -100,11 +100,6 @@ endif()
 ## Cmake Inclusions and configuration options
 ## #################################################################
 
-#Fix for Eigen directory
-if (NOT WIN32 AND NOT EXISTS "${PROJECT_BINARY_DIR}/Eigen")
-  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink ${PROJECT_SOURCE_DIR}/external/gsEigen ${PROJECT_BINARY_DIR}/Eigen)
-endif()
-
 set(CMAKE_INSTALL_MESSAGE NEVER)
 
 #Use solution folders for Visual Studio
@@ -195,6 +190,10 @@ set(INCLUDE_INSTALL_DIR include CACHE STRING "Installation directory for header 
 #functions to fetch(download) head revision from git or Subversion
 include(gsFetch)
 
+# Selects Eigen 5 and appends it to GISMO_INCLUDE_DIRS. Everything below relies on it, so it is
+# processed here and not from src/CMakeLists.txt, which comes after the externals and optional modules.
+add_subdirectory(src/gsEigen)
+
 if (EIGEN_USE_MKL_ALL)
   # See http://eigen.tuxfamily.org/dox/TopicUsingIntelMKL.html
   find_package(MKL REQUIRED)
@@ -230,6 +229,8 @@ endif()
 
 #first time
 include_directories(${GISMO_INCLUDE_DIRS})
+# Eigen is third-party: -isystem silences warnings (e.g. -Wmaybe-uninitialized false positives) inside its headers
+include_directories(SYSTEM ${EIGEN_INCLUDE_DIR})
 
 # Add externals directory
 add_subdirectory(external)

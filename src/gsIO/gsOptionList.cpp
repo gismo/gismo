@@ -613,6 +613,7 @@ void pybind11_init_gsOptionList(py::module &m) {
 
     .def(py::init<>())
     .def("assign", static_cast<gsOptionList& (gsOptionList::*)(const gsOptionList&)>(&gsOptionList::operator=))
+
     // Constructor from Python dict: converts dict keys/values to gsOptionList entries
     .def(py::init([](const py::dict& dict_opts) {
         gsOptionList* opt = new gsOptionList();
@@ -635,9 +636,7 @@ void pybind11_init_gsOptionList(py::module &m) {
         return opt;
     }), "Construct gsOptionList from a Python dictionary")
 
-#if EIGEN_HAS_RVALUE_REFERENCES
     .def(py::init<const gsOptionList&>())
-#endif
 
     .def("__repr__",
          [](const gsOptionList &obj) {
