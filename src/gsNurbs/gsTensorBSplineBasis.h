@@ -52,9 +52,9 @@ In the periodic direction pd:
  + elementSupport() is clipped to [a,b];
  + coefficients hold n reduced slices in pd (perCoefs() converts from the
    n+m ghost layout);
- + refine_withTransfer() and refine_withCoefs() refine pd first, through
-   the exact 1D transfer of the component, so a refusal leaves the basis
-   unchanged.
+ + refine_withTransfer() and refine_withCoefs() refine pd through the exact
+   1D transfer of the component; a refusal in any direction leaves the
+   basis unchanged.
 
     \ingroup basis
     \ingroup Nurbs
@@ -285,12 +285,15 @@ public:
      * basis.
      *
      * In a periodic direction the coefficients and the transfer act on the n
-     * reduced slices; that direction is refined first, by the exact 1D
-     * transfer of its component, so a refused knot (e.g. on the seam) leaves
-     * the basis unchanged.
+     * reduced slices and that direction is refined by the exact 1D transfer
+     * of its component. A knot that a direction refuses (on the seam, see
+     * gsKnotVector::insert(), or outside the domain of a non-periodic
+     * direction) throws std::runtime_error and leaves the basis and
+     * \a transfer unchanged.
      *
      * \param[out]  transfer Transfer matrix
-     * \param[in] refineKnots Coordinate-wise knot values to be inserted
+     * \param[in] refineKnots Coordinate-wise knot values to be inserted,
+     * sorted in every non-periodic direction
      */
     void refine_withTransfer(gsSparseMatrix<T,RowMajor> & transfer, const std::vector< std::vector<T> >& refineKnots);
     void refine_withTransfer(gsSparseMatrix<T,RowMajor> & transfer, gsMatrix<T> const & boxes)
@@ -305,12 +308,14 @@ public:
      * Also takes the old coefficients and changes them to reflect the new coefficients.
      *
      * In a periodic direction the coefficients and the transfer act on the n
-     * reduced slices; that direction is refined first, by the exact 1D
-     * transfer of its component, so a refused knot (e.g. on the seam) leaves
-     * the basis (and \a coefs) unchanged.
+     * reduced slices and that direction is refined by the exact 1D transfer
+     * of its component. A knot that a direction refuses (as in
+     * refine_withTransfer()) throws std::runtime_error and leaves the basis
+     * and \a coefs unchanged.
      *
      * \param[out]  coefs new coefficients
-     * \param refineKnots Coordinate-wise knot values to be inserted
+     * \param refineKnots Coordinate-wise knot values to be inserted,
+     * sorted in every non-periodic direction
      *
      * \todo rename to insertKnots_withCoefs
      */

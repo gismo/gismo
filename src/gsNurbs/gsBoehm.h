@@ -124,6 +124,10 @@ void gsTensorBoehm(
 ///                     we want to insert
 /// \param update_knots - if we should update "knots" or not
 ///
+/// The range must be sorted and not empty. Throws std::runtime_error, leaving
+/// knots and coefs unchanged, if knots is periodic or if the first or last
+/// value is outside the domain [knots[p], knots[size-p-1]].
+///
 /// \ingroup Nurbs
 //
 // Algorithm is based on gsBoehmRefine and THE NURBS BOOK

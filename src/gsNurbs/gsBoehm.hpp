@@ -392,8 +392,9 @@ void gsTensorBoehmRefine(
     const int p = knots.degree(); // degree
     const int d = str.size();    // dimension
 
-    GISMO_ASSERT(knots[p] <= *valBegin && *(valEnd - 1) <= knots[nk - p - 1],
-                 "Can not insert knots, they are out of the knot range");
+    GISMO_ENSURE(knots[p] <= *valBegin && *(valEnd - 1) <= knots[nk - p - 1],
+                 "gsTensorBoehmRefine: values ["<< *valBegin <<", "<< *(valEnd - 1)
+                 <<"] not in the domain ["<< knots[p] <<", "<< knots[nk - p - 1] <<"]");
     GISMO_ASSERT(direction < d,
                  "We can not insert a knot in a given direction");
 

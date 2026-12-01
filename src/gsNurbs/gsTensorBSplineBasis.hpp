@@ -72,21 +72,19 @@ refine_withTransfer(gsSparseMatrix<T,RowMajor> & transfer,
 {
     GISMO_ASSERT( refineKnots.size() == d, "refineKnots vector has wrong size" );
     gsSparseMatrix<T,RowMajor> B[d];
+    (void)periodicDirection(); // throws on two periodic directions
 
-    // Refine component bases and obtain their transfer matrices. The
-    // periodic direction goes first: its transfer may refuse (e.g. a knot
-    // at the seam), and a refusal must leave the basis unchanged, which
-    // only holds before any other component is refined.
-    const int pd = periodicDirection();
-    if (-1 != pd)
-        this->component(pd).refine_withTransfer( B[pd], refineKnots[pd] );
-    for (unsigned i = 0; i < d; ++i)
-    {
-        if (static_cast<int>(i) != pd)
-            this->component(i).refine_withTransfer( B[i], refineKnots[i] );
-    }
+    // Refine a copy and obtain the univariate transfer matrices: a component
+    // may refuse a knot, which must leave all of them unchanged.
+    gsTensorBSplineBasis tmp(*this);
+    for (short_t i = 0; i < d; ++i)
+        tmp.component(i).refine_withTransfer( B[i], refineKnots[i] );
 
     tensorCombineTransferMatrices<d, T>( B, transfer );
+
+    // Swapping the contents keeps references to the components valid
+    for (short_t i = 0; i < d; ++i)
+        this->component(i).swap( tmp.component(i) );
 }
 
 template<short_t d, class T>
@@ -96,24 +94,26 @@ refine_withCoefs(gsMatrix<T> & coefs,const std::vector< std::vector<T> >& refine
     GISMO_ASSERT( refineKnots.size() == d, "refineKnots vector has wrong size" );
     gsVector<unsigned> strides(d);
 
-    // The periodic direction is refined first: its transfer may refuse
-    // (e.g. a knot at the seam), and a refusal must leave the basis and
-    // coefs unchanged, which only holds before any other direction is touched.
+    // On copies: a direction may refuse a knot, which must leave the basis
+    // and coefs unchanged.
+    gsTensorBSplineBasis tmp(*this);
+    gsMatrix<T> c(coefs);
+
     const int pd = periodicDirection();
     if (-1 != pd && refineKnots[pd].size()>0)
     {
         // Pad-and-fold transfer of the univariate basis (n' x n on reduced rows).
         gsVector<index_t,d> sz;
-        this->size_cwise(sz);
+        tmp.size_cwise(sz);
         gsSparseMatrix<T,RowMajor> tr;
-        this->component(pd).refine_withTransfer(tr, refineKnots[pd]);
-        const index_t nc = coefs.cols();
-        swapTensorDirection(0, pd, sz, coefs);
-        coefs.resize(sz[0], nc * sz.template tail<static_cast<short_t>(d-1)>().prod());
-        coefs = tr * coefs;
-        sz[0] = coefs.rows();
-        coefs.resize(sz.prod(), nc);
-        swapTensorDirection(0, pd, sz, coefs);
+        tmp.component(pd).refine_withTransfer(tr, refineKnots[pd]);
+        const index_t nc = c.cols();
+        swapTensorDirection(0, pd, sz, c);
+        c.resize(sz[0], nc * sz.template tail<static_cast<short_t>(d-1)>().prod());
+        c = tr * c;
+        sz[0] = c.rows();
+        c.resize(sz.prod(), nc);
+        swapTensorDirection(0, pd, sz, c);
     }
 
     for (unsigned i = 0; i < d; ++i)
@@ -121,11 +121,16 @@ refine_withCoefs(gsMatrix<T> & coefs,const std::vector< std::vector<T> >& refine
         if (static_cast<int>(i) != pd && refineKnots[i].size()>0)
         {
             for (short_t j = 0; j < d; ++j) // strides after the preceding refinements
-                strides[j]=this->stride(j);
-            gsTensorBoehmRefine(this->component(i).knots(), coefs, i, strides,
+                strides[j]=tmp.stride(j);
+            gsTensorBoehmRefine(tmp.component(i).knots(), c, i, strides,
                                 refineKnots[i].begin(), refineKnots[i].end(), true);
         }
     }
+
+    // Swapping the contents keeps references to the components valid
+    for (short_t i = 0; i < d; ++i)
+        this->component(i).swap( tmp.component(i) );
+    coefs.swap(c);
 }
 
 

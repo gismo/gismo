@@ -1110,6 +1110,46 @@ TEST(tg_setPeriodic_refuses_bool)
     CHECK(decltype(takesPeriodicArg<Crv, bool>(0))::value);
 }
 
+// Refinement of a tensor basis with explicit knots is all or nothing: a knot outside the domain of a non-periodic direction is refused
+// and leaves every direction, the coefficients and the transfer unchanged, also when the other direction has a valid knot, whichever of
+// the two is periodic or neither is.
+TEST(tb_refused_knots_change_nothing)
+{
+    const PeriodDesc d = caseC2u(2, 4);
+    const real_t outside[] = {-0.5, 1.5}; // npKnots() has the domain [0,1]
+    for (index_t pd = -1; pd != 2; ++pd)
+    for (index_t k = 0; k != 2; ++k)
+    {
+        const std::string w = "periodic direction " + std::to_string(pd) + " knot " + std::to_string(outside[k]);
+        // Basis periodic in direction pd (-1: in none), distinct coefficient rows and a transfer that is not the size of the result.
+        TB tb = -1 == pd ? TB(npKnots(), npKnots()) : makeTB(d, pd);
+        gsMatrix<real_t> c(tb.size(), 2);
+        for (index_t r = 0; r != c.rows(); ++r) c.row(r) << real_t(r), real_t(r % 3);
+        const gsMatrix<real_t> c0 = c;
+        gsSparseMatrix<real_t, RowMajor> T(3, 3);
+        T.setIdentity();
+
+        // A valid knot in one direction, a refused one in a non-periodic direction np.
+        const index_t np = 0 == pd ? 1 : 0;
+        std::vector<std::vector<real_t> > kn(2, std::vector<real_t>(1, d.a + d.L() / 64));
+        kn[np][0] = outside[k];
+        refuse(tb, [&](TB & y) { y.refine_withTransfer(T, kn); }, w + " refine_withTransfer");
+        refuse(tb, [&](TB & y) { y.refine_withCoefs(c, kn); }, w + " refine_withCoefs");
+
+        // Tolerance 0: a refused call must not write its output.
+        checkMatClose(c, c0, w + " coefficients kept", 0);
+        eq(T.rows(), (index_t)3, w + " transfer kept");
+        if (-1 != pd) continue;
+
+        // Without a periodic direction, the refused knot may also come after a valid one.
+        kn[0][0] = 0.1;
+        kn[1][0] = outside[k];
+        refuse(tb, [&](TB & y) { y.refine_withTransfer(T, kn); }, w + " refine_withTransfer, second direction");
+        refuse(tb, [&](TB & y) { y.refine_withCoefs(c, kn); }, w + " refine_withCoefs, second direction");
+        checkMatClose(c, c0, w + " coefficients kept, second direction", 0);
+    }
+}
+
 // A knot 1e-15 from the seam, p = 2 on [0,1]: the midpoint of its span lies within the seam tolerance, so refinement with coefficients
 // is refused. The patch must be unchanged whichever direction is the periodic one, so that basis and coefficients still match.
 TEST(tg_refused_refinement_changes_nothing)
