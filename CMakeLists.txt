@@ -63,7 +63,7 @@ endif()
 
 set(gismo_VERSION_MAJOR 26) #year
 set(gismo_VERSION_MINOR 09) #month
-set(gismo_VERSION_PATCH 0 ) #patch
+set(gismo_VERSION_PATCH 1 ) #patch
 set(gismo_VERSION
   "${gismo_VERSION_MAJOR}.${gismo_VERSION_MINOR}.${gismo_VERSION_PATCH}" CACHE INTERNAL "gismo version number")
 set(GISMO_VERSION "${gismo_VERSION}" CACHE INTERNAL "G+Smo version number")
