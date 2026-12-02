@@ -835,16 +835,24 @@ void numberLocal(Problem& P, const Options& o, const Counts& C)
             VP[k+1] = VP[k] + C.patch(r,k,1);
             unknowns += C.patch(r,k,2);
         }
-        // Averages: global position among the used shared components of each dimension
+        // Averages: position of each used component within its own dimension.
+        // The base of the dimension already counts the earlier dimensions, so
+        // the stored id must not count them again (faces would land past the
+        // end of the primal vector, and primalBasis would read that index).
         std::vector< std::vector<long long> > avgId(3);
         long long avgBase[3] = {0, 0, 0}, nAvg = 0;
         for (size_t q=0; q<dims.size(); ++q)
         {
             const index_t d = dims[q];
+            const long long base = nAvg;
             avgBase[d] = VP[N] + nAvg;
             avgId[d].assign(P.nComp[d], -1);
             for (index_t pos=0; pos<P.nComp[d]; ++pos)
-                if (C.used(r,d,pos)) avgId[d][pos] = nAvg++;
+                if (C.used(r,d,pos))
+                {
+                    avgId[d][pos] = nAvg - base;
+                    ++nAvg;
+                }
         }
 
         const Groups G = coupledGroups(P, r);
