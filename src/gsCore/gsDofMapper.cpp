@@ -201,10 +201,9 @@ void gsDofMapper::markBoundary(index_t k, const gsMatrix<index_t> & boundaryDofs
     GISMO_ASSERT(static_cast<size_t>(k)<numPatches(), "Invalid patch index "<< k <<" >= "<< numPatches() );
     GISMO_ASSERT(static_cast<size_t>(comp)<componentsSize(), "Invalid component index "<< comp <<" >= "<< componentsSize() );
 
-    // Same result as eliminateDof for every dof in turn, but a coupling dof
-    // is not replaced by its eliminated index immediately (one pass over all
-    // dofs per coupling dof); the replacements are collected and applied in
-    // one pass at the end.
+    // Same result as eliminateDof for every dof in turn. The replacements
+    // are collected and applied in one pass over the dofs of the component
+    // per call, not one pass per coupling dof.
     std::vector<index_t> replacement; // coupling id -> eliminated id, 0 if none
     for (index_t i = 0; i < boundaryDofs.rows(); ++i)
     {
