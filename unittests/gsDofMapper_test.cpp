@@ -1366,6 +1366,12 @@ SUITE(gsDofMapper_test)
         // component holds 8
         CHECK_THROW(m.eliminateDof(3, 0, 1), std::logic_error);
         CHECK_THROW(m.matchDof(0, 2, 1, 0, 1), std::logic_error);
+        // Component 1 is empty on patch 0, which has no dof 2 there
+        gsMatrix<index_t> lead(2, 2);
+        lead << 3, 0,
+                3, 4;
+        gsDofMapper e(lead);
+        CHECK_THROW(e.eliminateDof(2, 0, 1), std::logic_error);
     #endif
         m.finalize();
         // Unchanged mapper: no identification and no elimination happened, so the indices are the
@@ -1397,8 +1403,8 @@ SUITE(gsDofMapper_test)
         CHECK_THROW(gsDofMapper m(total), std::runtime_error);
     }
 
-    // The matrix constructor is explicit; Eigen expressions still select the
-    // vector constructor (one component, one patch per entry)
+    // The matrix constructor is explicit; Eigen expressions select the
+    // vector-shaped constructor (one component, one patch per entry)
     static_assert(!std::is_convertible<gsMatrix<index_t>, gsDofMapper>::value,
                   "gsDofMapper(const gsMatrix<index_t> &) must be explicit");
 
@@ -1426,6 +1432,8 @@ SUITE(gsDofMapper_test)
         // The 2 x 2 matrix has 2 rows (patches) and 2 columns (components)
         CHECK_EQUAL(2, mat.numComponents());
         CHECK_EQUAL(2u, mat.numPatches());
+        // A 2 x 2 expression is not vector-shaped and throws; it needs gsMatrix<index_t>(...)
+        CHECK_THROW(gsDofMapper e(M.transpose()), std::runtime_error);
     }
 
     // Verifies that setIdentity() works on a moved-from mapper, which has no

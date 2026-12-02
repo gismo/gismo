@@ -100,13 +100,6 @@ public:
     /// @brief Constructs a mapper from the per-component patch sizes.
     /// @param patchDofSizes nPatches x nComp matrix; entry (k,c) is the number of DoFs of component c on patch k.
     ///        Components may have different sizes. Requires nPatches>0, nComp>0 and no negative entry.
-    ///
-    /// Templated such that it is only selected when giving an argument of type
-    /// gsMatrix<index_t>. Anything else, including things that could be converted to
-    /// a gsMatrix, goes to the "standard" constructor taking a vector. In particular,
-    /// a multi-column Eigen expression (e.g. \c replicate, \c block, a transpose)
-    /// cannot deduce the template argument and converts to the vector overload, so
-    /// it must be wrapped in <tt>gsMatrix<index_t>(...)</tt>.
     template<class T, typename std::enable_if<std::is_same<T, index_t>::value, int>::type = 0>
     explicit gsDofMapper(const gsMatrix<T> & patchDofSizes)
     { initPatchDofs(patchDofSizes); }
@@ -114,6 +107,30 @@ public:
     /// @brief Uniform case: every one of the \a nComp components has the patch sizes \a patchDofSizes.
     /// Equivalent to gsDofMapper(gsMatrix<index_t>(patchDofSizes.replicate(1,nComp))).
     gsDofMapper(const gsVector<index_t> & patchDofSizes, index_t nComp = 1);
+
+    /// @brief Uniform case for an Eigen expression, e.g. <tt>v.head(n)</tt> or a row vector.
+    /// Throws unless \a patchDofSizes has one row or one column.
+    ///
+    /// The above constructors are taken when the argument is exactly of type
+    /// gsMatrix<index_t> or gsVector<index_t>. Any other Eigen expression lands in this
+    /// constructor, which only accepts vector-shaped input. To reach the
+    /// matrix-shaped constructor with an expression, wrap it in
+    /// <tt>gsMatrix<index_t>(...)</tt>.
+    template<class E, typename std::enable_if<
+                 sizeof(std::declval<const E &>().cols()) != 0, int>::type = 0>
+    explicit gsDofMapper(const E & patchDofSizes, index_t nComp = 1)
+    : gsDofMapper([&]() -> gsVector<typename E::Scalar>
+                  {
+                      GISMO_ENSURE(1 == patchDofSizes.rows() || 1 == patchDofSizes.cols(),
+                                   "gsDofMapper: expected a vector of patch sizes, got a "
+                                   << patchDofSizes.rows() << " x " << patchDofSizes.cols()
+                                   << " expression. Wrap per-component sizes in gsMatrix<index_t>(...).");
+                      return patchDofSizes;
+                  }(), nComp)
+    {
+        static_assert(std::is_same<typename E::Scalar, index_t>::value,
+                      "gsDofMapper: patch sizes must have scalar type index_t");
+    }
 
     void swap(gsDofMapper & other)
     {
@@ -127,6 +144,7 @@ public:
         std::swap(m_numCpldDofs, other.m_numCpldDofs);
         std::swap(m_curElimId  , other.m_curElimId);
         std::swap(m_tagged     , other.m_tagged);
+        std::swap(m_isIdentity , other.m_isIdentity);
     }
 
 private:
@@ -539,12 +557,9 @@ private:
     }
 
     /// Number of valid local indices on patch \a k of component \a c: the patch
-    /// size, or every dof of \a c in the layout of setIdentity(), detected by the
-    /// offset of the last patch being 0. A regular mapper whose
-    /// patches 0..m_nPatches-2 are all empty in component \a c (sizes such as [0,...,0,n])
-    /// has the same offsets and so gets the same widened Debug bound.
+    /// size, or every dof of \a c after setIdentity(), where all patches share them.
     size_t localBound(index_t k, index_t c) const
-    { return 0 == off(m_nPatches-1, c) ? off(m_nPatches, c) : off(k+1, c) - off(k, c); }
+    { return m_isIdentity ? off(m_nPatches, c) : off(k+1, c) - off(k, c); }
 
     // replace all references to oldIdx by newIdx
     inline void replaceDofGlobally(index_t oldIdx, index_t newIdx);
@@ -599,6 +614,9 @@ private:
 
     /// Stores the tagged indices
     std::vector<index_t> m_tagged;
+
+    /// True after setIdentity(): every patch addresses the same dofs
+    bool m_isIdentity;
 
 }; // class gsDofMapper
 
