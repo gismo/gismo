@@ -335,6 +335,7 @@ struct Options
     index_t maxIt;
     real_t  innerTol;          // tolerance of the inner CG of the fastdiag local solver
     index_t innerMaxIt;
+    real_t  floatFactor;       // factor in alpha = factor*mu*vol/emax^2 on floating patches
     bool    check, checkDirect, checkTopology, fastDiag, quiet;
     std::string cost;          // n or n2 (patch weight of the linkcell partition)
     index_t lcMethod;          // linkcell partition method
@@ -2209,7 +2210,8 @@ private:
 ///   sum_k (mu + (lambda+mu) delta_ck) vol/e_k^2 (d_k u_c, d_k v_c) + alpha (u_c, v_c)
 /// on the parameter domain, for a box patch with edge lengths e_k and volume
 /// vol. alpha > 0 makes the blocks of floating patches invertible.
-OpPtr makeNeumannFd(const Problem& P, index_t k)
+/// On a unit patch, mu/(alpha H^2) = 1/factor; the default 1e-1 leaves it near 10.
+OpPtr makeNeumannFd(const Problem& P, index_t k, real_t floatFactor)
 {
     const index_t dim = P.dim;
     gsVector<> e(dim);
@@ -2220,7 +2222,7 @@ OpPtr makeNeumannFd(const Problem& P, index_t k)
         vol *= e[d];
         emax = std::max(emax, e[d]);
     }
-    const real_t alpha = 1e-2 * P.mu * vol / (emax*emax);
+    const real_t alpha = floatFactor * P.mu * vol / (emax*emax);
     const std::vector<gsBoundaryConditions<> > bc = sidesAsBc(P, patchSides(P, k, true, false));
     gsBlockOp<>::Ptr blk = gsBlockOp<>::make(dim, dim);
     for (index_t c=0; c<dim; ++c)
@@ -2895,7 +2897,7 @@ void IetiMpi::setup(Timers& t, Memory& mem)
             p.E.resize(p.n+nc, p.n);
             p.E.setFrom(seE);
             p.solver = memory::make_shared(new ConstrainedCg(raw.A, raw.constraints,
-                makeNeumannFd(m_P, k), m_opt.innerTol, m_opt.innerMaxIt, m_stats));
+                makeNeumannFd(m_P, k, m_opt.floatFactor), m_opt.innerTol, m_opt.innerMaxIt, m_stats));
             for (index_t j=0; j<m; ++j)
             {
                 Matrix in;
@@ -2913,7 +2915,7 @@ void IetiMpi::setup(Timers& t, Memory& mem)
                     for (SparseVector::InnerIterator it(raw.constraints[i]); it; ++it)
                         Cd(i, it.row()) = it.value();
                 {
-                    OpPtr Mn = makeNeumannFd(m_P, k);
+                    OpPtr Mn = makeNeumannFd(m_P, k, m_opt.floatFactor);
                     Matrix x1 = Matrix::Random(Mn->cols(), 1), y1 = Matrix::Random(Mn->cols(), 1), Mx, My;
                     Mn->apply(x1, Mx);
                     Mn->apply(y1, My);
@@ -3435,6 +3437,7 @@ int main(int argc, char* argv[])
     o.primal = "ve"; o.eliminateVertices = false;
     o.localSolver = "lu"; o.partition = "lex";
     o.tol = 1e-12; o.maxIt = 500; o.innerTol = 1e-10; o.innerMaxIt = 1000;
+    o.floatFactor = 1e-1;
     o.check = o.checkDirect = o.checkTopology = o.fastDiag = o.quiet = false;
     o.cost = "n2"; o.lcMethod = 1;
     o.setupOnly = false; o.emulateRanks = 0;
@@ -3461,6 +3464,7 @@ int main(int argc, char* argv[])
     cmd.addString("",  "primal",    "Primal space: v (vertices), ve (+ edge averages), vef (+ face averages)", o.primal);
     cmd.addSwitch("",  "eliminate-vertices", "Eliminate vertex constraints in the local systems", o.eliminateVertices);
     cmd.addString("",  "local-solver", "Local solver: lu, ldlt (ldlt only with --eliminate-vertices and primal v) fastdiag-dirichlet (inner CG preconditioned by fast diagonalization for the Dirichlet solves of the preconditioner, exact constrained solves) or fastdiag (inexact Dirichlet and constrained solves; box patches only)", o.localSolver);
+    cmd.addReal  ("",  "float-factor", "Factor of the shift alpha = factor*mu*vol/emax^2 on floating patches (fast diagonalization)", o.floatFactor);
     cmd.addReal  ("",  "inner-tol", "Relative tolerance of the inner CG of --local-solver=fastdiag", o.innerTol);
     cmd.addInt   ("",  "inner-maxit", "Maximum number of inner CG iterations", o.innerMaxIt);
     cmd.addString("",  "partition", "Patch distribution: lex, morton or linkcell (needs GISMO_WITH_LINKCELL)", o.partition);
