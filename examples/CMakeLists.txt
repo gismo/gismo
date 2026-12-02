@@ -63,6 +63,19 @@ if(GISMO_WITH_LINKCELL AND TARGET ieti_elasticity_mpi_example)
   target_compile_definitions(ieti_elasticity_mpi_example PRIVATE IETI_WITH_LINKCELL=1)
 endif()
 
+# Two ranks, one small elasticity problem. The default example test above
+# runs one process; this one needs MPI.
+if(GISMO_WITH_MPI AND MPIEXEC_EXECUTABLE AND TARGET ieti_elasticity_mpi_example)
+  add_test(NAME ieti_elasticity_mpi_example_np2
+    COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2
+            ${MPIEXEC_PREFLAGS} $<TARGET_FILE:ieti_elasticity_mpi_example>
+            ${MPIEXEC_POSTFLAGS}
+            -n 2,2,2 -p 2 -r 1 --primal vef --check)
+  set_tests_properties(ieti_elasticity_mpi_example_np2 PROPERTIES
+    LABELS "${PROJECT_NAME}"
+    ENVIRONMENT "OMP_NUM_THREADS=1")
+endif()
+
 list(LENGTH FILES len)
 message(STATUS "Number of examples to compile: ${len}")
 
