@@ -589,13 +589,14 @@ typename gsPatchPreconditionersCreator<T>::OpUPtr gsPatchPreconditionersCreator<
     const gsOptionList& opt,
     T lambda,
     T mu,
-    const gsGeometry<T>* geo
+    const gsGeometry<T>* geo,
+    T alpha
     )
 {
     std::vector< gsBoundaryConditions<T> > bcs;
     for ( index_t c=0; c<basis.dim(); ++c )
         bcs.push_back( boundaryConditionsForComponent(bc,(short_t)c) );
-    return elasticityFastDiagonalizationOp(basis, bcs, opt, lambda, mu, geo);
+    return elasticityFastDiagonalizationOp(basis, bcs, opt, lambda, mu, geo, alpha);
 }
 
 template<typename T>
@@ -605,7 +606,8 @@ typename gsPatchPreconditionersCreator<T>::OpUPtr gsPatchPreconditionersCreator<
     const gsOptionList& opt,
     T lambda,
     T mu,
-    const gsGeometry<T>* geo
+    const gsGeometry<T>* geo,
+    T alpha
     )
 {
     GISMO_ASSERT ( (index_t)bc.size() == basis.dim(),
@@ -614,6 +616,18 @@ typename gsPatchPreconditionersCreator<T>::OpUPtr gsPatchPreconditionersCreator<
         "gsPatchPreconditionersCreator<T>::elasticityFastDiagonalizationOp() needs mu>0 and lambda+mu>0." );
 
     const index_t d = basis.dim();
+    if (alpha == (T)(0))
+        for ( index_t c=0; c<d; ++c )
+        {
+            bool onPatch0 = false;
+            for ( typename gsBoundaryConditions<T>::const_iterator it = bc[c].dirichletBegin();
+                  it != bc[c].dirichletEnd(); ++it )
+                onPatch0 = onPatch0 || it->patch() == 0;
+            GISMO_ENSURE( onPatch0,
+                "gsPatchPreconditionersCreator::elasticityFastDiagonalizationOp(): "
+                "a component has no Dirichlet side on patch 0 and alpha is 0, so its block is singular." );
+        }
+
     typename gsBlockOp<T>::uPtr result = gsBlockOp<T>::make(d,d);
 
     gsVector<T> scaling = gsVector<T>::Ones(d);
@@ -637,7 +651,7 @@ typename gsPatchPreconditionersCreator<T>::OpUPtr gsPatchPreconditionersCreator<
                 gsMatrix<T> factors = gsMatrix<T>::Constant(d,d,mu);
                 factors.col(c).array() += lambda+mu;
                 assembleTensorSeparable(basis, bc[c], opt, qu, sums, factors, local_stiff, local_mass);
-                result->addOperator(c, c, fastDiagonalization(local_stiff, local_mass, 0, 0) );
+                result->addOperator(c, c, fastDiagonalization(local_stiff, local_mass, alpha, 0) );
             }
             return result;
         }
@@ -651,7 +665,7 @@ typename gsPatchPreconditionersCreator<T>::OpUPtr gsPatchPreconditionersCreator<
         gsVector<T> beta = mu * scaling;
         beta[c] += (lambda+mu) * scaling[c];
         result->addOperator(c, c,
-            fastDiagonalization(basis, bc[c], opt, 0, beta, 0) );
+            fastDiagonalization(basis, bc[c], opt, alpha, beta, 0) );
     }
     return result;
 }
