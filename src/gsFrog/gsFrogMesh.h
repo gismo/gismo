@@ -21,6 +21,7 @@ namespace gismo
 {
 
 template<class T> class gsFrogSpline;
+template<class T> class gsParaviewCollection;
 
 
 /**
@@ -144,6 +145,25 @@ public:
     /// .off/.obj/.stl via gsSurfMesh::read. The file is resolved via
     /// gsFileManager (data dir first, then as given).
     static gsFrogMesh fromMeshFile(const std::string & fn, short_t p);
+
+    // ---- ParaView export ----
+
+    /// Add one timestep of the stored geometry to the ParaView collection
+    /// \a pc (time value \a time). Dimension rule: the first min(geoDim,3)
+    /// dimensions are written as the geometry (one .vts per patch), every
+    /// further dimension d (3 <= d < geoDim) as a scalar point-data field
+    /// "dim<d>" on that geometry (ParaView heatmap).
+    /// If \a pcNet is non-null, the control nets of the geometry part are
+    /// written to that collection: one .vtp per patch, files
+    /// <netDir>/<netTag>_cnet<k>.vtp, registered via addPart.
+    void addParaviewTimeStep(gsParaviewCollection<T> & pc, T time,
+                             gsParaviewCollection<T> * pcNet = nullptr,
+                             const std::string & netDir = "",
+                             const std::string & netTag = "") const;
+
+    /// Write the stored geometry as a single-timestep ParaView collection
+    /// (same dimension rule as addParaviewTimeStep).
+    void writeParaview(const std::string & fn) const;
 
     /// Single-EV layout of a mesh created by makeSingleEV: valence and rings
     /// (0 if the mesh was not created by makeSingleEV)

@@ -14,6 +14,9 @@
 #include <algorithm>
 #include <gsIO/gsFileData.h>
 #include <gsIO/gsFileManager.h>
+#include <gsIO/gsParaviewCollection.h>
+#include <gsIO/gsWriteParaview.h>
+#include <gsCore/gsField.h>
 
 namespace gismo
 {
@@ -76,6 +79,61 @@ gsFrogMesh<T> gsFrogMesh<T>::fromMeshFile(const std::string & fn, short_t p)
     gsFrogMesh res(sm, p);
     res.setLinearGeometry();
     return res;
+}
+
+// ---- ParaView export ----
+
+template<class T>
+void gsFrogMesh<T>::addParaviewTimeStep(gsParaviewCollection<T> & pc, T time,
+                                        gsParaviewCollection<T> * pcNet,
+                                        const std::string & netDir,
+                                        const std::string & netTag) const
+{
+    GISMO_ASSERT(!m_coefs.empty(), "gsFrogMesh::addParaviewTimeStep: no geometry stored (geoDim=0).");
+    const index_t nF = nFaces();
+    const index_t g  = geoDim();
+    const index_t g3 = std::min<index_t>(g, 3);
+
+    // geometry part: first g3 dims
+    std::vector<gsMatrix<T> > geoCoefs(nF);
+    for (index_t f = 0; f < nF; ++f)
+        geoCoefs[f] = m_coefs[f].leftCols(g3);
+    gsMultiPatch<T> mp = toMultiPatch(geoCoefs);
+
+    pc.newTimeStep(mp, time);
+    // remaining dims as scalar point-data fields
+    for (index_t d = 3; d < g; ++d)
+    {
+        std::vector<gsMatrix<T> > fcoefs(nF);
+        for (index_t f = 0; f < nF; ++f)
+            fcoefs[f] = m_coefs[f].col(d);
+        gsMultiPatch<T> funMp = toMultiPatch(fcoefs);
+        // NB: gsField stores a non-owning pointer to funMp, which must
+        // outlive the addField call (it is a local here, so it does)
+        gsField<T> field(mp, funMp);
+        pc.addField(field, "dim" + std::to_string(d));
+    }
+    pc.saveTimeStep();
+
+    if (pcNet)
+    {
+        const std::string netBase = gsFileManager::getFilename(netDir);
+        for (index_t k = 0; k < nF; ++k)
+        {
+            const std::string fn = netTag + "_cnet" + std::to_string(k);
+            writeSingleControlNet(mp.piece(k), netDir + "/" + fn);  // writes fn + ".vtp"
+            pcNet->addPart("./" + netBase + "/" + fn + ".vtp", time,
+                           "Control Net" + std::to_string(k));
+        }
+    }
+}
+
+template<class T>
+void gsFrogMesh<T>::writeParaview(const std::string & fn) const
+{
+    gsParaviewCollection<T> pc(fn);
+    addParaviewTimeStep(pc, 0);
+    pc.save();
 }
 
 
