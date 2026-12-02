@@ -97,6 +97,17 @@ public:
     gsTensorDomainBoundaryIterator(static_cast<const gsTensorDomain<T,D>&>(*b.domain()), s)
     { }
 
+    /// Copy constructor; the per-direction mesh iterators are deep-copied through
+    /// the wrappers, so the copy advances independently of \a other.
+    gsTensorDomainBoundaryIterator(const gsTensorDomainBoundaryIterator & other) = default;
+
+    /// @brief Returns an independent copy that continues from the current element.
+    ///
+    /// The copy refers to the same knot vectors as the original and is valid only
+    /// while the domain is alive. Cloning is not supported after setBreaks(): the
+    /// break iterators installed there cannot be cloned and clone() throws.
+    uPtr clone() const override { return uPtr(new gsTensorDomainBoundaryIterator(*this)); }
+
     // ---> Documentation in gsDomainIterator.h
     // proceed to the next element; returns true if end not reached yet
     void next() override
