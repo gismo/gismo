@@ -762,11 +762,15 @@ SUITE(gsBarrierCore_test)
     }
 
     // BlockGaussSeidel (blocks = coordinate components) against a dense
-    // solve with the block lower triangle; with AMG blocks below the coarse
-    // size, the AMG solves the blocks directly, so both variants agree
+    // solve with the block lower triangle. The blocks (625 unknowns) exceed
+    // the coarse size of NodalAMG (400): with AMG blocks, every block is
+    // approximated by one multilevel cycle, which differs from the direct
+    // solve but makes GMRES converge; with the coarse size raised above the
+    // block size (amgSettings), the AMG solves the blocks directly and agrees
+    // with the dense solve
     TEST(blockGaussSeidel)
     {
-        const H1System sys(8);  // 2 x 81 unknowns
+        const H1System sys(24);  // 2 x 625 unknowns
         const gsSparseMatrix<real_t>& A = sys.A;
         const index_t n = A.rows();
         gsMatrix<real_t> lower(A);
@@ -777,20 +781,47 @@ SUITE(gsBarrierCore_test)
         std::srand(29);
         const gsVector<real_t> b = gsVector<real_t>::Random(n);
         const gsVector<real_t> expected = lower.partialPivLu().solve(b);
-        for (const bool amgBlocks : {false, true})
+        // 0: sparse LU blocks, 1: AMG blocks solved directly, 2: multilevel AMG
+        for (index_t variant = 0; variant != 3; ++variant)
         {
-            preAApp::BlockGaussSeidel<real_t> bgs(amgBlocks);
-            bgs.setBlocks(sys.components);
-            bgs.compute(A);
-            CHECK(bgs.info() == gsEigen::Success);
+            memory::shared_ptr<preAApp::BlockGaussSeidel<real_t> > bgs(
+                new preAApp::BlockGaussSeidel<real_t>(variant > 0));
+            if (1 == variant)
+                bgs->amgSettings().coarseSize = n;
+            bgs->setBlocks(sys.components);
+            bgs->compute(A);
+            CHECK(bgs->info() == gsEigen::Success);
             gsMatrix<real_t> z;
-            bgs.apply(b, z);
-            // round-off of the direct solves (condition of the blocks ~1e3)
-            CHECK(relDiff(z.col(0), expected) <= 1e-10);
+            bgs->apply(b, z);
+            if (variant < 2)
+            {
+                // round-off of the direct solves (condition of the blocks ~1e4)
+                CHECK(relDiff(z.col(0), expected) <= 1e-10);
+                continue;
+            }
+            // one cycle per block: a few percent off the block solve
+            CHECK(relDiff(z.col(0), expected) > 1e-6);
+            gsGMRes<real_t> gmres(A, bgs);
+            gmres.setTolerance(1e-10);
+            gmres.setMaxIterations(200);
+            gsMatrix<real_t> y = gsMatrix<real_t>::Zero(n, 1);
+            gmres.solve(b, y);
+            CHECK(gmres.iterations() < 200);
+            CHECK((A * y - b).norm() <= 1e-8 * b.norm());
         }
-        // the blocks must be set before compute()
+        // invalid use fails also in release builds: no blocks set, a negative
+        // block id, solve before compute
         preAApp::BlockGaussSeidel<real_t> unset;
         CHECK_THROW(unset.compute(A), std::runtime_error);
+        std::vector<index_t> negative = sys.components;
+        negative[0] = -1;
+        CHECK_THROW(unset.setBlocks(negative), std::runtime_error);
+        unset.setBlocks(sys.components);
+        gsMatrix<real_t> z;
+        CHECK_THROW(unset.apply(b, z), std::runtime_error);
+        preAApp::NodalAMG<real_t> amg;
+        amg.setNodes(sys.nodes, sys.components);
+        CHECK_THROW(amg.apply(b, z), std::runtime_error);
     }
 
     // Anderson acceleration with the Jacobian as preconditioner on the linear
@@ -881,6 +912,65 @@ SUITE(gsBarrierCore_test)
             CHECK(math::isfinite(aa.residualNorm()));
             CHECK(aa.rejections() >= 10);  // damping 1/2, ..., 1/1024
             CHECK((x - x0).norm() == 0);
+        }
+    }
+
+    // Element loops with several OpenMP threads (colored assembly of vectors
+    // and matrices, per-thread reductions of the energy and of min det(J))
+    // against one thread: equal up to the order of the summation (round-off,
+    // 1e-12). Without OpenMP both runs are serial; builds with
+    // GISMO_WITH_OPENMP=ON run the parallel path.
+    TEST(parallelAssembly)
+    {
+        typedef gsBarrierCore<3, real_t> Core;
+        const gsMultiPatch<real_t> in = warpedPatch<3>(2, 6);
+        Setup s(in, true), sg(in, false);
+        std::srand(37);
+        gsVector<real_t> x = s.freeVector();
+        x += 0.02 * gsVector<real_t>::Random(x.size());
+        const real_t eps = 1e-2;
+        struct Result
+        {
+            real_t energy, minDet;
+            gsVector<real_t> gGN, g, r, rh;
+            gsSparseMatrix<real_t> HGN, H, J, Jh;
+        };
+        Result res[2];
+        const int maxThreads = omp_get_max_threads();
+        for (index_t k = 0; k != 2; ++k)
+        {
+            omp_set_num_threads(0 == k ? 1 : 4);
+            gsRegularizedPDEAssembler<3, real_t> fem(s.mp, s.mapper, s.A.options(), 1);
+            fem.setFreeVector(x);
+            res[k].energy = fem.energy(eps);
+            res[k].minDet = fem.minDet();
+            fem.gradientHessian(eps, res[k].gGN, res[k].HGN);
+            fem.energyGradientHessian(eps, Core::EnergyHessian::ProjectedNewton,
+                                      res[k].g, res[k].H);
+            fem.h1Residual(eps, res[k].r);
+            fem.h1Jacobian(eps, false, res[k].J);
+            gsRegularizedPDEAssembler<3, real_t> h2(sg.mp, sg.mapper,
+                                                    gsExprAssembler<real_t>::defaultOptions(), 1);
+            h2.setFreeVector(x);
+            h2.h2Residual(res[k].rh);
+            h2.h2Jacobian(0, res[k].Jh);
+        }
+        omp_set_num_threads(maxThreads);
+        const Result& a = res[0];
+        const Result& b = res[1];
+        CHECK(maxError(0, math::abs(b.energy - a.energy)) <= 1e-12 * math::abs(a.energy));
+        CHECK(b.minDet == a.minDet);  // a minimum does not depend on the order
+        CHECK(relDiff(b.gGN, a.gGN) <= 1e-12);
+        CHECK(relDiff(b.g, a.g) <= 1e-12);
+        CHECK(relDiff(b.r, a.r) <= 1e-12);
+        CHECK(relDiff(b.rh, a.rh) <= 1e-12);
+        const std::pair<const gsSparseMatrix<real_t>*, const gsSparseMatrix<real_t>*> matrices[] =
+            {{&a.HGN, &b.HGN}, {&a.H, &b.H}, {&a.J, &b.J}, {&a.Jh, &b.Jh}};
+        for (const auto& m : matrices)
+        {
+            CHECK(m.first->nonZeros() > 0);
+            CHECK(maxError(0, gsMatrix<real_t>(*m.second - *m.first).norm())
+                  <= 1e-12 * gsMatrix<real_t>(*m.first).norm());
         }
     }
 

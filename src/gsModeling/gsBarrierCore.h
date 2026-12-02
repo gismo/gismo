@@ -646,12 +646,12 @@ class preAAParam {
  public:
   ///
   /// Depth: The number of previous iterates used for Andreson Acceleration.
-  /// Typically in application \ref m is small, say <= 10.
-  /// There is usually little advantage in large \ref m.
+  /// Typically in application @ref m is small, say <= 10.
+  /// There is usually little advantage in large @ref m.
   /// The default value is \c 5.
   /// Large values result in excessive computing time.
   ///
-  int m;
+  index_t m;
   ///
   /// Absolute tolerance for convergence test.
   /// This parameter determines the absolute accuracy \f$\epsilon_{abs}\f$
@@ -675,12 +675,12 @@ class preAAParam {
   /// this parameter. Setting this parameter to zero continues an iteration
   /// process until a convergence or error. The default value is \c 0.
   ///
-  int max_iterations;
+  index_t max_iterations;
   ///
   /// The step to update the preconditioner.
   /// update the preconditioner every updatePreconditionerStep step
   ///
-  int updatePreconditionerStep;
+  index_t updatePreconditionerStep;
   ///
   ///
   /// Use preconditioning or not?
@@ -689,14 +689,14 @@ class preAAParam {
   ///
   /// Linear solver for the preconditioner: 0: sparse LU (default),
   /// 1: GMRES with a block Gauss-Seidel preconditioner (blocks given by
-  /// \ref blocks, solved by sparse LU), 2: GMRES with the algebraic
-  /// multigrid preconditioner NodalAMG (nodes given by \ref nodes, components
-  /// by \ref blocks), 3: GMRES with block Gauss-Seidel whose diagonal blocks
+  /// @ref blocks, solved by sparse LU), 2: GMRES with the algebraic
+  /// multigrid preconditioner NodalAMG (nodes given by @ref nodes, components
+  /// by @ref blocks), 3: GMRES with block Gauss-Seidel whose diagonal blocks
   /// are approximated by NodalAMG. If GMRES does not converge within
-  /// \ref innerMaxIterations, sparse LU is used for the rest of the solve.
+  /// @ref innerMaxIterations, sparse LU is used for the rest of the solve.
   ///
-  int linearSolver;
-  /// Values of \ref linearSolver
+  index_t linearSolver;
+  /// Values of @ref linearSolver
   enum { SparseLU = 0, BlockGaussSeidelLU = 1, NodalAMG = 2,
          BlockGaussSeidelAMG = 3 };
   ///
@@ -706,7 +706,7 @@ class preAAParam {
   ///
   /// Max. number of iterations of the iterative linear solver per solve
   ///
-  int innerMaxIterations;
+  index_t innerMaxIterations;
   ///
   /// A solution of the iterative linear solver is accepted if its true
   /// relative residual is below this bound (gismo's GMRES is left
@@ -844,6 +844,7 @@ class NodalAMG : public gsLinearOperator<Scalar> {
   Scalar operatorComplexity() const;
 
   /// gsLinearOperator interface: one cycle with zero initial guess
+  /// (after compute())
   void apply(const gsMatrix<Scalar> &input, gsMatrix<Scalar> &x) const;
   /// Number of unknowns
   index_t rows() const { return m_perm.size(); }
@@ -913,15 +914,21 @@ class BlockGaussSeidel : public gsLinearOperator<Scalar> {
   explicit BlockGaussSeidel(const bool amgBlocks = false)
       : m_amgBlocks(amgBlocks) {}
 
-  /// Sets the block of every unknown
+  /// Sets the block of every unknown (non-negative block ids)
   void setBlocks(const std::vector<index_t> &blocks);
+
+  /// Parameters of the NodalAMG of the diagonal blocks (\a amgBlocks),
+  /// to be set before compute()
+  typename NodalAMG<Scalar>::Settings &amgSettings() { return m_amgSettings; }
+  /// Parameters of the NodalAMG of the diagonal blocks
+  const typename NodalAMG<Scalar>::Settings &amgSettings() const { return m_amgSettings; }
 
   /// Extracts the block lower triangle of \a mat and factorizes (or sets up
   /// the AMG of) its diagonal blocks
   template<typename MatType>
   BlockGaussSeidel &compute(const MatType &mat);
 
-  /// Forward block substitution
+  /// Forward block substitution (after compute())
   template<typename Rhs>
   gsVector<Scalar> solve(const gsEigen::MatrixBase<Rhs> &rhs) const;
 
@@ -941,7 +948,9 @@ class BlockGaussSeidel : public gsLinearOperator<Scalar> {
   std::vector<std::vector<SparseMatrix> > m_lower;
   std::vector<memory::shared_ptr<gsEigen::SparseLU<SparseMatrix> > > m_lu;
   std::vector<memory::shared_ptr<NodalAMG<Scalar> > > m_amg;
+  typename NodalAMG<Scalar>::Settings m_amgSettings;
   bool m_amgBlocks;
+  bool m_computed = false;
   gsEigen::ComputationInfo m_info = gsEigen::Success;
 };
 
@@ -958,50 +967,21 @@ class AndersonAcceleration {
   /// if no admissible step exists.
   typedef std::function<bool(gsVector<Scalar> const &, gsVector<Scalar> &)> StepFilter_t;
 
+  /// Solver with the parameters \a param (checked)
   explicit AndersonAcceleration(const preAAParam<Scalar> &param) :
       m_param(param) {
     checkParam();
   }
 
-  /// perform Anderson acceleration iteration
+  /// Performs the (preconditioned) Anderson acceleration iteration for the
+  /// residual \a F from \a u0; \a Jacobian gives the preconditioner (if
+  /// preAAParam::usePreconditioning). Returns the last iterate.
   const gsVector<Scalar> &compute(const gsVector<Scalar> &u0, const Residual_t &F,
-                         const Jacobian_t &Jacobian) {
-    // print the current solver information
-    if (m_printInfo) { printSolverInfo();}
+                                  const Jacobian_t &Jacobian);
 
-    // initialize the solver and preallocate memory
-    initialize(u0);
-
-    // Iteration 0
-    updateG(F, Jacobian);
-
-    // check if the initial guess is the solution
-    if (m_currResidualNorm < m_param.epsilon) {
-      if (m_printInfo)
-        gsInfo << "You are lucky, the initial guess is exactly the solution.\n\n\n";
-      return u0;
-    }
-    m_bestNorm = m_currResidualNorm;
-    m_bestSolution = m_solution;
-    if (!acceptStep(m_currentG)) {
-      // no admissible step from the initial guess
-      m_stalled = true;
-      return m_solution;
-    }
-
-    // print iteration information
-    if (m_printInfo) {
-      gsInfo << "Iter.      ||F(x)|| \n";
-      printIterationInfo();
-    }
-
-    // Start iteration
-    startIteration(F, Jacobian);
-
-    return m_solution;
-  }
-
+  /// Prints the parameters and the residual norm of every iteration (default)
   inline void enableIterationInfoPrinting() { m_printInfo = true; }
+  /// Prints nothing
   inline void disableIterationInfoPrinting() { m_printInfo = false; }
 
   /// Sets a filter that is applied to every step (e.g. a line search)
@@ -1015,16 +995,16 @@ class AndersonAcceleration {
   inline bool stalled() const { return m_stalled; }
 
   /// Number of iterations performed
-  inline int iterations() const { return m_iter; }
+  inline index_t iterations() const { return m_iter; }
 
   /// Norm of the last evaluated residual
   inline Scalar residualNorm() const { return m_currResidualNorm; }
 
   /// Number of preconditioner (Jacobian) updates
-  inline int preconditionerUpdates() const { return m_numPreconditionerUpdates; }
+  inline index_t preconditionerUpdates() const { return m_numPreconditionerUpdates; }
 
   /// Number of restarts after a rejected accelerated step
-  inline int restarts() const { return m_numRestarts; }
+  inline index_t restarts() const { return m_numRestarts; }
 
   /// Wall time (s) spent in assembling and factorizing the preconditioner
   inline double preconditionerTime() const { return m_timePreconditioner; }
@@ -1036,350 +1016,65 @@ class AndersonAcceleration {
   inline double solveTime() const { return m_timeSolve; }
 
   /// Total number of iterations of the iterative linear solver (GMRES)
-  inline int innerIterations() const { return m_numInnerIterations; }
+  inline index_t innerIterations() const { return m_numInnerIterations; }
 
   /// Number of fall-backs from the iterative linear solver to sparse LU
-  inline int innerFallbacks() const { return m_numFallbacks; }
+  inline index_t innerFallbacks() const { return m_numFallbacks; }
 
   /// Number of iterates rejected by the safeguard
-  inline int rejections() const { return m_numRejections; }
+  inline index_t rejections() const { return m_numRejections; }
 
  private:
-  inline void initialize(const gsVector<Scalar> &u0) {
-    m_solution = u0;
-    m_dim = m_solution.size();
-    m_iter = 0;
-    m_sinceRestart = 0;
-    m_columnIndex = 0;
-    m_stalled = false;
-    m_numPreconditionerUpdates = 0;
-    m_numRestarts = 0;
-    m_numInnerIterations = 0;
-    m_numFallbacks = 0;
-    m_iterativeFailed = false;
-    m_numRejections = 0;
-    m_damping = 1;
-    m_timePreconditioner = m_timeResidual = m_timeSolve = 0;
-    m_blockPreconditioner.reset();
-    m_amgPreconditioner.reset();
-    if (m_param.linearSolver != preAAParam<Scalar>::SparseLU) {
-      GISMO_ENSURE(m_param.blocks.size() == size_t(m_dim),
-                   "preAAParam::blocks must give the block of every unknown.");
-    }
-    if (preAAParam<Scalar>::BlockGaussSeidelLU == m_param.linearSolver
-        || preAAParam<Scalar>::BlockGaussSeidelAMG == m_param.linearSolver) {
-      m_blockPreconditioner.reset(new BlockGaussSeidel<Scalar>(
-          preAAParam<Scalar>::BlockGaussSeidelAMG == m_param.linearSolver));
-      m_blockPreconditioner->setBlocks(m_param.blocks);
-    } else if (preAAParam<Scalar>::NodalAMG == m_param.linearSolver) {
-      GISMO_ENSURE(m_param.nodes.size() == size_t(m_dim),
-                   "preAAParam::nodes must give the node of every unknown.");
-      m_amgPreconditioner.reset(new NodalAMG<Scalar>());
-      m_amgPreconditioner->setNodes(m_param.nodes, m_param.blocks);
-    }
-
-    m_currentF.resize(m_dim);
-    m_prevdG.resize(m_dim, m_param.m);
-    m_prevdF.resize(m_dim, m_param.m);
-
-    m_normalEquationMatrix.resize(m_param.m, m_param.m);
-    m_alpha.resize(m_param.m);
-    m_scaledF.resize(m_param.m);
-
-    if (m_param.usePreconditioning) { m_preconditioner.resize(m_dim, m_dim); }
-  }
+  /// Resets the state and the statistics, allocates the history and sets up
+  /// the preconditioner objects
+  void initialize(const gsVector<Scalar> &u0);
 
   inline void checkParam() {
     m_param.check_param();
   }
 
-  inline void printSolverInfo() {
-    gsInfo << "\nAnderson Acceleration SOLVER: parameter settings... \n"
-           << "depth                       =     " << m_param.m << "\n"
-           << "use preconditioner          =     "
-           << int(m_param.usePreconditioning) << "\n"
-           << "update preconditioner step  =     "
-           << m_param.updatePreconditionerStep << "\n\n";
-  }
+  /// Prints the parameters
+  void printSolverInfo();
 
   /// Moves to the proposed iterate, subject to the step filter (if any).
   /// Returns false if the proposal is rejected; the iterate is then unchanged.
-  inline bool acceptStep(const gsVector<Scalar> &proposal) {
-    if (!m_stepFilter) {
-      m_solution = proposal;
-      return true;
-    }
-    gsVector<Scalar> next = proposal;
-    if (!next.allFinite() || !m_stepFilter(m_solution, next)) { return false; }
-    m_solution = next;
-    return true;
-  }
+  bool acceptStep(const gsVector<Scalar> &proposal);
 
-  inline void startIteration(const Residual_t &F, const Jacobian_t &Jacobian) {
-    m_iter = 1;
-    m_sinceRestart = 1;
-    if (m_param.m == 0) {
-      performPicardIteration(F, Jacobian);
-    } else {
-      performAAIteration(F, Jacobian);
-    }
-  }
+  /// Iterations 1, 2, ...: Picard iteration if the depth m is 0, Anderson
+  /// acceleration otherwise
+  void startIteration(const Residual_t &F, const Jacobian_t &Jacobian);
 
-  inline void performPicardIteration(const Residual_t &F,
-                                     const Jacobian_t &Jacobian) {
-    while (m_iter < m_param.max_iterations
-        && m_currResidualNorm > m_param.epsilon) {
-      updateG(F, Jacobian);
+  /// (Preconditioned) fixed point iteration x <- G(x)
+  void performPicardIteration(const Residual_t &F, const Jacobian_t &Jacobian);
 
-      // update the solution
-      if (!acceptStep(m_currentG)) { m_stalled = true; break; }
-
-      printIterationInfo();
-
-      ++m_iter;
-      ++m_sinceRestart;
-      trackIterationInfo();
-    }
-  }
-
-  inline void performAAIteration(const Residual_t &F,
-                                 const Jacobian_t &Jacobian) {
-    m_prevdF.col(0) = -m_currentF;
-    m_prevdG.col(0) = -m_currentG;
-
-    while (m_iter < m_param.max_iterations &&
-        m_currResidualNorm > m_param.epsilon) {
-      updateG(F, Jacobian);
-
-      printIterationInfo();
-
-      if (m_param.safeguardFactor > 0) {
-        if (!(m_currResidualNorm <= m_param.safeguardFactor * m_bestNorm)) {
-          // Divergence: back to the best iterate, restart there with a fresh
-          // preconditioner and a damped plain step
-          ++m_numRejections;
-          m_damping *= 0.5;
-          m_solution = m_bestSolution;
-          if (m_damping < Scalar(1) / 1024) {
-            m_currResidualNorm = m_bestNorm;
-            m_stalled = true;
-            break;
-          }
-          // (the rejected residual may be NaN, which would end the loop)
-          m_currResidualNorm = m_bestNorm;
-          ++m_iter;
-          m_sinceRestart = 0;
-          trackIterationInfo();
-          continue;
-        }
-        if (m_currResidualNorm < m_bestNorm) {
-          m_bestNorm = m_currResidualNorm;
-          m_bestSolution = m_solution;
-          m_damping = std::min<Scalar>(1, 2 * m_damping);
-        }
-      }
-
-      if (m_sinceRestart == 0) {
-        // restart: plain (preconditioned, possibly damped) step with a fresh
-        // history
-        if (!acceptStep(m_damping < 1 ? gsVector<Scalar>(m_solution + m_damping * m_currentF)
-                                      : m_currentG)) { m_stalled = true; break; }
-        m_columnIndex = 0;
-        m_prevdF.col(0) = -m_currentF;
-        m_prevdG.col(0) = -m_currentG;
-      } else {
-        updatePrevdFAndPrevdG();
-
-        // update alpha and solution (compute normal equation)
-        updateAlpha();
-        if (!updateSolution()) {
-          // The accelerated step was rejected by the step filter: restart
-          // from the current iterate with a fresh preconditioner.
-          ++m_iter;
-          ++m_numRestarts;
-          m_sinceRestart = 0;
-          trackIterationInfo();
-          continue;
-        }
-
-        // update the column indices
-        updateColumnIndices();
-      }
-
-      ++m_iter;
-      ++m_sinceRestart;
-      trackIterationInfo();
-    }
-  }
+  /// Anderson acceleration with restarts (rejected steps) and the
+  /// divergence safeguard
+  void performAAIteration(const Residual_t &F, const Jacobian_t &Jacobian);
 
   /// update fixed point function
-  inline void updateG(const Residual_t &F, const Jacobian_t &Jacobian) {
-    if (m_param.usePreconditioning) {
-      updateGWithPreconditioning(F, Jacobian);
-    } else {
-      updateGWithoutPreconditioning(F);
-    }
-    m_currentG = m_currentF + m_solution;
-  }
+  void updateG(const Residual_t &F, const Jacobian_t &Jacobian);
 
   /// update fixed point function with preconditioning
-  inline void updateGWithPreconditioning(const Residual_t &F,
-                                         const Jacobian_t &Jacobian) {
-    gsStopwatch timer;
-    if (!(m_sinceRestart % m_param.updatePreconditionerStep)) {
-      m_preconditioner = Jacobian(m_solution);
-      m_useLU = !(m_blockPreconditioner || m_amgPreconditioner)
-                || m_iterativeFailed;
-      if (!m_useLU) {
-        memory::shared_ptr<gsLinearOperator<Scalar> > preconditioner;
-        if (m_blockPreconditioner) {
-          m_blockPreconditioner->compute(m_preconditioner);
-          m_useLU = (m_blockPreconditioner->info() != gsEigen::Success);
-          preconditioner = m_blockPreconditioner;
-        } else {
-          m_amgPreconditioner->compute(m_preconditioner);
-          m_useLU = (m_amgPreconditioner->info() != gsEigen::Success);
-          preconditioner = m_amgPreconditioner;
-        }
-        if (m_useLU) {
-          ++m_numFallbacks;
-          m_iterativeFailed = true;
-        } else {
-          m_iterativeSolver.reset(
-              new gsGMRes<Scalar>(m_preconditioner, preconditioner));
-          m_iterativeSolver->setTolerance(m_param.innerTolerance);
-          m_iterativeSolver->setMaxIterations(m_param.innerMaxIterations);
-        }
-      }
-      if (m_useLU) { m_linearSolverPreconditioning.compute(m_preconditioner); }
-      ++m_numPreconditionerUpdates;
-      m_timePreconditioner += timer.stop();
-    }
-    if (m_useLU && m_linearSolverPreconditioning.info() != gsEigen::Success) {
-      // The preconditioner could not be factorized: no step, and a
-      // non-finite residual norm which terminates the iteration.
-      m_currentF.setZero(m_dim);
-      m_currResidualNorm = std::numeric_limits<Scalar>::quiet_NaN();
-      return;
-    }
-    timer.restart();
-    gsVector<Scalar> residual = F(m_solution);
-    m_currResidualNorm = residual.norm();
-    m_timeResidual += timer.stop();
-
-    timer.restart();
-    if (!m_useLU) {
-      gsMatrix<Scalar> solution;
-      solution.setZero(m_dim, 1);
-      m_iterativeSolver->solve(residual, solution);
-      m_numInnerIterations += m_iterativeSolver->iterations();
-      // gismo's GMRES is left preconditioned: check the true residual
-      const Scalar trueResidual = (m_preconditioner * solution - residual).norm();
-      m_currentF = -solution.col(0);
-      if (!(trueResidual <= m_param.innerAcceptance * residual.norm())
-          || !m_currentF.allFinite()) {
-        // The iterative solver did not converge: sparse LU from now on
-        ++m_numFallbacks;
-        m_useLU = true;
-        m_iterativeFailed = true;
-        gsStopwatch factorizationTimer;
-        m_linearSolverPreconditioning.compute(m_preconditioner);
-        m_timePreconditioner += factorizationTimer.stop();
-        if (m_linearSolverPreconditioning.info() != gsEigen::Success) {
-          m_currentF.setZero(m_dim);
-          m_currResidualNorm = std::numeric_limits<Scalar>::quiet_NaN();
-          return;
-        }
-      }
-    }
-    if (m_useLU) {
-      m_currentF = -m_linearSolverPreconditioning.solve(residual);
-    }
-    m_timeSolve += timer.stop();
-  }
+  void updateGWithPreconditioning(const Residual_t &F,
+                                  const Jacobian_t &Jacobian);
 
   /// update fixed point function without preconditioning
-  inline void updateGWithoutPreconditioning(const Residual_t &F) {
-    m_currentF = F(m_solution);
-    m_currResidualNorm = m_currentF.norm();
-  }
+  void updateGWithoutPreconditioning(const Residual_t &F);
 
-  inline void printIterationInfo() {
-    if (m_printInfo) {
-        // (formatted in a separate stream: gsInfo keeps its settings)
-        std::ostringstream line;
-        line << " " << m_iter << "         " << std::scientific
-             << std::setprecision(4) << cast<Scalar, double>(m_currResidualNorm)
-             << "\n";
-        gsInfo << line.str();
-    }
-  }
+  /// Prints the residual norm of the current iteration
+  void printIterationInfo();
 
-  inline void updatePrevdFAndPrevdG() {
-    m_prevdF.col(m_columnIndex) += m_currentF;
-    m_prevdG.col(m_columnIndex) += m_currentG;
-
-    // scale previous dF for better numerical stability
-    Scalar scale = std::max(EPSILON, m_prevdF.col(m_columnIndex).norm());
-    m_scaledF(m_columnIndex) = scale;
-    m_prevdF.col(m_columnIndex) /= scale;
-  }
+  /// Completes the newest differences of F and G (scaled by |dF|)
+  void updatePrevdFAndPrevdG();
 
   /// update the coefficients \f$ alpha_i \f$ by solving a Least-Square problem
-  inline void updateAlpha() {
-    // compute m_mk
-    m_mk = std::min(m_param.m, m_sinceRestart);
-
-    if (m_mk == 1) {
-      m_alpha(0) = 0;
-      Scalar dF_squaredNorm = m_prevdF.col(m_columnIndex).squaredNorm();
-      m_normalEquationMatrix(0, 0) = dF_squaredNorm;
-      Scalar dF_norm = math::sqrt(dF_squaredNorm);
-
-      // For better numerical stability
-      if (dF_norm > EPSILON) {
-        // compute alpha = (dF * F) / (dF * dF)
-        m_alpha(0) = (m_prevdF.col(m_columnIndex) / dF_norm).dot(
-            m_currentF / dF_norm);
-      }
-    } else {
-      // Update the normal equation matrix
-      // for the column and row corresponding to the new dF column.
-      // note: only one column and one row are needed to be updated.
-      gsVector<Scalar> new_inner_prod = (m_prevdF.col(m_columnIndex).transpose()
-          * m_prevdF.block(0, 0, m_dim, m_mk)).transpose();
-      m_normalEquationMatrix.block(m_columnIndex, 0, 1, m_mk) =
-          new_inner_prod.transpose();
-      m_normalEquationMatrix.block(0, m_columnIndex, m_mk, 1) =
-          new_inner_prod;
-
-      // Solve normal equation: A^{T} A x = A^{T} b
-      m_linearSolver.compute(m_normalEquationMatrix.block(0, 0, m_mk, m_mk));
-      m_alpha.head(m_mk) = m_linearSolver.solve(
-          m_prevdF.block(0, 0, m_dim, m_mk).transpose() * m_currentF);
-    }
-  }
+  void updateAlpha();
 
   /// update the solution; returns false if the step filter rejects the step
-  inline bool updateSolution() {
-    // Update the current solution (x) using the rescaled alpha
-    if (!m_stepFilter) {
-      m_solution = m_currentG - m_prevdG.block(0, 0, m_dim, m_mk) *
-          ((m_alpha.head(m_mk).array()
-              / m_scaledF.head(m_mk).array()).matrix());
-      return true;
-    }
-    const gsVector<Scalar> proposal = m_currentG
-        - m_prevdG.block(0, 0, m_dim, m_mk) * ((m_alpha.head(m_mk).array()
-            / m_scaledF.head(m_mk).array()).matrix());
-    return acceptStep(proposal);
-  }
+  bool updateSolution();
 
-  void updateColumnIndices() {
-    m_columnIndex = (m_columnIndex + 1) % m_param.m;
-    m_prevdF.col(m_columnIndex) = -m_currentF;
-    m_prevdG.col(m_columnIndex) = -m_currentG;
-  }
+  /// Moves to the next column of the history
+  void updateColumnIndices();
 
   inline void trackIterationInfo() {
     if (m_trackResidualNorm) { m_residualList.push_back(m_currResidualNorm); }
@@ -1389,13 +1084,13 @@ class AndersonAcceleration {
   gsEigen::FullPivLU<gsMatrix<Scalar>> m_linearSolver;
   // Parameters
   const preAAParam<Scalar> m_param;
-  int m_dim = -1;
+  index_t m_dim = -1;
   // Iteration
-  int m_iter = 0;
+  index_t m_iter = 0;
   // Iterations since the last (re)start; equals m_iter if no restart occurred
-  int m_sinceRestart = 0;
-  int m_mk = 0;
-  int m_columnIndex = 0;
+  index_t m_sinceRestart = 0;
+  index_t m_mk = 0;
+  index_t m_columnIndex = 0;
   // Residual
   Scalar m_currResidualNorm = std::numeric_limits<Scalar>::infinity();
   // Solution
@@ -1421,12 +1116,12 @@ class AndersonAcceleration {
   StepFilter_t m_stepFilter;
   bool m_stalled = false;
   // Statistics
-  int m_numPreconditionerUpdates = 0;
-  int m_numRestarts = 0;
-  int m_numInnerIterations = 0;
-  int m_numFallbacks = 0;
+  index_t m_numPreconditionerUpdates = 0;
+  index_t m_numRestarts = 0;
+  index_t m_numInnerIterations = 0;
+  index_t m_numFallbacks = 0;
   // Safeguard
-  int m_numRejections = 0;
+  index_t m_numRejections = 0;
   Scalar m_bestNorm = 0, m_damping = 1;
   gsVector<Scalar> m_bestSolution;
   double m_timePreconditioner = 0, m_timeResidual = 0, m_timeSolve = 0;
