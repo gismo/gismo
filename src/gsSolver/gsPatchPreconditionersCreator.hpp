@@ -58,17 +58,47 @@ void ensurePatchZero( const gsBoundaryConditions<T>& bc )
 }
 
 template<typename T>
-gsBoundaryConditions<T> boundaryConditionsForComponent( const gsBoundaryConditions<T>& bc, short_t component )
+gsBoundaryConditions<T> boundaryConditionsForComponent( const gsBoundaryConditions<T>& bc, short_t component, index_t patch = 0 )
 {
     gsBoundaryConditions<T> result;
 
     for ( typename gsBoundaryConditions<T>::const_bciterator it = bc.beginAll(); it != bc.endAll(); ++it )
         for ( typename gsBoundaryConditions<T>::const_iterator cond = it->second.begin(); cond != it->second.end(); ++cond )
-            if ( cond->unknown() == 0 && cond->patch() == 0
+            if ( cond->unknown() == 0 && cond->patch() == patch
                  && ( cond->unkComponent() == -1 || cond->unkComponent() == component )
                  && !result.getConditionFromSide(cond->ps) )
                 result.addCondition(cond->ps,cond->type(),cond->function());
     return result;
+}
+
+// Records the patch named by the boundary conditions. With none, patch stays
+// as it was. Every condition of one call has to name the same patch.
+template<typename T>
+void noteBoundaryPatch( const gsBoundaryConditions<T>& bc, index_t& patch, bool& seen )
+{
+    for ( typename gsBoundaryConditions<T>::const_bciterator it = bc.beginAll(); it != bc.endAll(); ++it )
+        for ( typename gsBoundaryConditions<T>::const_iterator cond = it->second.begin(); cond != it->second.end(); ++cond )
+        {
+            if (cond->unknown() != 0)
+                continue;
+            if (!seen)
+            {
+                patch = cond->patch();
+                seen = true;
+            }
+            else
+                GISMO_ENSURE( cond->patch() == patch,
+                    "gsPatchPreconditionersCreator: the boundary conditions refer to more than one patch." );
+        }
+}
+
+template<typename T>
+index_t boundaryPatchIndex( const gsBoundaryConditions<T>& bc )
+{
+    index_t patch = 0;
+    bool seen = false;
+    noteBoundaryPatch(bc, patch, seen);
+    return patch;
 }
 
 template<typename T>
@@ -911,7 +941,20 @@ void setupLowRankElasticity(const gsBasis<T>& basis,
         ntot *= nq[m];
     }
 
-    // Unknowns: per component, the sides with Dirichlet conditions are eliminated
+    // Unknowns: per component, the sides with Dirichlet conditions are eliminated.
+    // One layer per side, the first or the last basis function, which is the
+    // whole side for an open knot vector. The patch index comes from the
+    // conditions; DirichletStrategy is checked above and is elimination.
+    index_t patch = 0;
+    bool seenPatch = false;
+    for ( index_t c=0; c<d; ++c )
+        noteBoundaryPatch(bc[c], patch, seenPatch);
+    for ( index_t m=0; m<d; ++m )
+        if ( const gsTensorBSplineBasis<1,T>* uni =
+                dynamic_cast<const gsTensorBSplineBasis<1,T>*>(&basis.component(m)) )
+            GISMO_ENSURE( uni->knots().isOpen(),
+                "gsPatchPreconditionersCreator: removing one basis function per Dirichlet side needs an open knot vector." );
+
     const index_t n = result.tensorSize();
     result.dofs.assign(d, std::vector<index_t>(n,-1));
     index_t offset = 0;
@@ -920,11 +963,10 @@ void setupLowRankElasticity(const gsBasis<T>& basis,
     {
         for ( index_t m=0; m<d; ++m )
         {
-            const gsBoundaryConditions<T> bcm = boundaryConditionsForDirection(bc[c],m);
-            const boundary_condition<T>* west = bcm.getConditionFromSide( patchSide(0,boundary::west) );
-            const boundary_condition<T>* east = bcm.getConditionFromSide( patchSide(0,boundary::east) );
-            lo[m] = (west && west->type() == condition_type::dirichlet) ? 1 : 0;
-            hi[m] = result.sz[m] - ((east && east->type() == condition_type::dirichlet) ? 1 : 0);
+            const boundary_condition<T>* low = bc[c].getConditionFromSide( patchSide(patch, boxSide((short_t)m, false)) );
+            const boundary_condition<T>* high = bc[c].getConditionFromSide( patchSide(patch, boxSide((short_t)m, true)) );
+            lo[m] = (low && low->type() == condition_type::dirichlet) ? 1 : 0;
+            hi[m] = result.sz[m] - ((high && high->type() == condition_type::dirichlet) ? 1 : 0);
         }
         for ( index_t I=0; I<n; ++I )
         {
@@ -1059,7 +1101,13 @@ void setupLowRankElasticity(const gsBasis<T>& basis,
         maxNorm = math::max(maxNorm, norms[f]);
     std::vector<T>().swap(Jinv);
 
-    const T abstol = tol * maxNorm;
+    // mu/(lambda+2mu) is the size of the shear coefficients next to the
+    // lambda-dominated ones. The modes near the kernel depend on mu, so the
+    // absolute tolerance is scaled by that factor. The error of the matrix
+    // does not bound the error of the solution.
+    GISMO_ENSURE ( mu > (T)(0) && lambda + (T)(2)*mu > (T)(0),
+        "gsPatchPreconditionersCreator: mu/(lambda+2mu) needs mu>0 and lambda+2mu>0." );
+    const T abstol = tol * maxNorm * ( mu / (lambda + (T)(2)*mu) );
     result.terms.clear();
     std::vector< std::vector< lowRankTerm<T> > > termsOf(nf);
 #pragma omp parallel for schedule(dynamic)
@@ -1412,9 +1460,10 @@ gsSparseMatrix<T> gsPatchPreconditionersCreator<T>::elasticityLowRankMatrix(
     T tol
     )
 {
+    const index_t patch = boundaryPatchIndex(bc);
     std::vector< gsBoundaryConditions<T> > bcs;
     for ( index_t c=0; c<basis.dim(); ++c )
-        bcs.push_back( boundaryConditionsForComponent(bc,(short_t)c) );
+        bcs.push_back( boundaryConditionsForComponent(bc,(short_t)c,patch) );
     return elasticityLowRankMatrix(basis, geo, bcs, opt, lambda, mu, tol);
 }
 
@@ -1445,9 +1494,10 @@ typename gsPatchPreconditionersCreator<T>::OpUPtr gsPatchPreconditionersCreator<
     T tol
     )
 {
+    const index_t patch = boundaryPatchIndex(bc);
     std::vector< gsBoundaryConditions<T> > bcs;
     for ( index_t c=0; c<basis.dim(); ++c )
-        bcs.push_back( boundaryConditionsForComponent(bc,(short_t)c) );
+        bcs.push_back( boundaryConditionsForComponent(bc,(short_t)c,patch) );
     return elasticityLowRankOp(basis, geo, bcs, opt, lambda, mu, tol);
 }
 

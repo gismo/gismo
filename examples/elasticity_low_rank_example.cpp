@@ -11,7 +11,10 @@
     A^{ce}_{kl} = |det J| (lambda Ji_kc Ji_le + mu delta_ce (Ji Ji^T)_kl + mu Ji_ke Ji_lc),
   with Ji = J^{-1}. Each A^{ce}_{kl}, times the square roots of the quadrature
   weights, is sampled on the tensor grid of the quadrature nodes and compressed
-  by a TT-SVD with absolute tolerance eps * max_f ||A_f||. A TT term with ranks
+  by a TT-SVD. The absolute tolerance is eps * max_f ||A_f|| * mu/(lambda+2mu).
+  The factor is the size of the shear coefficients next to the lambda-dominated
+  ones, and the error of the matrix does not bound the error of the solution.
+  A TT term with ranks
   r_1..r_{d-1} is the sum of prod r_m Kronecker products of banded univariate
   matrices, which give (a) a sparse matrix and (b) a matrix-free operator.
 
@@ -394,7 +397,11 @@ void buildLowRank(const std::vector<UniQuad> &qu, const std::vector<T> &det, con
   tm.coef += sw.stop();
   lr.terms.clear();
   tm.maxr = 0; tm.nkron = 0; tm.nterm = 0;
-  const T tau = eps * fmax;
+  // Same rule as elasticityLowRankMatrix: scale by the shear factor so a
+  // tolerance of the size of mu/(lambda+2mu) does not drop the near-kernel.
+  GISMO_ENSURE( mu > (T)(0) && lambda + (T)(2) * mu > (T)(0),
+      "elasticity_low_rank_example: mu/(lambda+2mu) needs mu>0 and lambda+2mu>0." );
+  const T tau = eps * fmax * mu / (lambda + (T)(2) * mu);
   for (size_t f = 0; f < fs.size(); ++f) {
     if (nrm[f] <= tau) continue;
     sw.restart();
@@ -445,6 +452,12 @@ int main(int argc, char **argv) {
   try { cmd.getValues(argc, argv); } catch (int rv) { return rv; }
   svdQR = !bdc;
   const T E = 210e9, lam = E * nu / ((1 + nu) * (1 - 2 * nu)), mu = E / (2 * (1 + nu));
+  try {
+    GISMO_ENSURE( mu > (T)(0) && lam + (T)(2) * mu > (T)(0),
+        "elasticity_low_rank_example: mu/(lambda+2mu) needs mu>0 and lambda+2mu>0." );
+  } catch (const std::runtime_error &) {
+    return 1;
+  }
   const char *gname = g == 0 ? "cube" : g == 1 ? "annulus3d" : "deformed";
 
   gsMultiPatch<T> geo;
@@ -573,7 +586,11 @@ int main(int argc, char **argv) {
   while (std::getline(ss, tok, ',')) {
     const T eps = std::stod(tok);
     Timing tm;
-    buildLowRank(qu, det, jinv, lam, mu, eps, lr, tm);
+    try {
+      buildLowRank(qu, det, jinv, lam, mu, eps, lr, tm);
+    } catch (const std::runtime_error &) {
+      return 1;
+    }
     const double tsetup = tjac + tm.coef + tm.dec + tm.uni;
     // (b) matrix-free
     LowRankOp::Ptr op(new LowRankOp(lr));
