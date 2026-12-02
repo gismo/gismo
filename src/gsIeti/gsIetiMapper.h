@@ -99,8 +99,9 @@ public:
     /// instead.
     ///
     /// If \a patches is not empty, the constraint vectors are only assembled
-    /// for these patches. The numbering of the primal dofs is the same as
-    /// without the list, so that distributed solvers agree on it.
+    /// for these patches. The patches outside the list get no constraints and
+    /// must not be given to a gsPrimalSystem. The numbering of the primal dofs
+    /// is the same as without the list, so that distributed solvers agree on it.
     void interfaceAveragesAsPrimals( const gsMultiPatch<T>& geo, short_t d,
                                      const std::vector<index_t>& patches = std::vector<index_t>() );
 
@@ -118,12 +119,13 @@ public:
     /// @param excludeCorners  Ignore corners for jump matrices. This makes sense
     ///                        if the corners are chosen as primal dofs
     /// @param patches         If not empty, only the jump matrices of these patches
-    ///                        are stored; the jump matrices of all other patches
-    ///                        have no rows (but the number of columns of the
-    ///                        patch-local dof mapper). The number of Lagrange
-    ///                        multipliers is that of the full problem. This
-    ///                        avoids storing all jump matrices on every rank of
-    ///                        a distributed solver.
+    ///                        are stored. The jump matrices of the patches
+    ///                        outside the list have no rows (but the number of
+    ///                        columns of the patch-local dof mapper) and must
+    ///                        not be given to a gsIetiSystem. The number of
+    ///                        Lagrange multipliers is that of the full problem.
+    ///                        This avoids storing all jump matrices on every
+    ///                        rank of a distributed solver.
     void computeJumpMatrices( bool fullyRedundant, bool excludeCorners,
                               const std::vector<index_t>& patches = std::vector<index_t>() );
 
