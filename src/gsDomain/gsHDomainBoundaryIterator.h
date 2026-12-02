@@ -143,10 +143,8 @@ public:
     ///
     /// The iterator does not report that it is exhausted: a loop
     /// <tt>for (; it < end; it += n)</tt> stops by comparing ids with
-    /// endBdr(), whose id is gsHDomain::numElementsBdr(). With manual levels
-    /// whose knots differ between directions that count can be wrong, so such a
-    /// loop may stop early, or test an exhausted iterator as valid; the
-    /// corners of an exhausted iterator lie past its mesh lines.
+    /// endBdr(), whose id is gsHDomain::numElementsBdr(). The corners of an
+    /// exhausted iterator must not be read.
     ///
     /// Cost: that of \a increment calls of next(), i.e. O(increment * d)
     /// plus the cost of each leaf change passed (O(d) per leaf skipped, and

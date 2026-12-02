@@ -3,7 +3,8 @@
     @brief Tests the element iterators and element lookups of THB-spline
     domains: patch index and side of the iterators in a multi-basis,
     gsHDomain::elementIndex, adjacentVolumeLocalId() of boundary elements,
-    and strided boundary sweeps (it += n).
+    strided boundary sweeps (it += n), and numElementsBdr() under
+    anisotropic manual levels.
 
     This file is part of the G+Smo library.
 
@@ -183,6 +184,22 @@ SUITE(gsHDomain_test)
         return basis;
     }
 
+    /// 2D THB patch with anisotropic manual levels: level 0 has knots 0,
+    /// 1/4, .., 1 in both directions; level 1 adds 3/8 in x only and 5/8 in
+    /// y only, so the level-1 dyadic indices are 0,2,3,4,6,8 in x and
+    /// 0,2,4,5,6,8 in y. [1/4,1/2]x[0,1/4] splits at x = 3/8 into 2 cells,
+    /// [0,1/4]x[1/2,3/4] at y = 5/8 into 2 cells. Elements: 16 - 2 + 4 = 18.
+    gsTHBSplineBasis<2, real_t> refinedTHB2dManualAniso()
+    {
+        gsKnotVector<real_t> kv0(0, 1, 3, 2), kvx = kv0, kvy = kv0;
+        kvx.insert(0.375);
+        kvy.insert(0.625);
+        gsTHBSplineBasis<2, real_t> basis(gsTensorBSplineBasis<2, real_t>(kv0, kv0), true);
+        basis.addLevel(gsTensorBSplineBasis<2, real_t>(kvx, kvy));
+        basis.refineElements({1, 2,0, 4,2,   1, 0,4, 2,6});
+        return basis;
+    }
+
     /// The beginAll() id of the element of \a dom whose lower corner equals
     /// \a corner exactly, or -1 if there is none.
     index_t idWithLowerCorner(const gsDomain<real_t>::Ptr & dom,
@@ -358,6 +375,46 @@ SUITE(gsHDomain_test)
                 // not where the iterator itself would stop.
                 CHECK_EQUAL(bdrCounts[f][s], visited);
             }
+    }
+
+    // numElementsBdr() on a THB domain whose manual levels insert different
+    // knots in x and in y (refinedTHB2dManualAniso). The expected counts
+    // 5, 4, 5, 4 for west, east, south, north follow from the fixture's
+    // doxygen: every side has four level-0 cells, and on west and south one
+    // of them is replaced by the two cells of a split level-1 box (y = 5/8
+    // on west, x = 3/8 on south). Each count is also compared
+    // with the number of beginAll() elements whose closed box touches the
+    // side (all corners are binary fractions, so the comparisons are
+    // exact); that reference does not use numElementsBdr().
+    TEST(numElementsBdr_anisotropic_manual_levels)
+    {
+        gsTHBSplineBasis<2, real_t> basis = refinedTHB2dManualAniso();
+        gsDomain<real_t>::Ptr dom = basis.domain();
+        const index_t expected[4] = {5, 4, 5, 4};
+
+        // Guard: the fixture is the 18-element mesh described above.
+        CHECK_EQUAL(18, dom->numElements());
+
+        // Elements of beginAll() touching each side, in the order of sides[].
+        index_t touching[4] = {0, 0, 0, 0};
+        const domIt end = dom->endAll();
+        for (domIt it = dom->beginAll(); it != end; ++it)
+        {
+            touching[0] += (it.lowerCorner()[0] == 0);
+            touching[1] += (it.upperCorner()[0] == 1);
+            touching[2] += (it.lowerCorner()[1] == 0);
+            touching[3] += (it.upperCorner()[1] == 1);
+        }
+
+        // One CHECK per side, so that a failure names its side by line.
+        CHECK_EQUAL(expected[0], dom->numElementsBdr(sides[0]));   // west
+        CHECK_EQUAL(expected[1], dom->numElementsBdr(sides[1]));   // east
+        CHECK_EQUAL(expected[2], dom->numElementsBdr(sides[2]));   // south
+        CHECK_EQUAL(expected[3], dom->numElementsBdr(sides[3]));   // north
+        CHECK_EQUAL(expected[0], touching[0]);   // west
+        CHECK_EQUAL(expected[1], touching[1]);   // east
+        CHECK_EQUAL(expected[2], touching[2]);   // south
+        CHECK_EQUAL(expected[3], touching[3]);   // north
     }
 
     /// A boundary element as seen by the ++ sweep.
