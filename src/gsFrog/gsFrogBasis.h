@@ -70,6 +70,15 @@ public:
     /// regular C1 stencil elsewhere, then init(mesh, S). See gsFrogBuildCouplingMap.
     void loadFromTemplate(MeshConstPtr mesh, const std::string & templateDir, short_t p);
 
+    /// Build the basis from an already-loaded template (no file I/O); every EV
+    /// of the mesh must have valence == tmpl.valence(). Same coupling map as the
+    /// directory-based overload, then init(mesh, S).
+    void loadFromTemplate(MeshConstPtr mesh, const gsFrogTemplate<T> & tmpl, short_t p);
+
+    /// Build the basis from already-loaded templates, one per EV valence.
+    void loadFromTemplate(MeshConstPtr mesh,
+                          const std::map<index_t, gsFrogTemplate<T> > & templates, short_t p);
+
     /// Number of leading basis functions that come from the template files
     /// (the generating-system functions, in file order per EV); valid after
     /// loadFromTemplate. Use makeSpline(e_f) with f < numTemplateFunctions()

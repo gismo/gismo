@@ -268,11 +268,15 @@ void frogRegularStencil(const gsFrogMesh<T> & mesh, index_t F, index_t i, index_
 
 } // namespace internal
 
+namespace internal
+{
+
+// Core builder: templates are given per EV valence (already loaded, no file I/O).
 template<class T>
-gsSparseMatrix<T> gsFrogBuildCouplingMap(const gsFrogMesh<T> & mesh,
-                                         const std::string & templateDir,
-                                         short_t p,
-                                         index_t * numTemplateDofs)
+gsSparseMatrix<T> gsFrogBuildCouplingMapCore(const gsFrogMesh<T> & mesh,
+                                             const std::map<index_t, gsFrogTemplate<T> > & templates,
+                                             short_t p,
+                                             index_t * numTemplateDofs)
 {
     typedef gsFrogMesh<T> FrogMesh;
     const index_t nF = mesh.nFaces();
@@ -286,7 +290,6 @@ gsSparseMatrix<T> gsFrogBuildCouplingMap(const gsFrogMesh<T> & mesh,
     mesh.checkEVSeparation(4);
 
     typedef std::vector<std::pair<index_t, T> > Sig;
-    std::map<index_t, gsFrogTemplate<T> > templates;   // per valence
     std::vector<std::map<index_t, T> > columns;          // per dof: local -> val
     std::map<Sig, index_t> templateSig2dof;              // template columns (within their EV neighborhood)
 
@@ -300,9 +303,9 @@ gsSparseMatrix<T> gsFrogBuildCouplingMap(const gsFrogMesh<T> & mesh,
     for (size_t e = 0; e < evs.size(); ++e)
     {
         const index_t v = mesh.valence(evs[e]);
-        if (templates.find(v) == templates.end())
-            templates[v].load(templateDir, v, p);
-        const gsFrogTemplate<T> & tmpl = templates[v];
+        GISMO_ASSERT(templates.find(v) != templates.end(),
+                     "gsFrogBuildCouplingMap: no template given for EV valence " << v);
+        const gsFrogTemplate<T> & tmpl = templates.at(v);
         const index_t R = tmpl.rings();
 
         internal::gsFrogEVMap<T> evmap;
@@ -439,6 +442,50 @@ gsSparseMatrix<T> gsFrogBuildCouplingMap(const gsFrogMesh<T> & mesh,
     gsSparseMatrix<T> S(nLocal, index_t(columns.size()));
     S.setFromTriplets(trips.begin(), trips.end());
     return S;
+}
+
+} // namespace internal
+
+/// Build the coupling map from a single already-loaded template; every EV of
+/// the mesh must have valence == tmpl.valence().
+template<class T>
+gsSparseMatrix<T> gsFrogBuildCouplingMap(const gsFrogMesh<T> & mesh,
+                                         const gsFrogTemplate<T> & tmpl,
+                                         short_t p,
+                                         index_t * numTemplateDofs)
+{
+    std::map<index_t, gsFrogTemplate<T> > templates;
+    templates[tmpl.valence()] = tmpl;
+    return internal::gsFrogBuildCouplingMapCore(mesh, templates, p, numTemplateDofs);
+}
+
+/// Build the coupling map from already-loaded templates, one per EV valence.
+template<class T>
+gsSparseMatrix<T> gsFrogBuildCouplingMap(const gsFrogMesh<T> & mesh,
+                                         const std::map<index_t, gsFrogTemplate<T> > & templates,
+                                         short_t p,
+                                         index_t * numTemplateDofs)
+{
+    return internal::gsFrogBuildCouplingMapCore(mesh, templates, p, numTemplateDofs);
+}
+
+/// Build the coupling map from a template directory: loads
+/// full-v<valence>p<p>.xml per EV valence (once each), then builds.
+template<class T>
+gsSparseMatrix<T> gsFrogBuildCouplingMap(const gsFrogMesh<T> & mesh,
+                                         const std::string & templateDir,
+                                         short_t p,
+                                         index_t * numTemplateDofs)
+{
+    std::map<index_t, gsFrogTemplate<T> > templates;
+    const std::vector<typename gsFrogMesh<T>::Vertex> evs = mesh.extraordinaryVertices();
+    for (size_t e = 0; e < evs.size(); ++e)
+    {
+        const index_t v = mesh.valence(evs[e]);
+        if (templates.find(v) == templates.end())
+            templates[v].load(templateDir, v, p);
+    }
+    return internal::gsFrogBuildCouplingMapCore(mesh, templates, p, numTemplateDofs);
 }
 
 // Defined here (not in gsFrogMesh.hpp) because it needs internal::gsFrogEVMap

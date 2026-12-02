@@ -14,6 +14,7 @@
 
 #include <gsFrog/gsFrogMesh.h>
 #include <gsFrog/gsFrogTemplate.h>
+#include <map>
 
 namespace gismo
 {
@@ -96,6 +97,21 @@ inline void frogTemplateToLocal(index_t i, index_t j, index_t r, short_t p,
 template<class T>
 gsSparseMatrix<T> gsFrogBuildCouplingMap(const gsFrogMesh<T> & mesh,
                                          const std::string & templateDir,
+                                         short_t p,
+                                         index_t * numTemplateDofs = nullptr);
+
+/// Same, but from an already-loaded template (no file I/O); every EV of the
+/// mesh must have valence == tmpl.valence().
+template<class T>
+gsSparseMatrix<T> gsFrogBuildCouplingMap(const gsFrogMesh<T> & mesh,
+                                         const gsFrogTemplate<T> & tmpl,
+                                         short_t p,
+                                         index_t * numTemplateDofs = nullptr);
+
+/// Same, but from already-loaded templates, one per EV valence (no file I/O).
+template<class T>
+gsSparseMatrix<T> gsFrogBuildCouplingMap(const gsFrogMesh<T> & mesh,
+                                         const std::map<index_t, gsFrogTemplate<T> > & templates,
                                          short_t p,
                                          index_t * numTemplateDofs = nullptr);
 

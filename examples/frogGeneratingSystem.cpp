@@ -2,18 +2,22 @@
 
     @brief Export the functions of a FROG generating system to ParaView timesteps.
 
-    For each function of `full-v<valence>p<degree>.xml` in the given FROG
-    directory, one timestep is written to a ParaView collection (.pvd). Each
-    timestep is a 2D hypersurface (a gsMultiPatch of v*R^2 Bezier patches
-    around a single extraordinary vertex) whose control points have x/y
-    coordinates from the respective reference configuration
+    The template `full-v<valence>p<degree>.xml` in the given FROG directory is
+    loaded once as a gsFrogTemplate, and a complete gsFrogBasis is built on the
+    single-EV mesh from it (loadFromTemplate with the template object; the
+    first numTemplateFunctions() basis functions are the generating-system
+    functions of the full file in file order, the remaining ones are the
+    regular C1 stencil basis functions). For each basis function, one timestep
+    is written to a ParaView collection (.pvd). Each timestep is a 2D
+    hypersurface (a gsMultiPatch of v*R^2 Bezier patches around a single
+    extraordinary vertex) whose control points have x/y coordinates from the
+    respective reference configuration
     (`refconfig-v<valence>p<degree>.xml` in the given reference-configuration
     directory) and z coordinate equal to the function value. (Implemented by
     loading the reference configuration onto the gsFrogMesh as two geometry
-    dimensions via gsFrogMesh::addDimsFromFile, and appending each
-    generating-system function -- basis function f < numTemplateFunctions() of
-    the gsFrogBasis loaded with loadFromTemplate, via makeSpline + addDims --
-    as one more dimension, then dropping it again with dropDims.)
+    dimensions via gsFrogMesh::addDimsFromFile, and appending each basis
+    function via makeSpline + addDims as one more dimension, then dropping it
+    again with dropDims.)
 
     Output layout: <output>/<frogDirName>/full-v<valence>p<degree>.pvd
     (plus one .vts file per patch per timestep), timesteps ordered as in the
@@ -73,11 +77,13 @@ int main(int argc, char* argv[])
 
     const short_t p = static_cast<short_t>(degree);
 
-    // (1) single-EV mesh (R rings, R read from the template file) and the FROG
-    //     basis loaded from the frog directory: the first numTemplateFunctions()
-    //     basis functions are the generating-system functions of the full file,
-    //     in file order
-    gsFrogTemplate<real_t> tmpl;   // only used to learn valence/rings of the file
+    // (1) load the generating system template once; construct the abstract
+    //     single-EV mesh (R rings) and build the complete FROG basis on it from
+    //     the template object (no further file loading): the first
+    //     numTemplateFunctions() basis functions are the generating-system
+    //     functions of the full file in file order, the rest are the regular
+    //     C1 stencil dofs
+    gsFrogTemplate<real_t> tmpl;
     tmpl.load(frogDir, valence, p);
     const index_t v = tmpl.valence();
     const index_t R = tmpl.rings();
@@ -85,10 +91,11 @@ int main(int argc, char* argv[])
     const index_t nF = mesh->nFaces();
 
     gsFrogBasis<real_t> basis;
-    basis.loadFromTemplate(mesh, frogDir, p);
-    const index_t T = basis.numTemplateFunctions();
-    gsInfo << "Loaded basis with " << basis.size() << " dofs (" << T << " template functions, v="
-           << v << ", p=" << p << ", R=" << R << ") from " << frogDir << "\n";
+    basis.loadFromTemplate(mesh, tmpl, p);
+    const index_t T = basis.size();   // one timestep per basis function
+    gsInfo << "Loaded basis with " << basis.size() << " dofs (" << basis.numTemplateFunctions()
+           << " template functions, v=" << v << ", p=" << p << ", R=" << R << ") from "
+           << frogDir << "\n";
 
     // (2) resolve the reference configuration file (patch (s,a,b) is stored
     //     under the label "surface_s_a_b") and load it onto the mesh as the
@@ -127,14 +134,14 @@ int main(int argc, char* argv[])
             new gsParaviewCollection<real_t>(outDir + "/" + netBase + ".pvd"));
     }
 
-    // (5) one timestep per generating-system function: append basis function f
-    //     as the last geometry dimension, write (refX, refY, funcValue), then
-    //     remove the last dimension again
+    // (5) one timestep per basis function: append basis function f as the last
+    //     geometry dimension, write (refX, refY, funcValue), then remove the
+    //     last dimension again
     for (index_t f = 0; f < T; ++f)
     {
         gsVector<real_t> e = gsVector<real_t>::Zero(basis.size());
         e(f) = 1;
-        gsFrogSpline<real_t> fun = basis.makeSpline(e);  // f-th template function
+        gsFrogSpline<real_t> fun = basis.makeSpline(e);  // f-th basis function
         mesh->addDims(fun);                              // geoDim: refDim + 1
         GISMO_ASSERT(mesh->geoDim() == refDim + 1, "unexpected geoDim after addDims");
         gsMultiPatch<real_t> mp = mesh->toMultiPatch();

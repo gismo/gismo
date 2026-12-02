@@ -51,6 +51,24 @@ void gsFrogBasis<T>::loadFromTemplate(MeshConstPtr mesh, const std::string & tem
 }
 
 template<class T>
+void gsFrogBasis<T>::loadFromTemplate(MeshConstPtr mesh, const gsFrogTemplate<T> & tmpl, short_t p)
+{
+    GISMO_ASSERT(mesh->degree() == p,
+                 "gsFrogBasis::loadFromTemplate: set the mesh degree to p first (mesh->setDegree(p)).");
+    init(mesh, gsFrogBuildCouplingMap<T>(*mesh, tmpl, p, &m_numTemplate));
+}
+
+template<class T>
+void gsFrogBasis<T>::loadFromTemplate(MeshConstPtr mesh,
+                                      const std::map<index_t, gsFrogTemplate<T> > & templates,
+                                      short_t p)
+{
+    GISMO_ASSERT(mesh->degree() == p,
+                 "gsFrogBasis::loadFromTemplate: set the mesh degree to p first (mesh->setDegree(p)).");
+    init(mesh, gsFrogBuildCouplingMap<T>(*mesh, templates, p, &m_numTemplate));
+}
+
+template<class T>
 gsMultiBasis<T> gsFrogBasis<T>::getMultiBasis() const
 {
     typename gsMultiBasis<T>::BasisContainer bases = m_mbasis.getBasesCopy();
