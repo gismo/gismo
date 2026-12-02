@@ -232,9 +232,14 @@ void gsIetiMapper<T>::interfaceAveragesAsPrimals( const gsMultiPatch<T>& geo, co
         " already been called for d="<<d );
     m_status |= flag;
 
-    std::vector<char> keep(m_multiBasis->nBases(), patches.empty() ? 1 : 0);
+    const index_t nPatches = m_multiBasis->nPieces();
+    std::vector<char> keep(nPatches, patches.empty() ? 1 : 0);
     for (size_t i=0; i<patches.size(); ++i)
+    {
+        GISMO_ENSURE( 0 <= patches[i] && patches[i] < nPatches,
+            "gsIetiMapper::interfaceAveragesAsPrimals: Patch index out of range." );
         keep[patches[i]] = 1;
+    }
 
     std::vector< std::vector<patchComponent> > components = geo.allComponents();
     const index_t nComponents = components.size();
@@ -379,7 +384,11 @@ void gsIetiMapper<T>::computeJumpMatrices( bool fullyRedundant, bool excludeCorn
     // Compute the jump matrices
     std::vector<char> keep(nPatches, patches.empty() ? 1 : 0);
     for (size_t i=0; i<patches.size(); ++i)
+    {
+        GISMO_ENSURE( 0 <= patches[i] && patches[i] < nPatches,
+            "gsIetiMapper::computeJumpMatrices: Patch index out of range." );
         keep[patches[i]] = 1;
+    }
     m_nLagrangeMultipliers = numLagrangeMult;
     std::vector< gsSparseEntries<T> > jumpMatrices_se(nPatches);
     for (index_t i=0; i<nPatches; ++i)
