@@ -299,4 +299,75 @@ SUITE(gsDomainLookup_test)
         CHECK_EQUAL(8, count);
     }
 
+    // Test 8: a composite with empty pieces in front, in the middle and at the
+    // end: {empty, 2 elements, empty, 8 elements, empty}. The offsets are
+    // 0,0,2,2,10,10 (equal consecutive entries for an empty piece). Expected
+    // values: the sweep skips the empty pieces and visits 2 + 8 elements with
+    // the running ids 0..9; the literals use the offsets 0 (patch 1) and 2
+    // (patch 3) and the piece-local ids of test 6.
+    TEST(composite_empty_pieces)
+    {
+        // Pieces {empty, b0, empty, b1, empty}, each tagged with its list position, the patch argument of the lookups.
+        TwoPieces tp;
+        std::vector<domPtr> pieces = { domPtr(new gsNoLookupDomain), tp.pieces[0],
+                                       domPtr(new gsNoLookupDomain), tp.pieces[1],
+                                       domPtr(new gsNoLookupDomain) };
+        for (size_t k = 0; k != pieces.size(); ++k)
+            pieces[k]->setPatchIndex(k);
+        gsCompositeDomain<real_t> dom(pieces);
+
+        // The sweep skips the three empty pieces (2 + 8 = 10 elements, ids 0..9); the literals use offsets 0 and 2.
+        CHECK_EQUAL(10, checkRoundTrip(dom));
+        CHECK_EQUAL(0, dom.globalElementId(1, 0));
+        CHECK_EQUAL(1, dom.globalElementId(1, 1));
+        CHECK_EQUAL(2, dom.globalElementId(3, 0));
+        CHECK_EQUAL(9, dom.globalElementId(3, 7));
+        CHECK_EQUAL(1, dom.elementIndex(1, pt(0.5,  0)));
+        CHECK_EQUAL(7, dom.elementIndex(3, pt(0.25, 0.5)));
+        CHECK_EQUAL(9, dom.elementIndex(3, pt(1,    1)));
+    }
+
+    // Test 9: the multipatch constructor. BSplineSquareGrid(2,1) gives two
+    // patches on [0,1]^2 with one element each; uniformRefine makes it 2x2
+    // elements per patch (local id i + 2j), so the offsets are 0,4,8. Expected
+    // values: 8 elements in the sweep, piece i tagged i, and hand-computed
+    // literals: patch 1 starts at 4, (0.75,0.25) is local element 1,
+    // (0.25,0.75) is local element 2 on patch 1 (global 4 + 2 = 6) and the
+    // upper corner (1,1) clamps into the last element (global 7).
+    TEST(composite_multipatch)
+    {
+        // Two patches refined to 2x2 elements each; mp outlives dom, whose pieces refer to its bases.
+        gsMultiPatch<real_t> mp = gsNurbsCreator<real_t>::BSplineSquareGrid(2, 1);
+        mp.uniformRefine();
+        gsCompositeDomain<real_t> dom(mp);
+
+        // Round trip over both patches, the constructor's tag of piece 1, then the hand-computed literals.
+        CHECK_EQUAL(8, checkRoundTrip(dom));
+        CHECK_EQUAL(1, dom.subdomain(1)->patchIndex());
+        CHECK_EQUAL(4, dom.globalElementId(1, 0));
+        CHECK_EQUAL(7, dom.globalElementId(1, 3));
+        CHECK_EQUAL(1, dom.elementIndex(0, pt(0.75, 0.25)));
+        CHECK_EQUAL(6, dom.elementIndex(1, pt(0.25, 0.75)));
+        CHECK_EQUAL(7, dom.elementIndex(1, pt(1,    1)));
+    }
+
+    // Test 10: a piece that keeps the gsDomain default elementIndex (no
+    // lookup) gives -1, and the composite passes the -1 through instead of
+    // mapping it to a global id. The no-lookup piece also has 0 elements, but
+    // that is not what is tested: the composite returns -1 before it looks at
+    // the piece's size. Expected values: -1 on the no-lookup piece 1; the
+    // control on piece 0 (2x1 elements, (0.5,0) in element 1, offset 0) is 1.
+    TEST(composite_no_lookup_piece)
+    {
+        // The two pieces of test 6, with piece 1 replaced by a no-lookup domain under the same tag.
+        TwoPieces tp;
+        tp.pieces[1] = domPtr(new gsNoLookupDomain);
+        tp.pieces[1]->setPatchIndex(1);
+        gsCompositeDomain<real_t> dom(tp.pieces);
+
+        // The no-lookup piece gives -1 and the composite passes it through; piece 0 still maps (0.5,0) to element 1.
+        CHECK_EQUAL(-1, dom.elementIndex(1, pt(0.5, 0.5)));
+        CHECK_EQUAL(1,  dom.elementIndex(0, pt(0.5, 0)));
+    }
+
 }
