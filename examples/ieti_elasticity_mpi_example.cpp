@@ -66,6 +66,14 @@
     of the library classes, option --check-direct with a direct solve of the
     assembled global system by gsElasticityAssembler).
 
+    The iteration count grows with the Poisson ratio together with the
+    condition estimate of the iteration. On a 4x2x2 grid of degree 2 with
+    two refinements and tolerance 1e-8, the counts at Poisson ratio 0.3,
+    0.45, 0.49 and 0.499 are 13, 14, 22 and 54 with edge averages and
+    12, 13, 23 and 54 with face averages as well. The condition estimates
+    are 2.8, 2.9, 7.1 and 51, and 2.3, 2.6, 6.9 and 51. At 0.499 both
+    primal spaces take 54 iterations.
+
     The result is printed as one line of key=value fields. The fields mem_*
     give the resident set size (MiB, maximum over the ranks) at the end of
     each setup phase, rss_peak_max and rss_peak_mean the peak resident set
