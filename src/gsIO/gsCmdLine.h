@@ -51,6 +51,18 @@ class gsCmdLinePrivate;
  *  }
  *  \endcode
  *
+ *  Arguments meant for another library that parses its own options are put
+ *  after a stand-alone "--": \a getValues skips the options that follow it,
+ *  and \a passThrough then hands exactly those arguments on. A plain string
+ *  (\a addPlainString) is the exception: if it is not given before the "--",
+ *  \a getValues takes the first argument after the "--" as its value, and
+ *  \a passThrough still hands that argument on. For example
+ *  @code{.cpp}
+ *  try { cmd.getValues(argc, argv); } catch (int rv) { return rv; }
+ *  cmd.passThrough(argc, argv);   // argc/argv now hold the program name and what followed "--"
+ *  PetscCall(PetscInitialize(&argc, &argv, nullptr, nullptr));
+ *  @endcode
+ *
  *  \ingroup IO
  */
 class GISMO_EXPORT gsCmdLine : public gsOptionList //TODO: better name: gsCmdOptionList
@@ -263,6 +275,31 @@ public:
     ///
     /// If the parsing did non succeed, the function throws.
     void getValues(int argc, char *argv[]);
+
+    /// @brief Rewrites \a argc and \a argv to the program name followed by
+    /// the arguments after the first stand-alone "--"
+    ///
+    /// Afterwards \a argv[0] is the program name, \a argv[1..argc-1] are the
+    /// arguments that followed the first "--" in their original order, and
+    /// \a argv[argc] is \c nullptr. Without a "--" only the program name
+    /// remains (\a argc == 1). If \a argc < 1 nothing is changed. Only the
+    /// first "--" separates; later ones are ordinary arguments and are passed
+    /// on verbatim. The option "--ignore_rest" is not recognised.
+    ///
+    /// Only the pointers are permuted: nothing is allocated and the strings
+    /// stay owned by the caller. \a argv must have room for \a argc + 1
+    /// entries, as the \a argv of \c main has.
+    ///
+    /// Call it once, after \a getValues, which needs the full command line.
+    /// A second call finds no "--" any more and leaves only the program
+    /// name. It is static and holds no parser state.
+    ///
+    /// @warning Once \a getValues has seen a "--", every later gsCmdLine
+    /// parse in the same process skips all its options as well: the
+    /// underlying parser keeps that state process-wide and never resets it.
+    ///
+    /// Complexity: O(argc).
+    static void passThrough(int & argc, char * argv[]);
 
     /// Prints the version information
     static void printVersion();
