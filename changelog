@@ -357,3 +357,38 @@ v26.09.0 (https://github.com/gismo/gismo/releases/tag/v26.09.0)
     - `gsMultiBasis::getMapper` is removed; degree-of-freedom mappers are now created through `gsDofMapperCreator` -- https://github.com/gismo/gismo/pull/839
     - `gsSurfMesh` is templated on the scalar type; the connectivity is factored out into the non-templated base `gsSurfMeshTopology`, and the mesh I/O and subdivision schemes are templated accordingly -- https://github.com/gismo/gismo/pull/849
     - `gsDomainIterator::patchIndex()` is virtual and `subdomainIndex()` is added; `gsDomainIterator::patch()` usage is replaced by `patchIndex()` -- https://github.com/gismo/gismo/pull/894
+
+v26.09.1 (https://github.com/gismo/gismo/releases/tag/v26.09.1)
+------
+* NEW:
+    - `gsGeometry::refineCoeff` -- https://github.com/gismo/gismo/pull/903
+    - `gsOptionList::update` strict mode `errorIfUnknown`: validates all entries before writing and throws on unknown labels or type mismatches, leaving the list unchanged (also exposed in the Python bindings) -- https://github.com/gismo/gismo/pull/921
+    - Equality and inequality operators for `gsBoxTopology` -- https://github.com/gismo/gismo/pull/920
+    - `gsSurfMesh` helpers to find a halfedge from a vertex and faces, and the common vertex of two faces -- https://github.com/gismo/gismo/pull/902
+
+* IMPROVED:
+    - Cleaner halfedge-based Doo-Sabin subdivision implementation -- https://github.com/gismo/gismo/pull/902
+    - `gsDofMapper`: shift-consistent inverse and find queries, per-component coupled band, debug range asserts on global-index queries, documentation of the index-space rule -- https://github.com/gismo/gismo/pull/916
+    - `gsFeSpace` rejects a mapper whose component count does not match the dimension count; `gsFeSolution::check()` accepts the whole-system vector -- https://github.com/gismo/gismo/pull/905 and https://github.com/gismo/gismo/pull/916
+    - Python bindings: default arguments added, `gsOptionList` update/assign bindings fixed -- https://github.com/gismo/gismo/pull/913 and https://github.com/gismo/gismo/pull/921
+    - Precision argument is now forwarded to the ParaView writers -- https://github.com/gismo/gismo/pull/913
+    - CircleCI configuration updated (script v2.1, Xcode version change) -- https://github.com/gismo/gismo/pull/922
+
+* FIXED:
+    - XML reading of `gsSurfMesh` (attributes and ids through `gsFileData`, quads read consistently with other polygon types) -- https://github.com/gismo/gismo/pull/928 and https://github.com/gismo/gismo/pull/935
+    - `gsKnotVector::isUniform` compared each knot with itself minus one instead of with the previous knot -- https://github.com/gismo/gismo/pull/927
+    - `boxComponent::containingSides()` returned wrong sides for every face, edge and corner -- https://github.com/gismo/gismo/pull/910
+    - `gsDofMapper`: `findTagged` returned an empty vector (#681), `firstIndex(c)` for `c>0`, `inverseOnPatch` stays on the patch, `setIdentity` fully re-initialises, `inverseAsVector` marks other components with -1, `m_bshift` initialised in the default constructor, tagged DoFs stored unshifted; `gsFeSolution::extractFull` is component-major for several patches -- https://github.com/gismo/gismo/pull/916
+    - Wrong test-space handle in `gsExprAssembler` -- https://github.com/gismo/gismo/pull/904
+    - Minor fixes in `gsFeSolution`/`gsFeSpaceData` (unused `m_isAcross` dropped) -- https://github.com/gismo/gismo/pull/905
+    - Autodiff build: overloads declared without forward/backward guards, NaN/inf derivative for constant exponents, `lvl_coef` templated on the coefficient type -- https://github.com/gismo/gismo/pull/912
+    - 64-bit index build (`index_t` instead of `int`); `localL2` uses the Real type of `gsQuadrature` -- https://github.com/gismo/gismo/pull/912
+    - Memory leak in XML reading reported by ASan -- https://github.com/gismo/gismo/pull/913
+    - Threaded test crashed on machines with fewer than 4 cores -- https://github.com/gismo/gismo/pull/913
+    - `GISMO_DEPRECATED` placement on `writeSingleBox` broke compilation with `GISMO_WITH_WARNINGS` -- https://github.com/gismo/gismo/pull/919
+    - `gsBarrierCore` option compatibility with `gsExprAssembler`, broken examples, compiler warnings, redundant `typename` in `gsCmdLine` -- https://github.com/gismo/gismo/pull/920
+    - Return type hotfix in Doo-Sabin subdivision -- https://github.com/gismo/gismo/pull/902
+
+* API:
+    - `gsKnotVector::greville(i)` renamed to `gsKnotVector::grevilleOf(i)` to avoid conflicts -- https://github.com/gismo/gismo/pull/915
+    - `gsDofMapper`: `getTagged`, `freeIndex`, `setBoundaryShift` and `permuteFreeDofs` are deprecated; `inverseOnPatch` returns shifted keys; the undefined `setMatchingInterfaces` is removed -- https://github.com/gismo/gismo/pull/916

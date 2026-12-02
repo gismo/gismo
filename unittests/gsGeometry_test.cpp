@@ -30,12 +30,11 @@
 
 SUITE(gsGeometry_test)                 // The suite should have the same name as the file
 {
-    gsGeometry<>::uPtr g = gsReadFile<>("surfaces/simple.xml");   
-    gsMatrix<> uv = gsPointGrid<>(g->support(), 5);
-    gsMatrix<> xyz = g->eval(uv);
-    
     TEST(recoverPoints)
     {
+        gsGeometry<>::uPtr g = gsReadFile<>("surfaces/simple.xml");
+        gsMatrix<> uv = gsPointGrid<>(g->support(), 5);
+        gsMatrix<> xyz = g->eval(uv);
         gsMatrix<> puv, pxy = xyz;
         g->recoverPoints(pxy, puv, 2, 1e-8);
         CHECK(  (puv-uv ).norm() < 1e-6 );

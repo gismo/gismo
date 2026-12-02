@@ -404,7 +404,8 @@ void tildeSpaceBasis_oneside(const gsTensorBSplineBasis<1,T>& basis, bool isLeft
         for (index_t j = 0; j < p-b; ++j)
             derivs(i-b, j) = math::pow(h, i) * allDerivs[i](j+offset);
 
-    typename gsMatrix<T>::JacobiSVD svd = derivs.jacobiSvd(gsEigen::ComputeFullV);
+    //typename gsMatrix<T>::JacobiSVD svd = derivs.jacobiSvd(gsEigen::ComputeFullV);
+    auto svd = derivs.template jacobiSvd<gsEigen::ComputeFullV>();
 
     index_t n_tilde;
     if (odd) n_tilde = (p + 1) / 2 - b;

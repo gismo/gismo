@@ -1119,7 +1119,11 @@ void gsXml< gsSurfMesh<Scalar> >::get_into(gsXmlNode * node, gsSurfMesh<Scalar> 
             {
                 for (unsigned j = 0; j < c; ++j)
                     e[j] = result.find_or_add_edge(face[j], face[(j + 1) % c]);
-                result.add_quad(e[0], e[1], e[2], e[3]);
+
+                typename gsSurfMesh<Scalar>::Face f = result.add_quad(e[0], e[1], e[2], e[3]);
+                // we set the halgedge of the read face to starts from face[3] 
+                // and points to vertex face[0] inside f to be compatible with add_face()
+                result.set_halfedge(f, result.halfedge(face[3],f)); 
             }
             else
                 result.add_face(face);
@@ -1198,9 +1202,9 @@ void gsXml< gsSurfMesh<Scalar> >::get_into(gsXmlNode * node, gsSurfMesh<Scalar> 
                 str.clear();
                 str.str( child->value() );
                 auto heprop = result.template halfedge_property<bool>( child->first_attribute("name")->value() );
-                index_t r,c;
-                while( (str >> r) && (str >> c) )
-                    heprop[ result.find_halfedge(Vertex(r),Vertex(c))] = true;
+                index_t v0, v1;
+                while( (str >> v0) && (str >> v1) )
+                    heprop[ result.find_halfedge(Vertex(v0),Vertex(v1))] = true;
             }
             else if ( !strcmp( child->first_attribute("type")->value(), "Point" ) )
             {
@@ -1298,7 +1302,11 @@ void gsXml< gsSurfMesh<Scalar> >::get_into(gsXmlNode * node, gsSurfMesh<Scalar> 
             {
                 for (unsigned j = 0; j < c; ++j)
                     e[j] = result.find_or_add_edge(face[j], face[(j + 1) % c]);
-                result.add_quad(e[0], e[1], e[2], e[3]);
+                
+                typename gsSurfMesh<Scalar>::Face f = result.add_quad(e[0], e[1], e[2], e[3]);
+                // we set the halgedge of the read face to starts from face[3]
+                // and points to vertex face[0] inside f to be compatible with add_face()
+                result.set_halfedge(f, result.halfedge(face[3], f)); 
             }
             else
                 result.add_face(face);
