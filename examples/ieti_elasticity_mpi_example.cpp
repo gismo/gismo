@@ -3829,7 +3829,7 @@ int main(int argc, char* argv[])
         gsVector<> solVector = solver.solve(assembler.rhs());
         gsMultiPatch<> displacement;
         assembler.constructSolution(solVector, assembler.allFixedDofs(), displacement);
-        const real_t cdir = assembler.rhs().dot(solVector);
+        const real_t cdir = assembler.rhs().col(0).dot(solVector);
 
         Matrix e(2,1);
         e.setZero();
