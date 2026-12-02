@@ -180,11 +180,18 @@ public:
     /// \f$ 2 \mu (\varepsilon(u), \varepsilon(v))_{L_2} + \lambda (\nabla\cdot u, \nabla\cdot v)_{L_2} \f$
     /// on the parameter domain: the block of the displacement component \f$ c \f$
     /// represents
-    /// \f$ \sum_{k=1}^d (\mu + (\lambda+\mu) \delta_{ck}) (\partial_k u_c, \partial_k v_c)_{L_2} \f$.
-    /// By Korn's inequality, it is spectrally equivalent to the inverse of the
-    /// elasticity stiffness matrix, with constants independent of the grid
-    /// size and the spline degree, as long as each component has a Dirichlet
-    /// condition on at least one side.
+    /// \f$ \sum_{k=1}^d (\mu + (\lambda+\mu) \delta_{ck}) (\partial_k u_c, \partial_k v_c)_{L_2}
+    /// + \alpha (u_c, v_c)_{L_2} \f$.
+    /// Each block is invertible with one Dirichlet side for its component.
+    /// The spectral equivalence to the elasticity form needs the Dirichlet
+    /// part to rule out all rigid body modes (for example a side clamped in
+    /// all components). The constants are independent of the grid size h and
+    /// the spline degree p, but not of \f$ \nu \f$: they grow like
+    /// \f$ (\lambda+2\mu)/\mu \f$.
+    /// \a alpha is that mass shift. It is passed to fastDiagonalization and
+    /// defaults to zero. If it is zero and a component has no Dirichlet side,
+    /// the block is singular and the call fails. With the separable geometry
+    /// weights the same coefficient multiplies the separable mass.
     ///
     /// The unknowns are ordered component by component, as for a vector
     /// valued space of \a gsExprAssembler. The boundary conditions of the
@@ -193,7 +200,8 @@ public:
     ///
     /// If a geometry is given, the block of the component \f$ c \f$ represents
     /// \f$ \sum_{k=1}^d (\tilde c_{c,k} \partial_k u_c, \partial_k v_c)_{L_2} \f$
-    /// instead, where \f$ \tilde c_{c,k} \f$ is a separable approximation of
+    /// plus the mass shift \f$ \alpha \f$, where \f$ \tilde c_{c,k} \f$ is a
+    /// separable approximation of
     /// \f$ c_{c,k} = \mu (|\det J| J^{-1} J^{-\top})_{kk} + (\lambda+\mu) |\det J| (J^{-1})_{kc}^2 \f$
     /// and \f$ J \f$ is the Jacobian of the geometry map. These coefficients
     /// are the ones of the terms \f$ \partial_k u_c \partial_k v_c \f$ of the
@@ -221,7 +229,7 @@ public:
     /// If the determinant of the Jacobian vanishes or changes its sign at a
     /// quadrature node, each direction is scaled with the average of
     /// \f$ (|\det J| J^{-1} J^{-\top})_{kk} \f$ over the anchors of the
-    /// geometry instead.
+    /// geometry instead, and \a alpha multiplies the parameter-domain mass.
     ///
     /// \param basis   A tensor basis (of one displacement component)
     /// \param bc      Boundary conditions
@@ -229,13 +237,15 @@ public:
     /// \param lambda  First Lame parameter
     /// \param mu      Second Lame parameter (shear modulus)
     /// \param geo     Geometry map of the patch (optional)
+    /// \param alpha   Mass shift added to each block (default 0)
     static OpUPtr            elasticityFastDiagonalizationOp(
         const gsBasis<T>& basis,
         const gsBoundaryConditions<T>& bc,
         const gsOptionList& opt,
         T lambda,
         T mu,
-        const gsGeometry<T>* geo = NULL
+        const gsGeometry<T>* geo = NULL,
+        T alpha = 0
     );
 
     /// Provides \a gsLinearOperator representing a preconditioner for the
@@ -252,13 +262,15 @@ public:
     /// \param lambda  First Lame parameter
     /// \param mu      Second Lame parameter (shear modulus)
     /// \param geo     Geometry map of the patch (optional)
+    /// \param alpha   Mass shift added to each block (default 0)
     static OpUPtr            elasticityFastDiagonalizationOp(
         const gsBasis<T>& basis,
         const std::vector< gsBoundaryConditions<T> >& bc,
         const gsOptionList& opt,
         T lambda,
         T mu,
-        const gsGeometry<T>* geo = NULL
+        const gsGeometry<T>* geo = NULL,
+        T alpha = 0
     );
 
     /// Provides \a gsLinearOperator representing the subspace corrected mass smoother

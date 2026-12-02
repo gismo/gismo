@@ -11,6 +11,7 @@
 
 #include "gismo_unittest.h"
 #include <gsSolver/gsSolverUtils.h>
+#include <sstream>
 
 using namespace gismo;
 
@@ -307,6 +308,75 @@ SUITE(gsPreconditioner_test)
         solver.setMaxIterations( 35 );
         solver.solve(rhs,sol);
         CHECK ( solver.error() <= solver.tolerance() );
+    }
+
+    // A component with no Dirichlet side makes its block singular when
+    // alpha is zero. The call fails. A positive mass shift keeps the
+    // operator finite and SPD, with and without a geometry.
+    TEST(gsFastDiagonalizationElasticitySingular_test)
+    {
+        const real_t lambda = 0.5769, mu = 0.3846;
+        gsMultiPatch<> mp( *gsNurbsCreator<>::BSplineSquare(1) );
+        gsMultiBasis<> mb(mp,true);
+        mb.setDegree(2);
+        gsOptionList opt = gsAssembler<>::defaultOptions();
+        gsBoundaryConditions<> none;
+        std::vector< gsBoundaryConditions<> > per(2);
+        gsConstantFunction<> zero(0.0,2);
+
+        // GISMO_ENSURE prints to std::cerr before it throws.
+        struct MuteOutput
+        {
+            MuteOutput() : m_cerr(std::cerr.rdbuf(m_sink.rdbuf()))
+            { UnitTest::deactivate_output(); }
+            ~MuteOutput()
+            { UnitTest::reactivate_output(); std::cerr.rdbuf(m_cerr); }
+            std::ostringstream m_sink;
+            std::streambuf * m_cerr;
+        };
+        {
+            MuteOutput mute;
+            CHECK_THROW( gsPatchPreconditionersCreator<>::elasticityFastDiagonalizationOp(
+                mb[0], none, opt, lambda, mu), std::runtime_error );
+            CHECK_THROW( gsPatchPreconditionersCreator<>::elasticityFastDiagonalizationOp(
+                mb[0], per, opt, lambda, mu, NULL, real_t(0)), std::runtime_error );
+            CHECK_THROW( gsPatchPreconditionersCreator<>::elasticityFastDiagonalizationOp(
+                mb[0], none, opt, lambda, mu, &mp.patch(0)), std::runtime_error );
+            gsBoundaryConditions<> ux;
+            ux.addCondition(0, boundary::west, condition_type::dirichlet, &zero, 0, false, 0);
+            CHECK_THROW( gsPatchPreconditionersCreator<>::elasticityFastDiagonalizationOp(
+                mb[0], ux, opt, lambda, mu), std::runtime_error );
+            // Dirichlet data on patch 1 only is not a side of the patch the operator reads.
+            std::vector< gsBoundaryConditions<> > on1(2);
+            on1[0].addCondition(1, boundary::west, condition_type::dirichlet, &zero, 0, false, 0);
+            on1[1].addCondition(1, boundary::west, condition_type::dirichlet, &zero, 0, false, 1);
+            CHECK_THROW( gsPatchPreconditionersCreator<>::elasticityFastDiagonalizationOp(
+                mb[0], on1, opt, lambda, mu, NULL, real_t(0)), std::runtime_error );
+        }
+
+        gsBoundaryConditions<> clamped;
+        clamped.addCondition(0, boundary::west, condition_type::dirichlet, &zero, 0, false, -1);
+        CHECK ( gsPatchPreconditionersCreator<>::elasticityFastDiagonalizationOp(
+            mb[0], clamped, opt, lambda, mu)->rows() > 0 );
+
+        const real_t alpha = 1;
+        gsLinearOperator<>::uPtr ops[2] = {
+            gsPatchPreconditionersCreator<>::elasticityFastDiagonalizationOp(
+                mb[0], none, opt, lambda, mu, NULL, alpha),
+            gsPatchPreconditionersCreator<>::elasticityFastDiagonalizationOp(
+                mb[0], per, opt, lambda, mu, &mp.patch(0), alpha)
+        };
+        for (int i=0; i!=2; ++i)
+        {
+            gsMatrix<> dense;
+            ops[i]->toMatrix(dense);
+            CHECK ( dense.array().isFinite().all() );
+            CHECK ( dense.cwiseAbs().maxCoeff() < real_t(1e8) );
+            CHECK ( (dense-dense.transpose()).norm() <= 1.e-8 * dense.norm() );
+            typename gsMatrix<>::SelfAdjEigenSolver eig(dense);
+            CHECK ( eig.info() == gsEigen::Success );
+            CHECK ( eig.eigenvalues().minCoeff() > 0 );
+        }
     }
 
     TEST(gsPatchPreconditioner_stiff_test)
