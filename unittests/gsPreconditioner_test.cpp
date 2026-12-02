@@ -421,6 +421,34 @@ SUITE(gsPreconditioner_test)
                 mb[0], mp.patch(0), bc, assembler.options(), lambda, mu, 1.e-2);
             CHECK ( (lr - mat).norm() <= 1.e-12 * mat.norm() );
         }
+
+        // The same Dirichlet side registered on patch 1 is eliminated.
+        // One layer is removed only for elimination on an open knot vector.
+        {
+            gsMultiPatch<> mp( *gsNurbsCreator<>::BSplineSquare() );
+            mp.computeTopology();
+            gsMultiBasis<> mb(mp,true);
+            mb.setDegree(2);
+            gsConstantFunction<> zero(gsVector<>::Zero(2),2);
+            gsBoundaryConditions<> bc0, bc1, bcFree;
+            bc0.addCondition( 0, boundary::west, condition_type::dirichlet, &zero, 0, false, -1 );
+            bc1.addCondition( 1, boundary::west, condition_type::dirichlet, &zero, 0, false, -1 );
+            gsOptionList opt = gsAssembler<>::defaultOptions();
+            const gsSparseMatrix<> m0 = gsPatchPreconditionersCreator<>::elasticityLowRankMatrix(
+                mb[0], mp.patch(0), bc0, opt, lambda, mu, 1.e-8);
+            const gsSparseMatrix<> m1 = gsPatchPreconditionersCreator<>::elasticityLowRankMatrix(
+                mb[0], mp.patch(0), bc1, opt, lambda, mu, 1.e-8);
+            const gsSparseMatrix<> mFree = gsPatchPreconditionersCreator<>::elasticityLowRankMatrix(
+                mb[0], mp.patch(0), bcFree, opt, lambda, mu, 1.e-8);
+            CHECK ( m0.rows() == m1.rows() && m0.cols() == m1.cols() );
+            CHECK ( (m0 - m1).norm() <= 1.e-12 * m0.norm() );
+            CHECK ( mFree.rows() > m1.rows() );
+
+            gsOptionList nitsche = opt;
+            nitsche.setInt("DirichletStrategy", dirichlet::nitsche);
+            CHECK_THROW ( gsPatchPreconditionersCreator<>::elasticityLowRankMatrix(
+                mb[0], mp.patch(0), bc0, nitsche, lambda, mu, 1.e-8), std::runtime_error );
+        }
     }
 
     TEST(gsPatchPreconditioner_stiff_test)

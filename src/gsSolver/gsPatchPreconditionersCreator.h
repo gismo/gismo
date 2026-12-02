@@ -273,8 +273,13 @@ public:
     /// function, multiplied with the square roots of the quadrature weights,
     /// is sampled on the tensor grid of the quadrature nodes given by \a opt
     /// and compressed by a tensor train SVD (SIAM J. Sci. Comput., 33 (5),
-    /// p. 2295 - 2317, 2011) with the absolute tolerance \a tol times the
-    /// largest norm of the sampled coefficient functions. A term with the
+    /// p. 2295 - 2317, 2011). The absolute tolerance is \a tol times the
+    /// largest norm of the sampled coefficient functions times
+    /// \f$ \mu/(\lambda+2\mu) \f$. The factor is the size of the shear
+    /// coefficients relative to the \f$\lambda\f$-dominated ones: the modes
+    /// near the kernel depend on \f$\mu\f$, and a tolerance comparable to
+    /// \f$ \mu/(\lambda+2\mu) \f$ can drop them. The relative error of the
+    /// matrix does not bound the error of the solution. A term with the
     /// tensor train ranks \f$ r_1, \dots, r_{d-1} \f$ is a sum of
     /// \f$ r_1 \cdots r_{d-1} \f$ Kronecker products of weighted univariate
     /// mass, stiffness and mixed matrices. The matrix is the sum of these
@@ -291,7 +296,14 @@ public:
     /// that component are eliminated and the others keep their tensor
     /// order. This is the ordering of \a gsElasticityAssembler and of the
     /// vector valued spaces of \a gsExprAssembler with Dirichlet conditions
-    /// given on whole sides.
+    /// given on whole sides. Only elimination is supported
+    /// (\a DirichletStrategy in \a opt). Each Dirichlet side removes the
+    /// first or the last basis function of that direction, which is the
+    /// whole side when the knot vector is open. The patch index is the one
+    /// named by the boundary conditions. All boundary conditions must
+    /// name the same patch, which is the patch of \a basis; for a multipatch
+    /// set use gsBoundaryConditions::getConditionsForPatch. Otherwise the
+    /// function throws.
     ///
     /// \param basis   A tensor basis (of one displacement component)
     /// \param geo     Geometry map of the patch
@@ -299,7 +311,7 @@ public:
     /// \param opt     Assembler options (quadrature rule)
     /// \param lambda  First Lame parameter
     /// \param mu      Second Lame parameter (shear modulus)
-    /// \param tol     Relative tolerance of the tensor train SVD
+    /// \param tol     Relative tolerance, scaled by \f$\mu/(\lambda+2\mu)\f$
     static gsSparseMatrix<T> elasticityLowRankMatrix(
         const gsBasis<T>& basis,
         const gsGeometry<T>& geo,
@@ -345,7 +357,7 @@ public:
     /// \param opt     Assembler options (quadrature rule)
     /// \param lambda  First Lame parameter
     /// \param mu      Second Lame parameter (shear modulus)
-    /// \param tol     Relative tolerance of the tensor train SVD
+    /// \param tol     Relative tolerance, scaled by \f$\mu/(\lambda+2\mu)\f$
     static OpUPtr            elasticityLowRankOp(
         const gsBasis<T>& basis,
         const gsGeometry<T>& geo,
