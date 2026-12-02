@@ -24,5 +24,5 @@ namespace gismo
     CLASS_TEMPLATE_INST gsFrogTemplate<real_t>;
 
     template gsSparseMatrix<real_t> gsFrogBuildCouplingMap<real_t>(
-        const gsFrogMesh<real_t> &, const std::string &, short_t);
+        const gsFrogMesh<real_t> &, const std::string &, short_t, index_t *);
 }

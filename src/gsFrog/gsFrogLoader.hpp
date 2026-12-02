@@ -15,6 +15,10 @@
 #include <cmath>
 #include <array>
 #include <vector>
+#include <cstdio>
+#include <fstream>
+#include <iterator>
+#include <gsIO/gsFileManager.h>
 
 namespace gismo
 {
@@ -267,7 +271,8 @@ void frogRegularStencil(const gsFrogMesh<T> & mesh, index_t F, index_t i, index_
 template<class T>
 gsSparseMatrix<T> gsFrogBuildCouplingMap(const gsFrogMesh<T> & mesh,
                                          const std::string & templateDir,
-                                         short_t p)
+                                         short_t p,
+                                         index_t * numTemplateDofs)
 {
     typedef gsFrogMesh<T> FrogMesh;
     const index_t nF = mesh.nFaces();
@@ -352,6 +357,8 @@ gsSparseMatrix<T> gsFrogBuildCouplingMap(const gsFrogMesh<T> & mesh,
             evTemplateSigs.back()[sig] = dof;
         }
     }
+    if (numTemplateDofs)
+        *numTemplateDofs = static_cast<index_t>(columns.size()); // template dofs come first
 
     // (2) regular region: all faces outside the EV cores get (p-1)^2 inner dofs
     //     with the C1 stencil. A stencil whose restriction to an EV neighborhood
@@ -432,6 +439,95 @@ gsSparseMatrix<T> gsFrogBuildCouplingMap(const gsFrogMesh<T> & mesh,
     gsSparseMatrix<T> S(nLocal, index_t(columns.size()));
     S.setFromTriplets(trips.begin(), trips.end());
     return S;
+}
+
+// Defined here (not in gsFrogMesh.hpp) because it needs internal::gsFrogEVMap
+// to map file patches onto mesh faces with the same alignment rotation that
+// the coupling-map loader uses, so that file geometry and basis functions live
+// in the same mesh-local frame.
+template<class T>
+index_t gsFrogMesh<T>::addDimsFromFile(const std::string & fn)
+{
+    GISMO_ASSERT(m_layoutValence > 0 && m_layoutRings > 0,
+                 "gsFrogMesh::addDimsFromFile: mesh has no single-EV layout (use makeSingleEV); "
+                 "for other meshes use setCoefs/addDims with per-face blocks.");
+    const std::vector<Vertex> evs = extraordinaryVertices();
+    GISMO_ASSERT(evs.size() == 1 && valence(evs[0]) == m_layoutValence,
+                 "gsFrogMesh::addDimsFromFile: mesh is not a single-EV mesh of the layout valence.");
+
+    std::string path = gsFileManager::findInDataDir(fn);
+    if (path.empty()) path = gsFileManager::find(fn);
+    if (path.empty() && gsFileManager::fileExists(fn)) path = fn;
+    GISMO_ASSERT(!path.empty(), "gsFrogMesh::addDimsFromFile: cannot find " << fn);
+
+    // parse with gismo's bundled rapidxml (same as gsFileData::readGismoXmlStream)
+    std::ifstream file(path.c_str(), std::ios::in);
+    GISMO_ASSERT(!file.fail(), "gsFrogMesh::addDimsFromFile: cannot open " << path);
+    std::vector<char> buffer((std::istreambuf_iterator<char>(file)),
+                              std::istreambuf_iterator<char>());
+    buffer.push_back('\0');
+    internal::gsXmlTree doc;
+    doc.parse<0>(&buffer[0]);
+    internal::gsXmlNode * root = doc.last_node("xml");
+    GISMO_ASSERT(root, "gsFrogMesh::addDimsFromFile: no <xml> root in " << path);
+
+    // patch (s,a,b) -> mesh face, with the same alignment rotation as the loader
+    internal::gsFrogEVMap<T> evmap;
+    evmap.build(*this, evs[0], m_layoutRings);
+
+    const index_t per = (m_degree + 1) * (m_degree + 1);
+    std::map<std::array<index_t,3>, gsMatrix<T> > patches;   // template-frame coefs
+    index_t geoDim = -1;
+    for (internal::gsXmlNode * node = root->first_node("Geometry");
+         node; node = node->next_sibling("Geometry"))
+    {
+        const internal::gsXmlAttribute * aType = node->first_attribute("type");
+        if (!aType || std::string(aType->value()) != "TensorBSpline2") continue;
+        const internal::gsXmlAttribute * aLabel = node->first_attribute("label");
+        GISMO_ASSERT(aLabel, "gsFrogMesh::addDimsFromFile: Geometry without label in " << path);
+        int si = -1, ai = -1, bi = -1;
+        // NB: sscanf must not sit inside GISMO_ASSERT (compiled out under NDEBUG)
+        int nParsed = std::sscanf(aLabel->value(), "patch_%d_%d_%d", &si, &ai, &bi);
+        if (nParsed != 3)
+            nParsed = std::sscanf(aLabel->value(), "surface_%d_%d_%d", &si, &ai, &bi);
+        GISMO_ASSERT(nParsed == 3, "gsFrogMesh::addDimsFromFile: unexpected label '"
+                     << aLabel->value() << "' in " << path << " (need patch_s_a_b or surface_s_a_b).");
+        const std::array<index_t,3> key = std::array<index_t,3>{index_t(si), index_t(ai), index_t(bi)};
+        GISMO_ASSERT(evmap.patchFace.find(key) != evmap.patchFace.end(),
+                     "gsFrogMesh::addDimsFromFile: patch " << aLabel->value()
+                     << " not in the single-EV neighborhood of " << path);
+
+        memory::unique_ptr<gsGeometry<T> > geo( internal::gsXml<gsGeometry<T> >::get(node) );
+        GISMO_ASSERT(geo, "gsFrogMesh::addDimsFromFile: failed to decode geometry in " << path);
+        GISMO_ASSERT(geo->coefs().rows() == per,
+                     "gsFrogMesh::addDimsFromFile: patch " << aLabel->value()
+                     << " must have (p+1)^2 coefficient rows.");
+        if (geoDim < 0) geoDim = geo->coefs().cols();
+        GISMO_ASSERT(geo->coefs().cols() == geoDim,
+                     "gsFrogMesh::addDimsFromFile: inconsistent geoDim in " << path);
+        patches[key] = geo->coefs();
+    }
+    GISMO_ASSERT(!patches.empty(), "gsFrogMesh::addDimsFromFile: no patches found in " << path);
+    GISMO_ASSERT(static_cast<index_t>(patches.size()) == nFaces(),
+                 "gsFrogMesh::addDimsFromFile: file has " << patches.size()
+                 << " patches but the mesh has " << nFaces() << " faces.");
+
+    // template frame -> mesh-local frame (same mapping as gsFrogBuildCouplingMap)
+    std::vector<gsMatrix<T> > extra(nFaces(), gsMatrix<T>::Zero(per, geoDim));
+    for (auto & kv : patches)
+    {
+        const index_t face = evmap.patchFace[kv.first];
+        const index_t r = evmap.faceRot[face];
+        for (index_t i = 0; i <= m_degree; ++i)
+            for (index_t j = 0; j <= m_degree; ++j)
+            {
+                index_t i2, j2;
+                frogTemplateToLocal(i, j, r, m_degree, i2, j2);
+                extra[face].row(frogTensorIndex(i2, j2, m_degree)) = kv.second.row(frogTensorIndex(i, j, m_degree));
+            }
+    }
+    addDims(extra);
+    return geoDim;
 }
 
 } // namespace gismo

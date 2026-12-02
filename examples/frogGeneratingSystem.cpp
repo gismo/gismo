@@ -10,8 +10,10 @@
     (`refconfig-v<valence>p<degree>.xml` in the given reference-configuration
     directory) and z coordinate equal to the function value. (Implemented by
     loading the reference configuration onto the gsFrogMesh as two geometry
-    dimensions via gsFrogMesh::addDimsFromFile and appending each function as
-    one more dimension via gsFrogMesh::addDims.)
+    dimensions via gsFrogMesh::addDimsFromFile, and appending each
+    generating-system function -- basis function f < numTemplateFunctions() of
+    the gsFrogBasis loaded with loadFromTemplate, via makeSpline + addDims --
+    as one more dimension, then dropping it again with dropDims.)
 
     Output layout: <output>/<frogDirName>/full-v<valence>p<degree>.pvd
     (plus one .vts file per patch per timestep), timesteps ordered as in the
@@ -71,17 +73,26 @@ int main(int argc, char* argv[])
 
     const short_t p = static_cast<short_t>(degree);
 
-    // (1) load the generating system (full file)
-    gsFrogTemplate<real_t> tmpl;
+    // (1) single-EV mesh (R rings, R read from the template file) and the FROG
+    //     basis loaded from the frog directory: the first numTemplateFunctions()
+    //     basis functions are the generating-system functions of the full file,
+    //     in file order
+    gsFrogTemplate<real_t> tmpl;   // only used to learn valence/rings of the file
     tmpl.load(frogDir, valence, p);
     const index_t v = tmpl.valence();
     const index_t R = tmpl.rings();
-    const index_t T = tmpl.numFunctions();
-    gsInfo << "Loaded " << T << " functions (v=" << v << ", p=" << p << ", R=" << R << ") from "
-           << frogDir << "/full-v" << v << "p" << p << ".xml\n";
+    gsFrogMesh<real_t>::Ptr mesh(new gsFrogMesh<real_t>(gsFrogMesh<real_t>::makeSingleEV(v, R, p)));
+    const index_t nF = mesh->nFaces();
+
+    gsFrogBasis<real_t> basis;
+    basis.loadFromTemplate(mesh, frogDir, p);
+    const index_t T = basis.numTemplateFunctions();
+    gsInfo << "Loaded basis with " << basis.size() << " dofs (" << T << " template functions, v="
+           << v << ", p=" << p << ", R=" << R << ") from " << frogDir << "\n";
 
     // (2) resolve the reference configuration file (patch (s,a,b) is stored
-    //     under the label "surface_s_a_b")
+    //     under the label "surface_s_a_b") and load it onto the mesh as the
+    //     first geometry dimensions (x/y)
     const std::string refFn = refDir + "/refconfig-v" + std::to_string(v) + "p" + std::to_string(p) + ".xml";
     std::string refPath = gsFileManager::findInDataDir(refFn);
     if (refPath.empty()) refPath = gsFileManager::find(refFn);
@@ -91,14 +102,6 @@ int main(int argc, char* argv[])
         gsWarn << "Cannot find reference configuration " << refFn << "\n";
         return EXIT_FAILURE;
     }
-
-    // (3) combinatorial single-EV mesh (R rings) for the patch layout/topology;
-    //     face index = s*R*R + a*R + b matches patch (s,a,b). The reference
-    //     configuration is loaded onto the mesh as the first two geometry
-    //     dimensions (x/y).
-    gsFrogMesh<real_t>::Ptr mesh(new gsFrogMesh<real_t>(gsFrogMesh<real_t>::makeSingleEV(v, R, p)));
-    const index_t nF = mesh->nFaces();
-    const index_t per = (p + 1) * (p + 1);
     const index_t refDim = mesh->addDimsFromFile(refPath);
     gsInfo << "Loaded reference configuration " << refPath << " as " << refDim
            << " geometry dims (geoDim=" << mesh->geoDim() << ")\n";
@@ -124,24 +127,15 @@ int main(int argc, char* argv[])
             new gsParaviewCollection<real_t>(outDir + "/" + netBase + ".pvd"));
     }
 
+    // (5) one timestep per generating-system function: append basis function f
+    //     as the last geometry dimension, write (refX, refY, funcValue), then
+    //     remove the last dimension again
     for (index_t f = 0; f < T; ++f)
     {
-        // scalar control values of function f per face (patch (s,a,b) = face s*R*R+a*R+b)
-        std::vector<gsMatrix<real_t> > fc(nF);
-        for (index_t s = 0; s < v; ++s)
-            for (index_t a = 0; a < R; ++a)
-                for (index_t b = 0; b < R; ++b)
-                {
-                    const index_t face = s * R * R + a * R + b;
-                    gsMatrix<real_t> c(per, 1);
-                    for (index_t i = 0; i <= p; ++i)
-                        for (index_t j = 0; j <= p; ++j)
-                            c(i + (p + 1) * j, 0) = tmpl.coef(f, s, a, b, i, j);
-                    fc[face] = c;
-                }
-        // append the function as one more geometry dimension: (refX, refY, funcValue)
-        gsFrogSpline<real_t> fun(mesh, fc);
-        mesh->addDims(fun);
+        gsVector<real_t> e = gsVector<real_t>::Zero(basis.size());
+        e(f) = 1;
+        gsFrogSpline<real_t> fun = basis.makeSpline(e);  // f-th template function
+        mesh->addDims(fun);                              // geoDim: refDim + 1
         GISMO_ASSERT(mesh->geoDim() == refDim + 1, "unexpected geoDim after addDims");
         gsMultiPatch<real_t> mp = mesh->toMultiPatch();
         pc.newTimeStep(mp, (real_t)f);  // timestep value = function index (file order)

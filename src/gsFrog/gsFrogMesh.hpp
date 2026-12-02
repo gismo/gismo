@@ -11,11 +11,6 @@
 
 #include <queue>
 #include <map>
-#include <cstdio>
-#include <fstream>
-#include <iterator>
-#include <gsIO/gsFileManager.h>
-#include <gsIO/gsXml.h>
 
 namespace gismo
 {
@@ -89,71 +84,9 @@ void gsFrogMesh<T>::dropDims(index_t k)
     if (g == 0) m_coefs.clear();
 }
 
-template<class T>
-index_t gsFrogMesh<T>::addDimsFromFile(const std::string & fn)
-{
-    GISMO_ASSERT(m_layoutValence > 0 && m_layoutRings > 0,
-                 "gsFrogMesh::addDimsFromFile: mesh has no single-EV layout (use makeSingleEV); "
-                 "for other meshes use setCoefs/addDims with per-face blocks.");
-    std::string path = gsFileManager::findInDataDir(fn);
-    if (path.empty()) path = gsFileManager::find(fn);
-    if (path.empty() && gsFileManager::fileExists(fn)) path = fn;
-    GISMO_ASSERT(!path.empty(), "gsFrogMesh::addDimsFromFile: cannot find " << fn);
-
-    // parse with gismo's bundled rapidxml (same as gsFileData::readGismoXmlStream)
-    std::ifstream file(path.c_str(), std::ios::in);
-    GISMO_ASSERT(!file.fail(), "gsFrogMesh::addDimsFromFile: cannot open " << path);
-    std::vector<char> buffer((std::istreambuf_iterator<char>(file)),
-                              std::istreambuf_iterator<char>());
-    buffer.push_back('\0');
-    internal::gsXmlTree doc;
-    doc.parse<0>(&buffer[0]);
-    internal::gsXmlNode * root = doc.last_node("xml");
-    GISMO_ASSERT(root, "gsFrogMesh::addDimsFromFile: no <xml> root in " << path);
-
-    const index_t per = (m_degree + 1) * (m_degree + 1);
-    const index_t R2 = m_layoutRings * m_layoutRings;
-    std::map<std::array<index_t,3>, gsMatrix<T> > patches;
-    index_t geoDim = -1;
-    for (internal::gsXmlNode * node = root->first_node("Geometry");
-         node; node = node->next_sibling("Geometry"))
-    {
-        const internal::gsXmlAttribute * aType = node->first_attribute("type");
-        if (!aType || std::string(aType->value()) != "TensorBSpline2") continue;
-        const internal::gsXmlAttribute * aLabel = node->first_attribute("label");
-        GISMO_ASSERT(aLabel, "gsFrogMesh::addDimsFromFile: Geometry without label in " << path);
-        int si = -1, ai = -1, bi = -1;
-        // NB: sscanf must not sit inside GISMO_ASSERT (compiled out under NDEBUG)
-        int nParsed = std::sscanf(aLabel->value(), "patch_%d_%d_%d", &si, &ai, &bi);
-        if (nParsed != 3)
-            nParsed = std::sscanf(aLabel->value(), "surface_%d_%d_%d", &si, &ai, &bi);
-        GISMO_ASSERT(nParsed == 3, "gsFrogMesh::addDimsFromFile: unexpected label '"
-                     << aLabel->value() << "' in " << path << " (need patch_s_a_b or surface_s_a_b).");
-        const index_t s = si, a = ai, b = bi;
-        GISMO_ASSERT(s < m_layoutValence && a < m_layoutRings && b < m_layoutRings,
-                     "gsFrogMesh::addDimsFromFile: patch index out of range in " << path);
-
-        memory::unique_ptr<gsGeometry<T> > geo( internal::gsXml<gsGeometry<T> >::get(node) );
-        GISMO_ASSERT(geo, "gsFrogMesh::addDimsFromFile: failed to decode geometry in " << path);
-        GISMO_ASSERT(geo->coefs().rows() == per,
-                     "gsFrogMesh::addDimsFromFile: patch " << aLabel->value()
-                     << " must have (p+1)^2 coefficient rows.");
-        if (geoDim < 0) geoDim = geo->coefs().cols();
-        GISMO_ASSERT(geo->coefs().cols() == geoDim,
-                     "gsFrogMesh::addDimsFromFile: inconsistent geoDim in " << path);
-        patches[std::array<index_t,3>{s, a, b}] = geo->coefs();
-    }
-    GISMO_ASSERT(!patches.empty(), "gsFrogMesh::addDimsFromFile: no patches found in " << path);
-    GISMO_ASSERT(static_cast<index_t>(patches.size()) == nFaces(),
-                 "gsFrogMesh::addDimsFromFile: file has " << patches.size()
-                 << " patches but the mesh has " << nFaces() << " faces.");
-
-    std::vector<gsMatrix<T> > extra(nFaces(), gsMatrix<T>::Zero(per, geoDim));
-    for (auto & kv : patches)
-        extra[kv.first[0] * R2 + kv.first[1] * m_layoutRings + kv.first[2]] = kv.second;
-    addDims(extra);
-    return geoDim;
-}
+// NB: addDimsFromFile is defined in gsFrogLoader.hpp, because it uses
+// internal::gsFrogEVMap to map file patches onto mesh faces with the same
+// alignment rotation as the coupling-map loader (frame consistency).
 
 
 template<class T>

@@ -47,7 +47,7 @@ void gsFrogBasis<T>::loadFromTemplate(MeshConstPtr mesh, const std::string & tem
     GISMO_ASSERT(mesh, "gsFrogBasis::loadFromTemplate: no mesh.");
     GISMO_ASSERT(mesh->degree() == p,
                  "gsFrogBasis::loadFromTemplate: set the mesh degree to p first (mesh->setDegree(p)).");
-    init(mesh, gsFrogBuildCouplingMap<T>(*mesh, templateDir, p));
+    init(mesh, gsFrogBuildCouplingMap<T>(*mesh, templateDir, p, &m_numTemplate));
 }
 
 template<class T>

@@ -123,8 +123,12 @@ public:
     /// Load a G+Smo XML file with one TensorBSpline2 geometry per face,
     /// labeled "patch_s_a_b" or "surface_s_a_b" (single-EV layout, see
     /// makeSingleEV), and append its coefficient columns as new geometry
-    /// dimensions. Returns the number of dimensions added (the geoDim of the
-    /// file's geometries). The file is read with gismo's gsXml loaders.
+    /// dimensions. Patches are mapped onto mesh faces with the same alignment
+    /// rotation as the coupling-map loader (gsFrogBuildCouplingMap), so file
+    /// geometry and basis functions share the mesh-local frame. Returns the
+    /// number of dimensions added (the geoDim of the file's geometries).
+    /// The file is read with gismo's gsXml loaders.
+    /// (Defined in gsFrogLoader.hpp.)
     index_t addDimsFromFile(const std::string & fn);
 
     /// Single-EV layout of a mesh created by makeSingleEV: valence and rings

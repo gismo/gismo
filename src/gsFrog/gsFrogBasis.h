@@ -70,6 +70,12 @@ public:
     /// regular C1 stencil elsewhere, then init(mesh, S). See gsFrogBuildCouplingMap.
     void loadFromTemplate(MeshConstPtr mesh, const std::string & templateDir, short_t p);
 
+    /// Number of leading basis functions that come from the template files
+    /// (the generating-system functions, in file order per EV); valid after
+    /// loadFromTemplate. Use makeSpline(e_f) with f < numTemplateFunctions()
+    /// to get the f-th generating-system function as a gsFrogSpline.
+    index_t numTemplateFunctions() const { return m_numTemplate; }
+
     MeshConstPtr mesh() const { return m_mesh; }
 
     /// Number of global dofs (basis functions)
@@ -105,6 +111,7 @@ private:
     MeshConstPtr        m_mesh;
     gsSparseMatrix<T>   m_map;      // coupling map S
     gsMappedBasis<2,T>  m_mbasis;   // evaluable basis over the Bezier multi-basis
+    index_t             m_numTemplate = 0; // leading dofs from the template files
 };
 
 } // namespace gismo

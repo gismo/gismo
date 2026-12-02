@@ -87,12 +87,17 @@ inline void frogTemplateToLocal(index_t i, index_t j, index_t r, short_t p,
     introduced for now. This may need revisiting (e.g. for open domains with
     boundary conditions).
 
+    If \a numTemplateDofs is given, it receives the number of leading dofs
+    that come from the template files (the generating-system functions, in
+    file order per EV).
+
     \ingroup Frog
 */
 template<class T>
 gsSparseMatrix<T> gsFrogBuildCouplingMap(const gsFrogMesh<T> & mesh,
                                          const std::string & templateDir,
-                                         short_t p);
+                                         short_t p,
+                                         index_t * numTemplateDofs = nullptr);
 
 } // namespace gismo
 
