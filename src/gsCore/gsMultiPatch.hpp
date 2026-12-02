@@ -66,8 +66,6 @@ memory::shared_ptr<gsDomain<T> > gsMultiPatch<T>::domain() const
     return memory::make_shared( new gsCompositeDomain<T>(*this) );
 }
 
-#if EIGEN_HAS_RVALUE_REFERENCES
-
 template<class T>
 gsMultiPatch<T>& gsMultiPatch<T>::operator=( const gsMultiPatch& other )
 {
@@ -91,9 +89,6 @@ gsMultiPatch<T>& gsMultiPatch<T>::operator=( gsMultiPatch&& other )
     m_patches = give(other.m_patches);
     return *this;
 }
-
-
-#endif
 
 template<class T>
 gsMultiPatch<T>::gsMultiPatch(PatchContainer & patches )
@@ -1268,14 +1263,14 @@ gsMultiPatch<T> gsMultiPatch<T>::extractBezier() const
                 // As per Borden et al. 2010 "Isogeometric finite element data structures
                 // based on Bézier extraction of NURBS", eq (79);
                 newWeights = Cit->transpose() * globalWeights(Ait->asVector(),0);
-                newCoefs = Cit->transpose() * globalWeights(Ait->asVector(),0).asDiagonal() * globalCoefs(Ait->asVector(),gsEigen::all);
+                newCoefs = Cit->transpose() * globalWeights(Ait->asVector(),0).asDiagonal() * globalCoefs(Ait->asVector(),gsEigen::placeholders::all);
                 newCoefs = newCoefs.array().colwise() / newWeights.col(0).array();
                 result.addPatch( gsNurbsBasis<T>::create(kv,newWeights)->makeGeometry(give(newCoefs)) );
             }
             else // If all weights are equal (Polynomial)
             {
                 result.addPatch( gsBSplineBasis<T>::create(kv)->makeGeometry(
-                       Cit->transpose() * globalCoefs(Ait->asVector(),gsEigen::all) ) );
+                       Cit->transpose() * globalCoefs(Ait->asVector(),gsEigen::placeholders::all) ) );
             }
             // bezier extraction operator * original control points
         }

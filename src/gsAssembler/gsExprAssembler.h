@@ -226,10 +226,8 @@ public:
         return (nullptr == m_gmap ? m_exprdata->multiPatch() : *m_gmap);
     }
 
-#if EIGEN_HAS_RVALUE_REFERENCES
     void setIntegrationElements(const gsMultiBasis<T> &&) = delete;
     //const gsMultiBasis<T> * c++98
-#endif
 
     /// \brief Returns the domain of integration
     const gsDomain<T> & domain() const
@@ -288,7 +286,7 @@ public:
         }
 
         expr::gsFeSpace<T> s = m_exprdata->getSpace(mp,dim);
-        s.setSpaceData(m_sdata.back());
+        s.setSpaceData(*m_vrow[id]);
         return s;
     }
 
@@ -1595,7 +1593,7 @@ void gsExprAssembler<T>::assembleJacobianIfc(const ifContainer & iFaces,
                     {
                         const index_t jj = u.mapper().index(rowVar.data().actives(j),
                                                             rowVar.data().patchId, c);
-                        if (rowVar.mapper().is_free_index(jj) )
+                        if (u.mapper().is_free_index(jj) )
                         {
                             //Perturb \a u
                             u.perturbLocal( delta  , jj, rowVar.data().patchId);

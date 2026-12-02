@@ -136,7 +136,6 @@ public:
     virtual ~gsGeometry();
 
 
-#if EIGEN_HAS_RVALUE_REFERENCES
     gsGeometry(gsGeometry&& other)
     : m_coefs(std::move(other.m_coefs)), m_basis(other.m_basis),
       m_id(std::move(other.m_id))
@@ -151,7 +150,6 @@ public:
         m_id = std::move(other.m_id);
         return *this;
     }
-#endif
 
 public:
 
@@ -395,7 +393,7 @@ public:
     /// Apply 3D Rotation by \a angle radians around axis \a axis
     void rotate(T angle, const gsVector<T,3> & axis )
     {
-        assert( geoDim() == 3 );
+        GISMO_ASSERT( geoDim() == 3, "Only for 3D");
         gsEigen::Transform<T,3,gsEigen::Affine>
             rot( gsEigen::AngleAxis<T> (angle,axis.normalized()) );
         // OLD:
@@ -466,6 +464,17 @@ public:
     void refineElements( std::vector<index_t> const & boxes );
 
     void unrefineElements( std::vector<index_t> const & boxes );
+
+    /** \brief Refines the support of the \a i-th basis function and
+     * adjusts the coefficients to keep the geometry the same.
+     *
+     * For tensor-product bases (e.g. gsTensorBSpline) knots are
+     * inserted in each component basis, so the refinement is
+     * prolongated along the parametric directions. For hierarchical
+     * bases (e.g. gsTHBSpline) the support is refined locally by one
+     * level. See gsBasis::refine_withCoefs().
+     */
+    void refineCoeff(index_t i);
 
     typename gsGeometry::uPtr coord(const index_t c) const;
 

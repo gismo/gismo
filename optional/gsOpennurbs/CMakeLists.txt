@@ -128,13 +128,12 @@ ${gismo_externals}/onurbs/opennurbs_memory_util.c
 #${gismo_externals}/onurbs/zlib/trees.c
 #${gismo_externals}/onurbs/zlib/uncompr.c
 #${gismo_externals}/onurbs/zlib/zutil.c
-# 
-gsReadOpenNurbs.cpp
-#gsWriteOpenNurbs_.cpp
 )
 
+# G+Smo's own sources
+set(${PROJECT_NAME}_SOURCES gsReadOpenNurbs.cpp)
 if (GISMO_BUILD_LIB)
-set(OPENNURBS_SOURCES ${OPENNURBS_SOURCES} gsWriteOpenNurbs_.cpp)
+set(${PROJECT_NAME}_SOURCES ${${PROJECT_NAME}_SOURCES} gsWriteOpenNurbs_.cpp)
 endif()
 
 #if (BUILD_SHARED_LIBS)
@@ -320,16 +319,19 @@ if (GISMO_ZLIB_STATIC)
   add_definitions(-DMY_ZCALLOC) # zlib uses oncalloc() and onfree()
 endif()
 
-add_library(${PROJECT_NAME} OBJECT ${OPENNURBS_SOURCES}) #STATIC
+# No warnings from the OpenNURBS headers in G+Smo's own sources
+include_directories(SYSTEM ${gismo_externals})
+
+add_library(${PROJECT_NAME} OBJECT ${OPENNURBS_SOURCES} ${${PROJECT_NAME}_SOURCES}) #STATIC
 #target_link_libraries(${PROJECT_NAME} Rpcrt4) # Note: linked with gismolib instead
 
 if("x${CMAKE_CXX_COMPILER_ID}" STREQUAL "xMSVC")
   set_target_properties(${PROJECT_NAME} PROPERTIES COMPILE_FLAGS "/W0")
-elseif(CMAKE_COMPILER_IS_GNUCC OR CMAKE_COMPILER_IS_GNUCXX)
-  set_target_properties(${PROJECT_NAME} PROPERTIES COMPILE_FLAGS "-w")
+elseif("x${CMAKE_CXX_COMPILER_ID}" MATCHES "GNU|Clang") # also AppleClang
+  # A SYSTEM include directory has no effect on the OpenNURBS sources themselves:
+  # they are not headers, and they include their headers from their own folder.
+  set_source_files_properties(${OPENNURBS_SOURCES} PROPERTIES COMPILE_FLAGS "-w")
 endif()
-#In CMake 2.8.12 the above can be:
-#target_compile_options(${PROJECT_NAME} PRIVATE $<$<OR:$<CXX_COMPILER_ID:Clang>,$<CXX_COMPILER_ID:AppleClang>,$<CXX_COMPILER_ID:GNU>>:-w> $<$<CXX_COMPILER_ID:MSVC>: /W0>)
 
 set_target_properties(${PROJECT_NAME} 
 PROPERTIES POSITION_INDEPENDENT_CODE ON

@@ -29,11 +29,15 @@
 namespace gismo
 {
 
+// Templated on the coefficient type: the library can be compiled for more than
+// one real_t (extra instances), and a non-template struct with a real_t member
+// would then have a different layout in each under the same name.
+template<class T>
 struct lvl_coef
 {
     int pos; // flat index at grid of level \a lvl
     int unsigned lvl; // level
-    real_t coef; // value of the coefficient (lvl,pos)
+    T coef; // value of the coefficient (lvl,pos)
 };
 
 /**
@@ -303,7 +307,6 @@ public:
         return *this;
     }
 
-#if EIGEN_HAS_RVALUE_REFERENCES
     gsHTensorBasis(gsHTensorBasis&& other)
     {
         this->operator=(other);
@@ -321,7 +324,6 @@ public:
         m_uIndices   = std::move(other.m_uIndices);
         return *this;
     }
-#endif
 
     /// Destructor
     virtual ~gsHTensorBasis()
@@ -474,7 +476,7 @@ public:
             {
                 ind = m_bases[i]->tensorIndex(*it);
                 for ( short_t r = 0; r!=d; ++r )
-                    result(r,k) = m_bases[i]->knots(r).greville( ind[r] );
+                    result(r,k) = m_bases[i]->knots(r).grevilleOf( ind[r] );
                 k++;
             }
         }
@@ -707,7 +709,7 @@ public:
     void uniformRefine_withCoefs(gsMatrix<T>& coefs, int numKnots = 1, int mul = 1, short_t const dir = -1);
 
     // Refine the basis and adjust the given matrix of coefficients accordingly
-    void refine_withCoefs(gsMatrix<T> & coefs, gsMatrix<T> const & boxes);
+    virtual void refine_withCoefs(gsMatrix<T> & coefs, gsMatrix<T> const & boxes);
     // void unrefine_withCoefs(gsMatrix<T> & coefs, gsMatrix<T> const & boxes);
 
     /** Refine the basis and adjust the given matrix of coefficients accordingly.
