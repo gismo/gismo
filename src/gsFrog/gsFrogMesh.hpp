@@ -11,9 +11,73 @@
 
 #include <queue>
 #include <map>
+#include <algorithm>
+#include <gsIO/gsFileData.h>
+#include <gsIO/gsFileManager.h>
 
 namespace gismo
 {
+
+template<class T>
+void gsFrogMesh<T>::setLinearGeometry()
+{
+    GISMO_ASSERT(m_degree > 0, "gsFrogMesh::setLinearGeometry: set the degree first.");
+    const index_t nF = nFaces();
+    const index_t per = (m_degree + 1) * (m_degree + 1);
+    m_coefs.assign(nF, gsMatrix<T>(per, 3));
+    for (typename Mesh::Face_iterator it = m_mesh.faces_begin();
+         it != m_mesh.faces_end(); ++it)
+    {
+        const Face f = *it;
+        // corner k of the face (ccw) and its position; the local Bezier grid
+        // index (i,j) corresponds to parameter (i/p, j/p), corner 0 at (0,0)
+        gsMatrix<T,3,1> c[4];
+        for (short_t k = 0; k < 4; ++k)
+            c[k] = m_mesh.position(m_mesh.from_vertex(halfedgeOfSide(f, k)));
+        gsMatrix<T> & grid = m_coefs[f.idx()];
+        for (index_t i = 0; i <= m_degree; ++i)
+            for (index_t j = 0; j <= m_degree; ++j)
+            {
+                const T u = T(i) / T(m_degree), v = T(j) / T(m_degree);
+                grid.row(i + (m_degree + 1) * j) =
+                    (1 - u) * (1 - v) * c[0] + u * (1 - v) * c[1]
+                  + u * v * c[2] + (1 - u) * v * c[3];
+            }
+    }
+}
+
+template<class T>
+gsFrogMesh<T> gsFrogMesh<T>::fromMeshFile(const std::string & fn, short_t p)
+{
+    std::string path = gsFileManager::findInDataDir(fn);
+    if (path.empty()) path = gsFileManager::find(fn);
+    if (path.empty() && gsFileManager::fileExists(fn)) path = fn;
+    GISMO_ASSERT(!path.empty(), "gsFrogMesh::fromMeshFile: cannot find " << fn);
+
+    Mesh sm;
+    bool ok = false;
+    std::string ext = gsFileManager::getExtension(path);
+    std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
+    if (ext == "xml")
+    {
+        gsFileData<T> fd(path);
+        if (fd.template hasAny<gsSurfMesh<T> >())
+        {
+            memory::unique_ptr<gsSurfMesh<T> > sp = fd.template getAnyFirst<gsSurfMesh<T> >();
+            GISMO_ASSERT(sp, "gsFrogMesh::fromMeshFile: empty gsSurfMesh in " << path);
+            sm = *sp;
+            ok = true;
+        }
+    }
+    else
+        ok = sm.read(path);   // off/obj/stl via gsSurfMesh::read
+    GISMO_ASSERT(ok, "gsFrogMesh::fromMeshFile: could not read a gsSurfMesh from " << path);
+
+    gsFrogMesh res(sm, p);
+    res.setLinearGeometry();
+    return res;
+}
+
 
 // ---- geometry storage ----
 

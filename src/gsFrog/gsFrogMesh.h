@@ -131,6 +131,20 @@ public:
     /// (Defined in gsFrogLoader.hpp.)
     index_t addDimsFromFile(const std::string & fn);
 
+    /// Fill the geometry with the piecewise-linear interpolation of the mesh's
+    /// vertex positions: each face gets the degree-p tensor-product Bezier
+    /// control grid that interpolates its four corners (the exact degree-p
+    /// representation of the linear geometry). geoDim becomes 3
+    /// (gsSurfMesh points are 3D). Requires degree() > 0.
+    void setLinearGeometry();
+
+    /// Load a mesh file with gismo's mesh IO and wrap it as a gsFrogMesh of
+    /// degree \a p with linear geometry (setLinearGeometry):
+    /// .xml files via gsFileData/gsXml (a stored gsSurfMesh),
+    /// .off/.obj/.stl via gsSurfMesh::read. The file is resolved via
+    /// gsFileManager (data dir first, then as given).
+    static gsFrogMesh fromMeshFile(const std::string & fn, short_t p);
+
     /// Single-EV layout of a mesh created by makeSingleEV: valence and rings
     /// (0 if the mesh was not created by makeSingleEV)
     index_t layoutValence() const { return m_layoutValence; }

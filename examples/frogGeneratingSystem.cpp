@@ -1,44 +1,56 @@
 /** @file frogGeneratingSystem.cpp
 
-    @brief Export the functions of a FROG generating system to ParaView timesteps.
+    @brief Export the functions of a FROG basis to ParaView.
 
-    The template `full-v<valence>p<degree>.xml` in the given FROG directory is
-    loaded once as a gsFrogTemplate, and a complete gsFrogBasis is built on the
-    single-EV mesh from it (loadFromTemplate with the template object; the
-    first numTemplateFunctions() basis functions are the generating-system
-    functions of the full file in file order, the remaining ones are the
-    regular C1 stencil basis functions). For each basis function, one timestep
-    is written to a ParaView collection (.pvd). Each timestep is a 2D
-    hypersurface (a gsMultiPatch of v*R^2 Bezier patches around a single
-    extraordinary vertex) whose control points have x/y coordinates from the
-    respective reference configuration
-    (`refconfig-v<valence>p<degree>.xml` in the given reference-configuration
-    directory) and z coordinate equal to the function value. (Implemented by
-    loading the reference configuration onto the gsFrogMesh as two geometry
-    dimensions via gsFrogMesh::addDimsFromFile, and appending each basis
-    function via makeSpline + addDims as one more dimension, then dropping it
-    again with dropDims.)
+    Two modes:
 
-    Output layout: <output>/<frogDirName>/full-v<valence>p<degree>.pvd
-    (plus one .vts file per patch per timestep), timesteps ordered as in the
-    full file. With --controlNet, a second collection
-    full-v<valence>p<degree>_cnet.pvd is written next to it, containing one
-    .vtp control-net file per patch per timestep (the (p+1)x(p+1) control
-    point grid of the patch, with the same x/y/z coordinates as the surface),
-    so that surface and control net can be colored independently in ParaView.
+    * Synthetic single-EV mesh (default, or -v given): the abstract mesh is
+      makeSingleEV(valence, rings, p) and its x/y come from the reference
+      configuration (`refconfig-v<valence>p<degree>.xml` in the given
+      reference-configuration directory), loaded via gsFrogMesh::addDimsFromFile.
+      The template `full-v<valence>p<degree>.xml` in the FROG directory is
+      loaded once as a gsFrogTemplate and the complete gsFrogBasis is built
+      from it (loadFromTemplate with the template object). Each basis function
+      is appended as one more geometry dimension (makeSpline + addDims), so
+      every timestep is a 3D hypersurface (x, y, funcValue), then the last
+      dimension is dropped again (dropDims).
+
+    * Mesh file (-m/--mesh, supersedes -v): the mesh is loaded with
+      gsFrogMesh::fromMeshFile (gismo mesh IO: .xml via gsFileData, .off/.obj/
+      .stl via gsSurfMesh::read) and its geometry is the degree-p linear
+      interpolation of the vertex positions (geoDim 3). The basis is built
+      from the FROG directory (loadFromTemplate with the directory, which loads
+      one template per EV valence present in the mesh; no refconfig is used).
+      Here each basis function is written as a scalar point-data field on the
+      3D surface (gsField + addField), so ParaView shows it as a heatmap.
+
+    In both modes, for each of the basis.size() basis functions one timestep is
+    written to a ParaView collection (.pvd) (the first numTemplateFunctions()
+    basis functions are the generating-system functions of the full file in
+    file order, the remaining ones are the regular C1 stencil basis functions).
     With --allAtOnce, a single timestep containing all basis functions at once
-    (overlapping) is written instead, to files with the suffix _all.
+    is written instead (file suffix _all). With --controlNet, a second
+    collection <base>_cnet.pvd is written containing the control nets, so that
+    surface and control net can be colored independently in ParaView.
+
+    Output layout: <output>/<frogDirName>/<base>.pvd
+    (plus one .vts file per patch per timestep), where <base> is
+    full-v<valence>p<degree> in synthetic mode and
+    mesh-<meshFileBasename>-p<degree> in mesh mode (each with optional _all).
 
     Command line parameters (see also --help):
     \code
-    -v, --valence    Valence of the extraordinary vertex.          (default: 3)
+    -v, --valence    Valence of the extraordinary vertex for the synthetic
+                     single-EV mesh.                           (default: 3)
     -p, --degree     Degree of the Bezier patches (equal in both
                      tensor directions).                          (default: 4)
-    -d, --frogDir    Frog directory containing the file
-                     full-v<valence>p<degree>.xml, resolved via
-                     gsFileManager (data dir first, then cwd).    (default: frog/systems/lagrange)
-    -r, --refDir     Directory containing the reference
-                     configuration refconfig-v<valence>p<degree>.xml.
+    -m, --mesh       Mesh file (.xml/.off/.obj/.stl, resolved via
+                     gsFileManager). If given, it supersedes --valence
+                     and provides the geometry (no refconfig).(default: none)
+    -d, --frogDir    Frog directory containing full-v<valence>p<degree>.xml
+                     (resolved via gsFileManager).    (default: frog/systems/lagrange)
+    -r, --refDir     Reference-configuration directory containing
+                     refconfig-v<valence>p<degree>.xml (synthetic mode only).
                                                               (default: frog/reference-configurations/typeA)
     -o, --output     Output folder; a subfolder named after the
                      frog directory is created inside it.         (default: output)
@@ -66,17 +78,19 @@ int main(int argc, char* argv[])
 {
     index_t valence = 3;
     index_t degree  = 4;
+    std::string meshFile("");
     std::string frogDir("frog/systems/lagrange");
     std::string refDir ("frog/reference-configurations/typeA");
     std::string output ("output");
     bool controlNet = false;
     bool allAtOnce  = false;
 
-    gsCmdLine cmd("Export the functions of a FROG generating system to ParaView timesteps.");
-    cmd.addInt   ("v", "valence", "Valence of the extraordinary vertex", valence);
+    gsCmdLine cmd("Export the functions of a FROG basis to ParaView timesteps.");
+    cmd.addInt   ("v", "valence", "Valence of the extraordinary vertex for the synthetic single-EV mesh", valence);
     cmd.addInt   ("p", "degree",  "Degree of the Bezier patches (equal in both tensor directions)", degree);
+    cmd.addString("m", "mesh",    "Mesh file (.xml/.off/.obj/.stl); if given, it supersedes --valence and provides the geometry", meshFile);
     cmd.addString("d", "frogDir", "Frog directory containing full-v<valence>p<degree>.xml (resolved via gsFileManager)", frogDir);
-    cmd.addString("r", "refDir",  "Reference-configuration directory containing refconfig-v<valence>p<degree>.xml", refDir);
+    cmd.addString("r", "refDir",  "Reference-configuration directory containing refconfig-v<valence>p<degree>.xml (synthetic mode only)", refDir);
     cmd.addString("o", "output",  "Output folder; a subfolder named after the frog directory is created inside it", output);
     cmd.addSwitch("c", "controlNet", "Additionally export the control net (control point grid) of each patch for every timestep", controlNet);
     cmd.addSwitch("a", "allAtOnce", "Show all basis functions overlapping in a single timestep (file suffix _all) instead of one timestep per function", allAtOnce);
@@ -84,49 +98,59 @@ int main(int argc, char* argv[])
 
     const short_t p = static_cast<short_t>(degree);
 
-    // (1) load the generating system template once; construct the abstract
-    //     single-EV mesh (R rings) and build the complete FROG basis on it from
-    //     the template object (no further file loading): the first
-    //     numTemplateFunctions() basis functions are the generating-system
-    //     functions of the full file in file order, the rest are the regular
-    //     C1 stencil dofs
-    gsFrogTemplate<real_t> tmpl;
-    tmpl.load(frogDir, valence, p);
-    const index_t v = tmpl.valence();
-    const index_t R = tmpl.rings();
-    gsFrogMesh<real_t>::Ptr mesh(new gsFrogMesh<real_t>(gsFrogMesh<real_t>::makeSingleEV(v, R, p)));
-    const index_t nF = mesh->nFaces();
-
+    // (1) mesh + basis. Synthetic single-EV mesh if no mesh file is given
+    //     (valence superseded by --mesh), otherwise load the mesh file and
+    //     build the basis from the frog directory (one template per EV valence
+    //     present in the mesh, discovered from the mesh topology).
+    gsFrogMesh<real_t>::Ptr mesh;
     gsFrogBasis<real_t> basis;
-    basis.loadFromTemplate(mesh, tmpl, p);
-    const index_t T = basis.size();   // one timestep per basis function
-    gsInfo << "Loaded basis with " << basis.size() << " dofs (" << basis.numTemplateFunctions()
-           << " template functions, v=" << v << ", p=" << p << ", R=" << R << ") from "
-           << frogDir << "\n";
-
-    // (2) resolve the reference configuration file (patch (s,a,b) is stored
-    //     under the label "surface_s_a_b") and load it onto the mesh as the
-    //     first geometry dimensions (x/y)
-    const std::string refFn = refDir + "/refconfig-v" + std::to_string(v) + "p" + std::to_string(p) + ".xml";
-    std::string refPath = gsFileManager::findInDataDir(refFn);
-    if (refPath.empty()) refPath = gsFileManager::find(refFn);
-    if (refPath.empty() && gsFileManager::fileExists(refFn)) refPath = refFn;
-    if (refPath.empty())
+    std::string base;
+    const bool synthetic = meshFile.empty();
+    if (synthetic)
     {
-        gsWarn << "Cannot find reference configuration " << refFn << "\n";
-        return EXIT_FAILURE;
-    }
-    const index_t refDim = mesh->addDimsFromFile(refPath);
-    gsInfo << "Loaded reference configuration " << refPath << " as " << refDim
-           << " geometry dims (geoDim=" << mesh->geoDim() << ")\n";
+        gsFrogTemplate<real_t> tmpl;
+        tmpl.load(frogDir, valence, p);
+        const index_t v = tmpl.valence();
+        const index_t R = tmpl.rings();
+        mesh.reset(new gsFrogMesh<real_t>(gsFrogMesh<real_t>::makeSingleEV(v, R, p)));
+        basis.loadFromTemplate(mesh, tmpl, p);   // from the template object, no more file loading
+        base = "full-v" + std::to_string(v) + "p" + std::to_string(p);
+        gsInfo << "Synthetic single-EV mesh v=" << v << " R=" << R << " p=" << p << ": basis "
+               << basis.size() << " dofs (" << basis.numTemplateFunctions() << " template functions)\n";
 
-    // (4) output folder: <output>/<name of frog dir>/
+        // (2) reference configuration as the first two geometry dimensions (x/y)
+        const std::string refFn = refDir + "/refconfig-v" + std::to_string(v) + "p" + std::to_string(p) + ".xml";
+        std::string refPath = gsFileManager::findInDataDir(refFn);
+        if (refPath.empty()) refPath = gsFileManager::find(refFn);
+        if (refPath.empty() && gsFileManager::fileExists(refFn)) refPath = refFn;
+        if (refPath.empty())
+        {
+            gsWarn << "Cannot find reference configuration " << refFn << "\n";
+            return EXIT_FAILURE;
+        }
+        const index_t refDim = mesh->addDimsFromFile(refPath);
+        gsInfo << "Loaded reference configuration " << refPath << " as " << refDim
+               << " geometry dims (geoDim=" << mesh->geoDim() << ")\n";
+    }
+    else
+    {
+        mesh.reset(new gsFrogMesh<real_t>(gsFrogMesh<real_t>::fromMeshFile(meshFile, p)));
+        basis.loadFromTemplate(mesh, frogDir, p); // directory: per-EV-valence templates
+        base = "mesh-" + gsFileManager::getBasename(meshFile) + "-p" + std::to_string(p);
+        gsInfo << "Loaded mesh " << meshFile << ": faces=" << mesh->nFaces() << " geoDim="
+               << mesh->geoDim() << " degree=" << mesh->degree() << ", basis " << basis.size()
+               << " dofs (" << basis.numTemplateFunctions() << " template functions)\n";
+    }
+
+    const index_t nF = mesh->nFaces();
+    const index_t T = basis.size();   // one timestep per basis function
+    if (allAtOnce) base += "_all";
+
+    // (3) output folder: <output>/<name of frog dir>/
     gsFileManager::mkdir(output);
     const std::string sysName = gsFileManager::getFilename(frogDir);
     const std::string outDir  = output + "/" + sysName;
     gsFileManager::mkdir(outDir);
-    const std::string base = "full-v" + std::to_string(v) + "p" + std::to_string(p)
-                           + (allAtOnce ? "_all" : "");
     const std::string collFn  = outDir + "/" + base + ".pvd";
 
     gsParaviewCollection<real_t> pc(collFn);
@@ -142,16 +166,79 @@ int main(int argc, char* argv[])
             new gsParaviewCollection<real_t>(outDir + "/" + netBase + ".pvd"));
     }
 
+    if (!synthetic)
+    {
+        // (4m) mesh mode: the 3D mesh geometry is the surface; each basis
+        //      function is a scalar point-data field (heatmap) on it
+        gsMultiPatch<real_t> geo = mesh->toMultiPatch();
+        if (allAtOnce)
+        {
+            pc.newTimeStep(geo, 0);
+            for (index_t f = 0; f < T; ++f)
+            {
+                gsVector<real_t> e = gsVector<real_t>::Zero(T);
+                e(f) = 1;
+                // NB: gsField stores a non-owning pointer to the function
+                // multipatch, so it must outlive the addField call
+                gsMultiPatch<real_t> funMp = basis.makeSpline(e).toMultiPatch();
+                gsField<real_t> field(geo, funMp);
+                pc.addField(field, "func" + std::to_string(f));
+            }
+            pc.saveTimeStep();
+            if (pcNet)
+                for (index_t k = 0; k < nF; ++k)
+                {
+                    const std::string fn = netBase + "_cnet" + std::to_string(k);
+                    writeSingleControlNet(geo.piece(k), netDir + "/" + fn);
+                    pcNet->addPart("./" + netBase + "_pvd/" + fn + ".vtp", 0,
+                                   "Control Net" + std::to_string(k));
+                }
+            pc.save();
+            if (pcNet) pcNet->save();
+            gsInfo << "Wrote " << collFn << " with 1 timestep, 3D mesh surface + " << T
+                   << " scalar fields\n";
+            return EXIT_SUCCESS;
+        }
+        for (index_t f = 0; f < T; ++f)
+        {
+            gsVector<real_t> e = gsVector<real_t>::Zero(T);
+            e(f) = 1;
+            // NB: gsField stores a non-owning pointer to the function
+            // multipatch, so it must outlive the addField call
+            gsMultiPatch<real_t> funMp = basis.makeSpline(e).toMultiPatch();
+            gsField<real_t> field(geo, funMp);
+            pc.newTimeStep(geo, (real_t)f);
+            pc.addField(field, "func");
+            pc.saveTimeStep();
+            if (pcNet)
+                for (index_t k = 0; k < nF; ++k)
+                {
+                    const std::string fn = netBase + "_t" + std::to_string(f) + "_cnet" + std::to_string(k);
+                    writeSingleControlNet(geo.piece(k), netDir + "/" + fn);
+                    pcNet->addPart("./" + netBase + "_pvd/" + fn + ".vtp",
+                                   static_cast<real_t>(f), "Control Net" + std::to_string(k));
+                }
+        }
+        pc.save();
+        if (pcNet)
+        {
+            pcNet->save();
+            gsInfo << "Wrote " << outDir << "/" << netBase << ".pvd (" << T << " timesteps of the mesh control net)\n";
+        }
+        gsInfo << "Wrote " << collFn << " with " << T << " timesteps (3D mesh surface, one .vts per patch, field 'func')\n";
+        return EXIT_SUCCESS;
+    }
+
     if (allAtOnce)
     {
-        // (5a) all basis functions at once: one single timestep whose multipatch
-        //      contains the patches of every basis function (T * nF pieces),
-        //      so all functions overlap in one view
+        // (4a) synthetic mode, all basis functions at once: one single timestep
+        //      whose multipatch contains the patches of every basis function
+        //      (T * nF pieces), so all functions overlap in one view
         typename gsMultiPatch<real_t>::PatchContainer patches;
         patches.reserve(T * nF);
         for (index_t f = 0; f < T; ++f)
         {
-            gsVector<real_t> e = gsVector<real_t>::Zero(basis.size());
+            gsVector<real_t> e = gsVector<real_t>::Zero(T);
             e(f) = 1;
             mesh->addDims(basis.makeSpline(e));      // append function f as last dim
             for (index_t k = 0; k < nF; ++k)
@@ -179,16 +266,15 @@ int main(int argc, char* argv[])
         return EXIT_SUCCESS;
     }
 
-    // (5b) one timestep per basis function: append basis function f as the last
-    //      geometry dimension, write (refX, refY, funcValue), then remove the
-    //      last dimension again
+    // (4b) synthetic mode, one timestep per basis function: append basis
+    //      function f as the last geometry dimension, write (refX, refY,
+    //      funcValue), then remove the last dimension again
     for (index_t f = 0; f < T; ++f)
     {
-        gsVector<real_t> e = gsVector<real_t>::Zero(basis.size());
+        gsVector<real_t> e = gsVector<real_t>::Zero(T);
         e(f) = 1;
         gsFrogSpline<real_t> fun = basis.makeSpline(e);  // f-th basis function
         mesh->addDims(fun);                              // geoDim: refDim + 1
-        GISMO_ASSERT(mesh->geoDim() == refDim + 1, "unexpected geoDim after addDims");
         gsMultiPatch<real_t> mp = mesh->toMultiPatch();
         pc.newTimeStep(mp, (real_t)f);  // timestep value = function index (file order)
         pc.saveTimeStep();
