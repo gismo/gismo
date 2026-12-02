@@ -21,6 +21,7 @@ namespace gismo
 {
 
 template<class T> class gsFrogSpline;
+template<class T> class gsFrogBasis;
 template<class T> class gsParaviewCollection;
 
 
@@ -145,6 +146,31 @@ public:
     /// .off/.obj/.stl via gsSurfMesh::read. The file is resolved via
     /// gsFileManager (data dir first, then as given).
     static gsFrogMesh fromMeshFile(const std::string & fn, short_t p);
+
+    /// Synthetic single-EV disk mesh (makeSingleEV) of valence \a valence and
+    /// degree \a p with R rings (R read from full-v<valence>p<p>.xml in
+    /// \a frogDir), with the reference configuration
+    /// <refDir>/refconfig-v<valence>p<p>.xml loaded as the first two geometry
+    /// dims (x/y) via addDimsFromFile. Basis construction is left to the
+    /// caller. (Defined in gsFrogLoader.hpp.)
+    static gsFrogMesh makeSyntheticEV(index_t valence, short_t p,
+                                     const std::string & frogDir,
+                                     const std::string & refDir);
+
+    /// Fit \a func (a function of the physical coordinates, e.g. a
+    /// gsFunctionExpr in x/y/z) in \a basis on this mesh by least squares over
+    /// \a quPerDir Gauss-Legendre points per direction on each patch.
+    /// Quadrature is done in parameter space (patches are unit squares) with
+    /// weights times the Jacobian determinant of the geometry map, i.e. a
+    /// physical-space L2 fit; \a func is evaluated at the physical points.
+    /// If func.domainDim() > geoDim(), zero dims are appended first, so the
+    /// fit becomes a later dimension. The fitted control values are appended
+    /// as one more geometry dimension. Returns {L^infty, L^2} errors
+    /// (absolute) at the quadrature points.
+    /// (Defined in gsFrogBasis.hpp.)
+    std::pair<T,T> addFitDimension(const gsFunction<T> & func,
+                                   const gsFrogBasis<T> & basis,
+                                   index_t quPerDir);
 
     // ---- ParaView export ----
 

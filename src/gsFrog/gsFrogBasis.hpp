@@ -9,6 +9,10 @@
     file, You can obtain one at http://mozilla.org/MPL/2.0/.
 */
 
+#include <gsAssembler/gsGaussRule.h>
+#include <gsMatrix/gsSparseSolver.h>
+#include <gsSolver/gsConjugateGradient.h>
+
 namespace gismo
 {
 
@@ -122,6 +126,118 @@ gsFrogBasis<T> gsFrogBasis<T>::degreeElevate(short_t k) const
     gsFrogBasis res;
     res.init(emesh, S_elev * m_map);
     return res;
+}
+
+// Defined here because gsFrogBasis must be complete.
+template<class T>
+std::pair<T,T> gsFrogMesh<T>::addFitDimension(const gsFunction<T> & func,
+                                              const gsFrogBasis<T> & basis,
+                                              index_t quPerDir)
+{
+    GISMO_ASSERT(basis.mesh().get() == this,
+                 "gsFrogMesh::addFitDimension: basis lives on a different mesh object.");
+    GISMO_ASSERT(quPerDir > 0, "gsFrogMesh::addFitDimension: need quadrature points.");
+    const index_t per = (m_degree + 1) * (m_degree + 1);
+
+    // pad the geometry with zero dims up to the function's domain dimension,
+    // so that the fit becomes a later dimension
+    while (geoDim() < static_cast<index_t>(func.domainDim()))
+        addDims(gsMatrix<T>::Zero(per, 1));
+
+    gsMultiPatch<T> mp = toMultiPatch();
+    const index_t nF = nFaces();
+    const index_t nD = basis.size();
+    const index_t g  = geoDim();
+
+    // Gauss-Legendre rule on the unit square (patch parameter domain)
+    gsGaussRule<T> qu(gsVector<index_t>::Constant(2, quPerDir));
+    gsMatrix<T> u; gsVector<T> w;
+    qu.mapTo(gsVector<T>::Zero(2), gsVector<T>::Ones(2), u, w);   // u: 2 x nq, w: nq
+    const index_t nq = u.cols();
+
+    // assemble normal equations M c = rhs (M may be singular by design when
+    // the generating system is overcomplete; the system is consistent)
+    gsSparseEntries<T> trips;
+    gsVector<T> rhs = gsVector<T>::Zero(nD);   // non-const: solver takes it by ref
+    gsMatrix<T> x, deriv, Bv;
+    gsMatrix<index_t> act;
+    gsVector<T> wq(nq);
+    gsMatrix<T> b;
+    for (index_t k = 0; k < nF; ++k)
+    {
+        mp.piece(k).eval_into(u, x);        // g x nq physical points
+        mp.piece(k).deriv_into(u, deriv);   // (g*2) x nq, row i*2+j = d X_i / d u_j
+        basis.mappedBasis().piece(k).active_into(u, act);  // nAct x nq global dof ids
+        basis.mappedBasis().piece(k).eval_into(u, Bv);     // nAct x nq values
+        b = func.eval(x);                   // 1 x nq  (x has g = func.domainDim() rows)
+        for (index_t q = 0; q < nq; ++q)
+        {
+            gsMatrix<T> J(g, 2);
+            for (index_t i = 0; i < g; ++i)
+                for (index_t j = 0; j < 2; ++j)
+                    J(i, j) = deriv(i * 2 + j, q);
+            wq(q) = w(q) * std::sqrt(std::abs((J.transpose() * J).determinant()));
+        }
+        const index_t nAct = act.rows();
+        for (index_t q = 0; q < nq; ++q)
+            for (index_t a = 0; a < nAct; ++a)
+            {
+                const index_t j = act(a, q);
+                rhs(j) += wq(q) * Bv(a, q) * b(0, q);
+                for (index_t a2 = 0; a2 < nAct; ++a2)
+                    trips.add(j, act(a2, q), wq(q) * Bv(a, q) * Bv(a2, q));
+            }
+    }
+    gsSparseMatrix<T> M(nD, nD);
+    M.setFromTriplets(trips.begin(), trips.end());
+    // tiny Tikhonov regularization: the coupling map can be rank-deficient by
+    // design (overcomplete generating systems), making M singular; a small
+    // diagonal shift keeps the consistent system solvable by CG
+    const T maxd = M.diagonal().maxCoeff();
+    if (maxd > 0)
+        for (index_t i = 0; i < nD; ++i)
+            M.coeffRef(i, i) += 1e-10 * maxd;
+
+    // solve (CG: M can be singular but consistent for overcomplete templates)
+    gsConjugateGradient<T> solver(M);
+    gsOptionList solOpts = gsConjugateGradient<T>::defaultOptions();
+    solOpts.setReal("Tolerance", 1e-12);
+    solOpts.setInt("MaxIterations", 10000);
+    solver.setOptions(solOpts);
+    gsMatrix<T> c;
+    solver.solve(rhs, c);
+
+    // errors at the quadrature points
+    T linf = 0, l2 = 0, l2f = 0;
+    for (index_t k = 0; k < nF; ++k)
+    {
+        mp.piece(k).eval_into(u, x);
+        mp.piece(k).deriv_into(u, deriv);
+        basis.mappedBasis().piece(k).active_into(u, act);
+        basis.mappedBasis().piece(k).eval_into(u, Bv);
+        b = func.eval(x);
+        for (index_t q = 0; q < nq; ++q)
+        {
+            gsMatrix<T> J(g, 2);
+            for (index_t i = 0; i < g; ++i)
+                for (index_t j = 0; j < 2; ++j)
+                    J(i, j) = deriv(i * 2 + j, q);
+            const T wq = w(q) * std::sqrt(std::abs((J.transpose() * J).determinant()));
+            T fit = 0;
+            for (index_t a = 0; a < act.rows(); ++a) fit += Bv(a, q) * c(act(a, q));
+            const T r = fit - b(0, q);
+            linf = std::max(linf, std::abs(r));
+            l2  += wq * r * r;
+            l2f += wq * b(0, q) * b(0, q);
+        }
+    }
+    l2  = std::sqrt(l2);
+    l2f = std::sqrt(l2f);
+    gsInfo << "gsFrogMesh::addFitDimension: L^2 error = " << l2
+           << " (relative: " << (l2f > 0 ? l2 / l2f : 0) << ")\n";
+
+    addDims(basis.makeSpline(c));   // fitted values as one more geometry dim
+    return std::make_pair(linf, l2);
 }
 
 } // namespace gismo

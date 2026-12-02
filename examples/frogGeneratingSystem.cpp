@@ -6,11 +6,10 @@
     .off/.obj/.stl via gsSurfMesh::read, geometry = degree-p linear
     interpolation of the vertex positions) or, if no mesh file is given,
     created synthetically as a single-EV disk (-v/--valence) with the x/y
-    taken from the reference configuration (-r/--refDir,
-    gsFrogMesh::addDimsFromFile). In both cases the complete gsFrogBasis is
-    built from the FROG directory (-d/--frogDir): with a template object for
-    the synthetic mesh, from the directory (one template per EV valence
-    present in the mesh) otherwise. No files are read after the basis exists.
+    taken from the reference configuration (-r/--refDir), see
+    gsFrogMesh::makeSyntheticEV. In both cases the complete gsFrogBasis is
+    built from the FROG directory (-d/--frogDir, one template per EV valence
+    present in the mesh). No files are read after the basis exists.
 
     Every basis function is appended to the mesh as one more geometry
     dimension (makeSpline + gsFrogMesh::addDims) and exported via
@@ -100,42 +99,25 @@ int main(int argc, char* argv[])
     std::string base;
     if (meshFile.empty())
     {
-        // synthetic single-EV mesh; template loaded once, basis built from
-        // the template object (no further file loading)
-        gsFrogTemplate<real_t> tmpl;
-        tmpl.load(frogDir, valence, p);
-        const index_t v = tmpl.valence();
-        const index_t R = tmpl.rings();
-        mesh.reset(new gsFrogMesh<real_t>(gsFrogMesh<real_t>::makeSingleEV(v, R, p)));
-        basis.loadFromTemplate(mesh, tmpl, p);
-        base = "full-v" + std::to_string(v) + "p" + std::to_string(p);
-
-        // reference configuration as the first two geometry dimensions (x/y)
-        const std::string refFn = refDir + "/refconfig-v" + std::to_string(v) + "p" + std::to_string(p) + ".xml";
-        std::string refPath = gsFileManager::findInDataDir(refFn);
-        if (refPath.empty()) refPath = gsFileManager::find(refFn);
-        if (refPath.empty() && gsFileManager::fileExists(refFn)) refPath = refFn;
-        if (refPath.empty())
-        {
-            gsWarn << "Cannot find reference configuration " << refFn << "\n";
-            return EXIT_FAILURE;
-        }
-        mesh->addDimsFromFile(refPath);
-        gsInfo << "Synthetic single-EV mesh v=" << v << " R=" << R << " p=" << p << " + refconfig "
-               << refPath << " (geoDim=" << mesh->geoDim() << "), basis " << basis.size() << " dofs ("
-               << basis.numTemplateFunctions() << " template functions)\n";
+        // synthetic single-EV mesh with the reference configuration as x/y
+        mesh.reset(new gsFrogMesh<real_t>(
+            gsFrogMesh<real_t>::makeSyntheticEV(valence, p, frogDir, refDir)));
+        base = "full-v" + std::to_string(mesh->layoutValence()) + "p" + std::to_string(p);
     }
     else
     {
-        // mesh from file (supersedes --valence); basis from the frog
-        // directory (one template per EV valence present in the mesh)
+        // mesh from file (supersedes --valence), linear geometry
         mesh.reset(new gsFrogMesh<real_t>(gsFrogMesh<real_t>::fromMeshFile(meshFile, p)));
-        basis.loadFromTemplate(mesh, frogDir, p);
         base = "mesh-" + gsFileManager::getBasename(meshFile) + "-p" + std::to_string(p);
-        gsInfo << "Loaded mesh " << meshFile << ": faces=" << mesh->nFaces() << " geoDim="
-               << mesh->geoDim() << " degree=" << mesh->degree() << ", basis " << basis.size()
-               << " dofs (" << basis.numTemplateFunctions() << " template functions)\n";
     }
+    // basis from the frog directory (one template per EV valence present in
+    // the mesh, discovered from the mesh topology)
+    basis.loadFromTemplate(mesh, frogDir, p);
+    gsInfo << "Mesh: faces=" << mesh->nFaces() << " geoDim=" << mesh->geoDim() << " degree="
+           << mesh->degree() << " (source: "
+           << (meshFile.empty() ? "synthetic v=" + std::to_string(mesh->layoutValence()) : meshFile)
+           << "), basis " << basis.size() << " dofs (" << basis.numTemplateFunctions()
+           << " template functions)\n";
 
     const index_t T = basis.size();   // one timestep per basis function
     if (allAtOnce) base += "_all";
@@ -143,8 +125,7 @@ int main(int argc, char* argv[])
     // (2) output folder and collections: <output>/<name of frog dir>/<base>.pvd,
     //     plus a separate control-net collection <base>_cnet.pvd with -c
     gsFileManager::mkdir(output);
-    const std::string sysName = gsFileManager::getFilename(frogDir);
-    const std::string outDir  = output + "/" + sysName;
+    const std::string outDir  = output + "/" + gsFileManager::getFilename(frogDir);
     gsFileManager::mkdir(outDir);
     const std::string collFn  = outDir + "/" + base + ".pvd";
     const std::string netBase = base + "_cnet";
@@ -171,9 +152,7 @@ int main(int argc, char* argv[])
             mesh->addDims(basis.makeSpline(e));
         }
         mesh->addParaviewTimeStep(pc, 0, pcNet.get(), netDir, netBase);
-        pc.save();
-        if (pcNet) pcNet->save();
-        gsInfo << "Wrote " << collFn << " with 1 timestep: geometry (first 3 dims) + "
+        gsInfo << "Writing " << collFn << " with 1 timestep: geometry (first 3 dims) + "
                << (mesh->geoDim() - std::min<index_t>(mesh->geoDim(), 3)) << " scalar fields for all "
                << T << " basis functions\n";
     }
@@ -188,11 +167,12 @@ int main(int argc, char* argv[])
                                       netBase + "_t" + std::to_string(f));
             mesh->dropDims(1);                    // back to the mesh geometry only
         }
-        pc.save();
-        if (pcNet) pcNet->save();
-        gsInfo << "Wrote " << collFn << " with " << T << " timesteps (one per basis function"
+        gsInfo << "Writing " << collFn << " with " << T << " timesteps (one per basis function"
                << (controlNet ? "; control nets in " + outDir + "/" + netBase + ".pvd" : "") << ")\n";
     }
+
+    pc.save();
+    if (pcNet) pcNet->save();
 
     return EXIT_SUCCESS;
 }

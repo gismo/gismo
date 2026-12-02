@@ -577,4 +577,22 @@ index_t gsFrogMesh<T>::addDimsFromFile(const std::string & fn)
     return geoDim;
 }
 
+template<class T>
+gsFrogMesh<T> gsFrogMesh<T>::makeSyntheticEV(index_t valence, short_t p,
+                                             const std::string & frogDir,
+                                             const std::string & refDir)
+{
+    gsFrogTemplate<T> tmpl;
+    tmpl.load(frogDir, valence, p);
+    gsFrogMesh res = makeSingleEV(tmpl.valence(), tmpl.rings(), p);
+    const std::string refFn = refDir + "/refconfig-v" + std::to_string(tmpl.valence())
+                            + "p" + std::to_string(p) + ".xml";
+    std::string refPath = gsFileManager::findInDataDir(refFn);
+    if (refPath.empty()) refPath = gsFileManager::find(refFn);
+    if (refPath.empty() && gsFileManager::fileExists(refFn)) refPath = refFn;
+    GISMO_ASSERT(!refPath.empty(), "gsFrogMesh::makeSyntheticEV: cannot find " << refFn);
+    res.addDimsFromFile(refPath);
+    return res;
+}
+
 } // namespace gismo
