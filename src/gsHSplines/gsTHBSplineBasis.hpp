@@ -130,8 +130,8 @@ void gsTHBSplineBasis<d,T,Trunc>::representBasis()
             this->m_tree.computeFinestIndex(low, level, low);
             this->m_tree.computeFinestIndex(high, level, high);
 
-            this->m_is_truncated[j] = clevel;
-            _representBasisFunction(j, clevel, low, high);
+            const bool isTruncated = _representBasisFunction(j, clevel, low, high);
+            this->m_is_truncated[j] = isTruncated ? clevel : -1;
         }
         else
         {
@@ -141,7 +141,7 @@ void gsTHBSplineBasis<d,T,Trunc>::representBasis()
 }
 
 template<short_t d, class T, bool Trunc>
-void gsTHBSplineBasis<d,T, Trunc>::_representBasisFunction(
+bool gsTHBSplineBasis<d,T, Trunc>::_representBasisFunction(
     const unsigned j,
     const unsigned pres_level,
     const gsVector<index_t, d>& finest_low,
@@ -179,6 +179,8 @@ void gsTHBSplineBasis<d,T, Trunc>::_representBasisFunction(
     // size of the coefficients that are affected in individual iteration
     gsVector<index_t, d> cur_size_of_coefs(d);
     cur_size_of_coefs.fill(1);
+
+    bool isTruncated = false;
 
     for (unsigned level = cur_level; level < pres_level; ++level)
     {
@@ -229,11 +231,13 @@ void gsTHBSplineBasis<d,T, Trunc>::_representBasisFunction(
                  true);
         }
 
-        _truncate(coefs, act_size_of_coefs, cur_size_of_coefs,
-                  level + 1, bspl_vec_ti, cur_level, finest_low);
+        isTruncated |= _truncate(coefs, act_size_of_coefs, cur_size_of_coefs, level + 1, bspl_vec_ti, cur_level,
+                                 finest_low);
     }
-    _saveNewBasisFunPresentation(coefs, act_size_of_coefs,
-                                 j, pres_level, finest_low);
+
+    // Save the truncated representation of actually truncated functions
+    if (isTruncated) _saveNewBasisFunPresentation(coefs, act_size_of_coefs, j, pres_level, finest_low);
+    return isTruncated;
 }
 
 
@@ -273,13 +277,11 @@ void gsTHBSplineBasis<d,T, Trunc>::_saveNewBasisFunPresentation(
     gsSparseVector<T>& presentation = this->m_presentation[j];
     //presentation.reserve(coefs.rows()); // reserve memory ?
 
-    bool nonTruncated = true;
-
     do
     {
         // ten_index - (tensor) index of a bspline function with respect to
         //             the coef at position "position"
-        // coef_index - (local) index of a ceofficient at position
+        // coef_index - (local) index of a coefficient at position
 
         unsigned ten_index = f_ten_index;
         for (unsigned dim = 0; dim < d; dim++)
@@ -292,19 +294,9 @@ void gsTHBSplineBasis<d,T, Trunc>::_saveNewBasisFunPresentation(
 
         if (coefs(coef_index) != 0)
             presentation(ten_index) = coefs(coef_index);
-        else
-            nonTruncated = false;
 
     } while(nextCubePoint<gsVector<index_t, d> > (position, first_point,
                                                    last_point));
-
-    // The function is a plain B-spline on this level: discard its
-    // (unnecessary) truncated representation
-    if (nonTruncated)
-    {
-        this->m_presentation.erase(j);
-        this->m_is_truncated[j] = -1;
-    }
 }
 
 
@@ -348,7 +340,7 @@ unsigned gsTHBSplineBasis<d,T,Trunc>::_basisFunIndexOnLevel(
 
 
 template<short_t d, class T, bool Trunc>
-void gsTHBSplineBasis<d,T, Trunc>::_truncate(
+bool gsTHBSplineBasis<d,T, Trunc>::_truncate(
     gsMatrix<T>& coefs,
     const gsVector<index_t, d>& act_size_of_coefs,
     const gsVector<index_t, d>& size_of_coefs,
@@ -357,9 +349,11 @@ void gsTHBSplineBasis<d,T, Trunc>::_truncate(
     const unsigned bspl_vec_ti_level,
     const gsVector<index_t, d>& finest_low)
 {
+    bool isTruncated = false;
+
     // if we dont have any active function in this level, we do not truncate
     if (this->m_xmatrix[level].size() == 0)
-        return;
+        return isTruncated;
 
     // global tensor index
     const unsigned const_ten_index = _basisFunIndexOnLevel(bspl_vec_ti,
@@ -388,7 +382,7 @@ void gsTHBSplineBasis<d,T, Trunc>::_truncate(
         // indices
         // ten_index - (tensor) index of a bspline function with respect to
         //             the coef at position "position"
-        // coef_index - (local) index of a ceofficient at position
+        // coef_index - (local) index of a coefficient at position
         // tensor_active_index - (tensor) index of a active functions
 
 
@@ -413,7 +407,7 @@ void gsTHBSplineBasis<d,T, Trunc>::_truncate(
                         // we don't have any active basis function,
                         // so all the rest basis function in our
                         // representation should not be truncated
-                        return;
+                        return isTruncated;
                     }
 
                     tensor_active_index =
@@ -422,13 +416,18 @@ void gsTHBSplineBasis<d,T, Trunc>::_truncate(
                 // ten_index <= tensor_active_index holds
             }
             if (ten_index == tensor_active_index) // truncate
+            {
+                isTruncated = true;
                 coefs(coef_index + index, 0) = 0;
+            }
 
-            ten_index++;
+            ++ten_index;
         }
 
     } while(nextCubePoint<gsVector<index_t, d> >(position, first_point,
                                                   last_point));
+
+    return  isTruncated;
 }
 
 

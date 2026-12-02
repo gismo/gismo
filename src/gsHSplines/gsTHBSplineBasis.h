@@ -426,10 +426,10 @@ private:
     /// @param pres_level levet at which we want to present j-th basis function
     /// @param finest_low "low index" of support of j-th basis function (finest grid)
     /// @param finest_high "high index" of support of j-th basis function (finest grid)
-    void _representBasisFunction(const unsigned j,
-                                const unsigned pres_level,
-                                const gsVector<index_t, d>& finest_low,
-                                const gsVector<index_t, d>& finest_high);
+    bool _representBasisFunction(const unsigned j,
+                                 const unsigned pres_level,
+                                 const gsVector<index_t, d> &finest_low,
+                                 const gsVector<index_t, d> &finest_high);
 
 
 
@@ -478,7 +478,7 @@ private:
     /// @param bspl_vec_ti_level level of the basis function given with vector
     ///                          bspl_vec_ti
     /// @param finest_low "low index" of the support of the basis function
-    void _truncate(gsMatrix<T>& coefs,
+    bool _truncate(gsMatrix<T>& coefs,
                    const gsVector<index_t, d>& act_size_of_coefs,
                    const gsVector<index_t, d>& size_of_coefs,
                    const unsigned level,
