@@ -33,7 +33,7 @@ add_library(${PROJECT_NAME} OBJECT ${HLBFGS_SOURCES} gsHLBFGS.h) #STATIC
 
 if("x${CMAKE_CXX_COMPILER_ID}" STREQUAL "xMSVC")
   set_target_properties(${PROJECT_NAME} PROPERTIES COMPILE_FLAGS "/W0")
-elseif(CMAKE_COMPILER_IS_GNUCC OR CMAKE_COMPILER_IS_GNUCXX)
+elseif("x${CMAKE_CXX_COMPILER_ID}" MATCHES "GNU|Clang") # also AppleClang
   set_target_properties(${PROJECT_NAME} PROPERTIES COMPILE_FLAGS "-w")
 endif()
 #In CMake 2.8.12 the above can be:

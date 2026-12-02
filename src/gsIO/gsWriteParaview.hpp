@@ -495,7 +495,7 @@ void gsWriteParaviewTPgrid(const gsMatrix<T> & eval_geo  ,
     file <<"<Piece Extent=\"0 "<< np(0)-1<<" 0 "<<np1<<" 0 "
          << np2 <<"\">\n";
     file <<"<PointData "<< ( dd==1 ?"Scalars":(dd>3?"Tensors":"Vectors"))<<"=\"SolutionField\">\n";
-    index_t ncomp = (dd!=1) ? math::max(3,dd) : dd;
+    index_t ncomp = (dd!=1) ? math::max<index_t>(3,dd) : dd;
     file <<"<DataArray type=\"Float32\" Name=\"SolutionField\" format=\"ascii\" NumberOfComponents=\""<< ncomp <<"\">\n";
     if ( dd==1 )
         for ( index_t j=0; j<eval_field.cols(); ++j)
@@ -2008,8 +2008,8 @@ template<class T>
 void gsWriteParaviewPoints(gsMatrix<T> const& X, gsMatrix<T> const& Y, std::string const & fn,
                            unsigned precision)
 {
-    assert( X.cols() == Y.cols() );
-    assert( X.rows() == 1 && Y.rows() == 1 );
+    GISMO_ASSERT( X.cols() == Y.cols(), "X and Y must have the same number of columns!" );
+    GISMO_ASSERT( X.rows() == 1 && Y.rows() == 1, "X and Y must have only one row!" );
     index_t np = X.cols();
 
     std::string mfn(fn);
@@ -2334,7 +2334,7 @@ void gsWriteParaview(gsSolid<T> const& sl, std::string const & fn, unsigned numP
                         break;}
                 }
                 gsMatrix<T> curvePoints = face->surf->sampleBoundaryCurve(iedge, numPoints_for_eachCurve);
-                if (iedge==0) assert( numOfPoints == curvePoints.cols());
+                GISMO_ASSERT( iedge != 0 || numOfPoints == curvePoints.cols(), "Inconsistent number of points!" );
                 color=color_convex;
                 if (isMember==true) color=color_eloop;
                 if (face->getHalfEdgeFromBoundaryOrder(iedge)->is_convex==false){color = color_nonconvex;}
