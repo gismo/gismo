@@ -183,7 +183,7 @@ int main(int argc, char* argv[])
 
         if (level < static_cast<index_t>(levels))
         {
-            std::map<index_t, gsSparseMatrix<real_t> > mats =
+            std::map<index_t, gsMatrix<real_t> > mats =
                 gsFrogLoadSubdivisionMatrices<real_t>(subdivDir, *mesh);
             mesh = mesh->subdivide(mats);
             gsInfo << "  subdivided: faces=" << mesh->nFaces() << "\n";

@@ -32,8 +32,6 @@
     -p, --degree     Degree of the Bezier patches.            (default: 4)
     -q, --quadrature Gauss-Legendre points per direction per
                      fine patch (0 = p+2).                    (default: 0)
-    -t, --tol        Drop matrix entries with |val| <= tol * max|entry|
-                     (solver noise).                          (default: 1e-9)
     -d, --frogDir    Frog system directory containing
                      full-v<valence>p<degree>.xml (resolved
                      via gsFileManager).  (default: frog/systems/lagrange)
@@ -62,7 +60,6 @@ int main(int argc, char* argv[])
     index_t valence  = 3;
     index_t degree   = 4;
     index_t quPerDir = 0;   // 0 -> p+2
-    real_t  dropTol  = 1e-9;
     std::string frogDir("frog/systems/lagrange");
     std::string refDir ("frog/reference-configurations/typeA");
     std::string output("");
@@ -71,7 +68,6 @@ int main(int argc, char* argv[])
     cmd.addInt   ("v", "valence", "Valence of the extraordinary vertex", valence);
     cmd.addInt   ("p", "degree",  "Degree of the Bezier patches (equal in both tensor directions)", degree);
     cmd.addInt   ("q", "quadrature", "Gauss-Legendre points per direction per fine patch (0 = p+2)", quPerDir);
-    cmd.addReal  ("t", "tol", "Drop matrix entries with |val| <= tol * max|entry| (solver noise)", dropTol);
     cmd.addString("d", "frogDir", "Frog system directory containing full-v<valence>p<degree>.xml (resolved via gsFileManager)", frogDir);
     cmd.addString("r", "refDir",  "Reference-configuration directory (only used for the default output path)", refDir);
     cmd.addString("o", "output",  "Output directory for subdiv-v<valence>p<degree>.xml (default: <data dir>/frog/subdivision/<frogDir name>/<refDir name>)", output);
@@ -88,7 +84,7 @@ int main(int argc, char* argv[])
 
     // coarse single-EV mesh and its combinatorial subdivision (no geometry stored)
     gsFrogMesh<real_t> coarse = gsFrogMesh<real_t>::makeSingleEV(v, R, p);
-    std::map<index_t, gsSparseMatrix<real_t> > noMats;
+    std::map<index_t, gsMatrix<real_t> > noMats;
     gsFrogMesh<real_t>::SubdivisionMap map;
     gsFrogMesh<real_t>::Ptr fine = coarse.subdivide(noMats, &map);
     gsInfo << "Coarse single-EV mesh v=" << v << " R=" << R << " p=" << p
@@ -100,10 +96,9 @@ int main(int argc, char* argv[])
     gsInfo << "Fine basis: " << basis.size() << " dofs\n";
 
     // the subdivision matrix
-    gsSparseMatrix<real_t> M = gsFrogBasis<real_t>::computeSubdivisionMatrix(
-        coarse, *fine, map, basis, quPerDir, dropTol);
-    gsInfo << "Subdivision matrix: " << M.rows() << " x " << M.cols()
-           << ", nnz = " << M.nonZeros() << "\n";
+    gsMatrix<real_t> M = gsFrogBasis<real_t>::computeSubdivisionMatrix(
+        coarse, *fine, map, basis, quPerDir);
+    gsInfo << "Subdivision matrix (dense): " << M.rows() << " x " << M.cols() << "\n";
 
     // output path (default: inside the gismo data dir)
     if (output.empty())
@@ -124,7 +119,7 @@ int main(int argc, char* argv[])
 
     const std::string fn = output + "/subdiv-v" + std::to_string(v) + "p"
                          + std::to_string(p) + ".xml";
-    gsFrogSaveSubdivisionMatrix(fn, M, v, p, R);
-    gsInfo << "Wrote " << fn << "\n";
+    gsFrogSaveSubdivisionMatrix(fn, M, v, p, R);   // writes fn + ".gz" (compressed)
+    gsInfo << "Wrote " << fn << ".gz\n";
     return EXIT_SUCCESS;
 }

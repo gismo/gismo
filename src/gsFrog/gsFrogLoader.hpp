@@ -813,7 +813,7 @@ gsFrogMesh<T>::buildSubdivisionMap(const gsFrogMesh & coarse, const gsFrogMesh &
 template<class T>
 std::vector<gsMatrix<T> > gsFrogMesh<T>::subdivideCoefs(const gsFrogMesh & fineMesh,
     const std::vector<gsMatrix<T> > & coefs, const SubdivisionMap & map,
-    const std::map<index_t, gsSparseMatrix<T> > & mats) const
+    const std::map<index_t, gsMatrix<T> > & mats) const
 {
     typedef typename gsFrogMesh<T>::Vertex Vertex;
     const short_t p = m_degree;
@@ -854,10 +854,10 @@ std::vector<gsMatrix<T> > gsFrogMesh<T>::subdivideCoefs(const gsFrogMesh & fineM
         for (size_t e = 0; e < evs.size(); ++e)
         {
             const index_t v = valence(evs[e]);
-            typename std::map<index_t, gsSparseMatrix<T> >::const_iterator it = mats.find(v);
+            typename std::map<index_t, gsMatrix<T> >::const_iterator it = mats.find(v);
             GISMO_ASSERT(it != mats.end(),
                          "gsFrogMesh::subdivideCoefs: no subdivision matrix for EV valence " << v);
-            const gsSparseMatrix<T> & M = it->second;
+            const gsMatrix<T> & M = it->second;
             const index_t cR = static_cast<index_t>(std::sqrt(double(M.cols()) / (v * per)) + 0.5);
             const index_t fR = static_cast<index_t>(std::sqrt(double(M.rows()) / (v * per)) + 0.5);
             GISMO_ASSERT(v * cR * cR * per == M.cols() && v * fR * fR * per == M.rows() &&
@@ -917,7 +917,7 @@ std::vector<gsMatrix<T> > gsFrogMesh<T>::subdivideCoefs(const gsFrogMesh & fineM
 
 template<class T>
 typename gsFrogMesh<T>::Ptr
-gsFrogMesh<T>::subdivide(const std::map<index_t, gsSparseMatrix<T> > & mats,
+gsFrogMesh<T>::subdivide(const std::map<index_t, gsMatrix<T> > & mats,
                          SubdivisionMap * mapOut) const
 {
     Mesh fineMesh = m_mesh;
@@ -935,7 +935,7 @@ gsFrogMesh<T>::subdivide(const std::map<index_t, gsSparseMatrix<T> > & mats,
 template<class T>
 gsFrogSpline<T> gsFrogSpline<T>::subdivide(MeshConstPtr fineMesh,
     const typename FrogMesh::SubdivisionMap & map,
-    const std::map<index_t, gsSparseMatrix<T> > & mats) const
+    const std::map<index_t, gsMatrix<T> > & mats) const
 {
     GISMO_ASSERT(fineMesh && m_mesh && fineMesh->degree() == m_mesh->degree() &&
                  fineMesh->nFaces() == 4 * m_mesh->nFaces(),
@@ -949,38 +949,42 @@ gsFrogSpline<T> gsFrogSpline<T>::subdivide(MeshConstPtr fineMesh,
 
 template<class T>
 void gsFrogSaveSubdivisionMatrix(const std::string & fn,
-                                 const gsSparseMatrix<T> & M,
+                                 const gsMatrix<T> & M,
                                  index_t valence, short_t p, index_t rings)
 {
     gsFileData<T> data;
+    data.setFloatPrecision(17);
     data.addString("valence = " + std::to_string(valence), "valence");
     data.addString("degree = " + std::to_string(p), "degree");
     data.addString("rings = " + std::to_string(rings), "rings");
     data.add(M);
-    data.save(fn);
+    data.save(fn, true);   // compressed: writes <fn>.gz
 }
 
 template<class T>
-gsSparseMatrix<T> gsFrogLoadSubdivisionMatrix(const std::string & dir,
-                                              index_t valence, short_t p)
+gsMatrix<T> gsFrogLoadSubdivisionMatrix(const std::string & dir,
+                                        index_t valence, short_t p)
 {
-    const std::string fn = dir + "/subdiv-v" + std::to_string(valence) + "p"
-                         + std::to_string(p) + ".xml";
-    std::string path = gsFileManager::findInDataDir(fn);
-    if (path.empty()) path = gsFileManager::find(fn);
-    if (path.empty() && gsFileManager::fileExists(fn)) path = fn;
-    GISMO_ASSERT(!path.empty(), "gsFrogLoadSubdivisionMatrix: cannot find " << fn);
+    const std::string base = dir + "/subdiv-v" + std::to_string(valence) + "p"
+                           + std::to_string(p) + ".xml";
+    std::string path = gsFileManager::findInDataDir(base + ".gz");
+    if (path.empty()) path = gsFileManager::find(base + ".gz");
+    if (path.empty() && gsFileManager::fileExists(base + ".gz")) path = base + ".gz";
+    if (path.empty()) path = gsFileManager::findInDataDir(base);
+    if (path.empty()) path = gsFileManager::find(base);
+    if (path.empty() && gsFileManager::fileExists(base)) path = base;
+    GISMO_ASSERT(!path.empty(), "gsFrogLoadSubdivisionMatrix: cannot find " << base << "[.gz]");
     gsFileData<T> data(path);
-    memory::unique_ptr<gsSparseMatrix<T> > M = data.template getFirst<gsSparseMatrix<T> >();
-    GISMO_ASSERT(M, "gsFrogLoadSubdivisionMatrix: no SparseMatrix node in " << path);
+    memory::unique_ptr<gsMatrix<T> > M = data.template getFirst<gsMatrix<T> >();
+    GISMO_ASSERT(M, "gsFrogLoadSubdivisionMatrix: no Matrix node in " << path);
     return *M;
 }
 
 template<class T>
-std::map<index_t, gsSparseMatrix<T> >
+std::map<index_t, gsMatrix<T> >
 gsFrogLoadSubdivisionMatrices(const std::string & dir, const gsFrogMesh<T> & mesh)
 {
-    std::map<index_t, gsSparseMatrix<T> > res;
+    std::map<index_t, gsMatrix<T> > res;
     const std::vector<typename gsFrogMesh<T>::Vertex> evs = mesh.extraordinaryVertices();
     for (size_t e = 0; e < evs.size(); ++e)
     {

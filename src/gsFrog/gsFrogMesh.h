@@ -229,7 +229,7 @@ public:
     /// inner 2 coarse rings -> inner 4 fine rings). If \a subdivMats is empty,
     /// plain deCasteljau is used everywhere. Degree is kept; a single-EV
     /// layout's ring count is doubled. (Defined in gsFrogLoader.hpp.)
-    Ptr subdivide(const std::map<index_t, gsSparseMatrix<T> > & subdivMats,
+    Ptr subdivide(const std::map<index_t, gsMatrix<T> > & subdivMats,
                   SubdivisionMap * mapOut = nullptr) const;
 
     /// Subdivide per-face control grids \a coefs (on this = coarse mesh) onto
@@ -237,7 +237,7 @@ public:
     /// (same rule as subdivide). (Defined in gsFrogLoader.hpp.)
     std::vector<gsMatrix<T> > subdivideCoefs(const gsFrogMesh & fineMesh,
         const std::vector<gsMatrix<T> > & coefs, const SubdivisionMap & map,
-        const std::map<index_t, gsSparseMatrix<T> > & subdivMats) const;
+        const std::map<index_t, gsMatrix<T> > & subdivMats) const;
 
     index_t nFaces() const    { return static_cast<index_t>(m_mesh.n_faces()); }
     index_t nVertices() const { return static_cast<index_t>(m_mesh.n_vertices()); }

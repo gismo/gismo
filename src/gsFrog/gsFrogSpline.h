@@ -142,7 +142,7 @@ public:
     /// (Defined in gsFrogLoader.hpp.)
     gsFrogSpline subdivide(MeshConstPtr fineMesh,
                            const typename FrogMesh::SubdivisionMap & map,
-                           const std::map<index_t, gsSparseMatrix<T> > & subdivMats) const;
+                           const std::map<index_t, gsMatrix<T> > & subdivMats) const;
 
 private:
     void check() const

@@ -254,10 +254,10 @@ gsVector<T> gsFrogMesh<T>::addFitDimension(const gsFunction<T> & func,
 }
 
 template<class T>
-gsSparseMatrix<T> gsFrogBasis<T>::computeSubdivisionMatrix(
+gsMatrix<T> gsFrogBasis<T>::computeSubdivisionMatrix(
     const FrogMesh & coarseMesh, const FrogMesh & fineMesh,
     const typename FrogMesh::SubdivisionMap & map,
-    const gsFrogBasis & fineBasis, index_t quPerDir, T dropTol)
+    const gsFrogBasis & fineBasis, index_t quPerDir)
 {
     const short_t p = coarseMesh.degree();
     const index_t per = (p + 1) * (p + 1);
@@ -399,18 +399,8 @@ gsSparseMatrix<T> gsFrogBasis<T>::computeSubdivisionMatrix(
         }
     gsSparseMatrix<T> S4(nRows, nSel);
     S4.setFromTriplets(s4t.begin(), s4t.end());
-    const gsMatrix<T> Y = S4 * X;   // nRows x nCols dense
-
-    // drop solver-noise entries: keep only |val| > dropTol * max|entry|
-    const T maxv = Y.cwiseAbs().maxCoeff();
-    gsSparseEntries<T> mt;
-    for (index_t a = 0; a < nRows; ++a)
-        for (index_t b = 0; b < nCols; ++b)
-            if (std::abs(Y(a, b)) > dropTol * maxv)
-                mt.add(a, b, Y(a, b));
-    gsSparseMatrix<T> res(nRows, nCols);
-    res.setFromTriplets(mt.begin(), mt.end());
-    return res;
+    const gsMatrix<T> Y = S4 * X;   // nRows x nCols dense; stored dense (no dropping)
+    return Y;
 }
 
 } // namespace gismo
