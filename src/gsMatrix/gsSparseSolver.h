@@ -46,6 +46,8 @@ template<typename T> class gsEigenDGMRES;
     So in order to solve \f$ A x = b \f$ with a solver \a s two functions must be called:
     s.compute(A) and s.solve(b). The calls can be chained as in  s.compute(A).solve(b).
 
+    compute can be split in analyzePattern (symbolic step) and factorize
+    (numerical step), to reuse the analysis for matrices with the same sparsity pattern.
 
     Moreover, a collection of available sparse solvers is given as typedefs
     Example of usage:
@@ -122,6 +124,22 @@ public:
         return os.str();
     }
 
+    /// Symbolic step of compute(). It uses only the sparsity pattern of a matrix.
+    /// By default it does nothing and factorize() runs the full compute().
+    virtual gsSparseSolver& analyzePattern(const MatrixT & /*matrix*/)
+    {
+        return *this;
+    }
+
+    /// Numerical step of compute(). Call analyzePattern() or compute() first.
+    /// The matrix must have the same stored sparsity pattern as the analyzed matrix.
+    /// Otherwise the result is undefined. The default calls compute().
+    /// Eigen-based solvers, such as those from get(), check the size, not the pattern.
+    virtual gsSparseSolver& factorize(const MatrixT &matrix)
+    {
+        return compute(matrix);
+    }
+
     static uPtr get(const std::string & slv)
     {
         if (slv=="CGDiagonal")       return uPtr(new CGDiagonal());
@@ -171,14 +189,29 @@ std::ostream &operator<<(std::ostream &os, const gsSparseSolver<T>& b)
         gsname(const MatrixT &matrix)                                   \
             : gsEigenAdaptor<T>::eigenName(matrix), m_rows(matrix.rows()),m_cols(matrix.cols()) \
         {}                                                              \
-        gsname& compute   (const MatrixT &matrix)                       \
+        gsname& compute(const MatrixT &matrix)                          \
         {                                                               \
             m_rows=matrix.rows();                                       \
             m_cols=matrix.cols();                                       \
             gsEigenAdaptor<T>::eigenName::compute(matrix);              \
             return *this;                                               \
         }                                                               \
-        VectorT solve  (const VectorT &rhs) const                       \
+        gsname& analyzePattern(const MatrixT &matrix)                   \
+        {                                                               \
+            m_rows=matrix.rows();                                       \
+            m_cols=matrix.cols();                                       \
+            gsEigenAdaptor<T>::eigenName::analyzePattern(matrix);       \
+            return *this;                                               \
+        }                                                               \
+        gsname& factorize(const MatrixT &matrix)                        \
+        {                                                               \
+            GISMO_ENSURE(matrix.rows()==m_rows && matrix.cols()==m_cols,\
+                         "Matrix size changed since analyzePattern(), " \
+                         "or it was never called.");                    \
+            gsEigenAdaptor<T>::eigenName::factorize(matrix);            \
+            return *this;                                               \
+        }                                                               \
+        VectorT solve(const VectorT &rhs) const                         \
         {                                                               \
             return gsEigenAdaptor<T>::eigenName::solve(rhs);            \
         }                                                               \
