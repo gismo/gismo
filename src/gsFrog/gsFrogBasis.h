@@ -130,11 +130,13 @@ public:
     /// combinatorial fine->coarse map) and least-squares fitting it in the
     /// fine basis restricted to dofs with support in that neighborhood; the
     /// fitted fine global coefs are then mapped to fine local coefs via the
-    /// fine coupling map. (Defined in gsFrogBasis.hpp.)
+    /// fine coupling map. Entries with |val| <= \a dropTol * max|entry| are
+    /// dropped (solver noise). (Defined in gsFrogBasis.hpp.)
     static gsSparseMatrix<T> computeSubdivisionMatrix(
         const FrogMesh & coarseMesh, const FrogMesh & fineMesh,
         const typename FrogMesh::SubdivisionMap & map,
-        const gsFrogBasis & fineBasis, index_t quPerDir);
+        const gsFrogBasis & fineBasis, index_t quPerDir,
+        T dropTol = 1e-9);
 
 private:
     MeshConstPtr        m_mesh;
