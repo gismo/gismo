@@ -131,9 +131,9 @@ gsFrogBasis<T> gsFrogBasis<T>::degreeElevate(short_t k) const
 
 // Defined here because gsFrogBasis must be complete.
 template<class T>
-std::pair<T,T> gsFrogMesh<T>::addFitDimension(const gsFunction<T> & func,
-                                              const gsFrogBasis<T> & basis,
-                                              index_t quPerDir)
+gsVector<T> gsFrogMesh<T>::addFitDimension(const gsFunction<T> & func,
+                                           const gsFrogBasis<T> & basis,
+                                           index_t quPerDir)
 {
     GISMO_ASSERT(basis.mesh().get() == this,
                  "gsFrogMesh::addFitDimension: basis lives on a different mesh object.");
@@ -238,7 +238,11 @@ std::pair<T,T> gsFrogMesh<T>::addFitDimension(const gsFunction<T> & func,
            << " (relative: " << (l2f > 0 ? l2 / l2f : 0) << ")\n";
 
     addDims(basis.makeSpline(c));   // fitted values as one more geometry dim
-    return std::make_pair(linf, l2);
+    gsVector<T> res(3);
+    res(0) = linf;
+    res(1) = l2;
+    res(2) = (l2f > 0 ? l2 / l2f : T(0));
+    return res;
 }
 
 template<class T>

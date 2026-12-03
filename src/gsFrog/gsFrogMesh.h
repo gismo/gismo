@@ -169,12 +169,12 @@ public:
     /// physical-space L2 fit; \a func is evaluated at the physical points.
     /// If func.domainDim() > geoDim(), zero dims are appended first, so the
     /// fit becomes a later dimension. The fitted control values are appended
-    /// as one more geometry dimension. Returns {L^infty, L^2} errors
-    /// (absolute) at the quadrature points.
+    /// as one more geometry dimension. Returns a vector of size 3 with the
+    /// errors at the quadrature points: {L^infty, L^2 absolute, L^2 relative}.
     /// (Defined in gsFrogBasis.hpp.)
-    std::pair<T,T> addFitDimension(const gsFunction<T> & func,
-                                   const gsFrogBasis<T> & basis,
-                                   index_t quPerDir);
+    gsVector<T> addFitDimension(const gsFunction<T> & func,
+                                const gsFrogBasis<T> & basis,
+                                index_t quPerDir);
 
     // ---- ParaView export ----
 
