@@ -192,21 +192,29 @@ gsVector<T> gsFrogMesh<T>::addFitDimension(const gsFunction<T> & func,
     gsSparseMatrix<T> M(nD, nD);
     M.setFromTriplets(trips.begin(), trips.end());
     // tiny Tikhonov regularization: the coupling map can be rank-deficient by
-    // design (overcomplete generating systems), making M singular; a small
-    // diagonal shift keeps the consistent system solvable by CG
+    // design (overcomplete generating systems), making M singular. The shift
+    // must be small enough not to bias the (consistent) solution — a direct
+    // factorization with 1e-14*maxdiag reproduces exactly representable
+    // functions to round-off; CG is only a fallback if it fails.
     const T maxd = M.diagonal().maxCoeff();
     if (maxd > 0)
         for (index_t i = 0; i < nD; ++i)
-            M.coeffRef(i, i) += 1e-10 * maxd;
+            M.coeffRef(i, i) += 1e-14 * maxd;
 
-    // solve (CG: M can be singular but consistent for overcomplete templates)
-    gsConjugateGradient<T> solver(M);
-    gsOptionList solOpts = gsConjugateGradient<T>::defaultOptions();
-    solOpts.setReal("Tolerance", 1e-12);
-    solOpts.setInt("MaxIterations", 10000);
-    solver.setOptions(solOpts);
     gsMatrix<T> c;
-    solver.solve(rhs, c);
+    typename gsSparseSolver<T>::SimplicialLDLT slv;
+    slv.compute(M);
+    if (slv.info() == gsEigen::Success)
+        c = slv.solve(rhs);
+    else
+    {
+        gsConjugateGradient<T> solver(M);
+        gsOptionList solOpts = gsConjugateGradient<T>::defaultOptions();
+        solOpts.setReal("Tolerance", 1e-12);
+        solOpts.setInt("MaxIterations", 10000);
+        solver.setOptions(solOpts);
+        solver.solve(rhs, c);
+    }
 
     // errors at the quadrature points
     T linf = 0, l2 = 0, l2f = 0;
