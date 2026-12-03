@@ -266,10 +266,17 @@ gsSparseMatrix<T> gsFrogBasis<T>::computeSubdivisionMatrix(
     const typename FrogMesh::Vertex ev = evs[0];
     const index_t v = coarseMesh.valence(ev);
 
-    // EV neighborhoods: coarse inner 2 rings (matrix cols), fine inner 4 rings (rows)
+    // EV neighborhoods: coarse inner R rings (matrix cols), fine inner 2R rings
+    // (rows), R = template rings of the single-EV coarse mesh. Covering the full
+    // neighborhood (no interior cut at a ring boundary) keeps subdivided
+    // geometry inside the fine basis space.
+    const index_t R = coarseMesh.layoutRings();
+    GISMO_ASSERT(R > 0,
+                 "gsFrogBasis::computeSubdivisionMatrix: coarse mesh has no single-EV layout "
+                 "(use makeSingleEV); cannot determine the ring count.");
     internal::gsFrogEVMap<T> evC, evF;
-    evC.build(coarseMesh, ev, 2);
-    evF.build(fineMesh, ev, 4);
+    evC.build(coarseMesh, ev, R);
+    evF.build(fineMesh, ev, 2 * R);
     std::vector<std::array<index_t,3> > cKeys, fKeys;   // lexicographic (s,a,b) order
     for (typename std::map<std::array<index_t,3>, index_t>::iterator kv = evC.patchFace.begin();
          kv != evC.patchFace.end(); ++kv) cKeys.push_back(kv->first);
@@ -280,10 +287,10 @@ gsSparseMatrix<T> gsFrogBasis<T>::computeSubdivisionMatrix(
     std::map<index_t, index_t> cFacePos, fFacePos;  // face -> key position
     for (size_t i = 0; i < cKeys.size(); ++i) cFacePos[evC.patchFace[cKeys[i]]] = i;
     for (size_t i = 0; i < fKeys.size(); ++i) fFacePos[evF.patchFace[fKeys[i]]] = i;
-    std::set<index_t> f4;                          // fine 4-ring face set
+    std::set<index_t> f4;                          // fine 2R-ring face set
     for (size_t i = 0; i < fKeys.size(); ++i) f4.insert(evF.patchFace[fKeys[i]]);
 
-    // fine dofs with support in the 4-ring neighborhood (columns of S with a
+    // fine dofs with support in the 2R-ring neighborhood (columns of S with a
     // nonzero row on an f4 face)
     const gsSparseMatrix<T> & S = fineBasis.map();
     const index_t nD = S.cols();
@@ -294,7 +301,7 @@ gsSparseMatrix<T> gsFrogBasis<T>::computeSubdivisionMatrix(
             if (f4.count(it.row() / per) && selOf[it.col()] < 0)
             { selOf[it.col()] = static_cast<index_t>(sel.size()); sel.push_back(it.col()); }
     const index_t nSel = static_cast<index_t>(sel.size());
-    GISMO_ASSERT(nSel > 0, "gsFrogBasis::computeSubdivisionMatrix: no fine dofs in the 4-ring nbhd.");
+    GISMO_ASSERT(nSel > 0, "gsFrogBasis::computeSubdivisionMatrix: no fine dofs in the 2R-ring nbhd.");
 
     // Gauss-Legendre quadrature on the unit square (fine patch parameter domain)
     gsGaussRule<T> qu(gsVector<index_t>::Constant(2, quPerDir));
@@ -304,7 +311,7 @@ gsSparseMatrix<T> gsFrogBasis<T>::computeSubdivisionMatrix(
 
     // normal equations M x = rhs: columns of the design matrix are the fine
     // dofs (sel), rows the quadrature points; rhs columns are the coarse local
-    // Bezier basis functions of the 2-ring nbhd (patch frame)
+    // Bezier basis functions of the R-ring nbhd (patch frame)
     gsSparseEntries<T> trips;
     gsMatrix<T> rhs = gsMatrix<T>::Zero(nSel, nCols);
     gsMatrix<index_t> act;
@@ -368,7 +375,7 @@ gsSparseMatrix<T> gsFrogBasis<T>::computeSubdivisionMatrix(
                << resid.norm() / (rhs.norm() > 0 ? rhs.norm() : T(1)) << "\n";
     }
 
-    // matrix = (fine coupling map restricted to the 4-ring rows, patch frame) * X
+    // matrix = (fine coupling map restricted to the 2R-ring rows, patch frame) * X
     gsSparseEntries<T> s4t;
     for (index_t k = 0; k < S.outerSize(); ++k)
         for (typename gsSparseMatrix<T>::InnerIterator it(S, k); it; ++it)

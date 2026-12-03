@@ -845,8 +845,9 @@ std::vector<gsMatrix<T> > gsFrogMesh<T>::subdivideCoefs(const gsFrogMesh & fineM
         }
     }
 
-    // (2) EV override: inner 2 coarse rings -> inner 4 fine rings via the
-    //     subdivision matrices (rows/cols in EV-map patch frame)
+    // (2) EV override: inner cR coarse rings -> inner 2*cR fine rings via the
+    //     subdivision matrices (rows/cols in EV-map patch frame); the ring
+    //     counts are derived from the matrix dimensions
     if (!mats.empty())
     {
         const std::vector<Vertex> evs = extraordinaryVertices();
@@ -857,10 +858,17 @@ std::vector<gsMatrix<T> > gsFrogMesh<T>::subdivideCoefs(const gsFrogMesh & fineM
             GISMO_ASSERT(it != mats.end(),
                          "gsFrogMesh::subdivideCoefs: no subdivision matrix for EV valence " << v);
             const gsSparseMatrix<T> & M = it->second;
+            const index_t cR = static_cast<index_t>(std::sqrt(double(M.cols()) / (v * per)) + 0.5);
+            const index_t fR = static_cast<index_t>(std::sqrt(double(M.rows()) / (v * per)) + 0.5);
+            GISMO_ASSERT(v * cR * cR * per == M.cols() && v * fR * fR * per == M.rows() &&
+                         fR == 2 * cR,
+                         "gsFrogMesh::subdivideCoefs: subdivision matrix for valence " << v
+                         << " has size " << M.rows() << "x" << M.cols()
+                         << ", expected (v*(2cR)^2*per) x (v*cR^2*per)");
 
             internal::gsFrogEVMap<T> evC, evF;
-            evC.build(*this, evs[e], 2);
-            evF.build(fineMesh, evs[e], 4);
+            evC.build(*this, evs[e], cR);
+            evF.build(fineMesh, evs[e], fR);
             std::vector<std::array<index_t,3> > cKeys, fKeys;
             for (typename std::map<std::array<index_t,3>, index_t>::iterator kv = evC.patchFace.begin();
                  kv != evC.patchFace.end(); ++kv) cKeys.push_back(kv->first);
@@ -873,7 +881,7 @@ std::vector<gsMatrix<T> > gsFrogMesh<T>::subdivideCoefs(const gsFrogMesh & fineM
                          << " has size " << M.rows() << "x" << M.cols()
                          << ", expected " << nRows << "x" << nCols);
 
-            // columns: coarse local coefs of the 2-ring nbhd, patch frame
+            // columns: coarse local coefs of the cR-ring nbhd, patch frame
             gsMatrix<T> cvec(nCols, dim);
             for (size_t ci = 0; ci < cKeys.size(); ++ci)
             {

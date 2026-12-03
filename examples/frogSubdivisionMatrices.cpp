@@ -8,12 +8,13 @@
     fresh template basis on the refined mesh, and computes the subdivision
     matrix near the EV (see gsFrogBasis::computeSubdivisionMatrix):
 
-      rows = fine local Bezier coefs of the faces within 4 rings of the EV,
-      cols = coarse local Bezier coefs of the faces within the inner 2 rings
+      rows = fine local Bezier coefs of the faces within 2R rings of the EV,
+      cols = coarse local Bezier coefs of the faces within the inner R rings
+      (R = template rings)
              (EV-map patch ordering (s,a,b), patch frame, cp index i+(p+1)*j).
 
     Each column is obtained by sampling the corresponding coarse local Bezier
-    basis function at (q)^2 Gauss-Legendre points per fine patch of the 4-ring
+    basis function at (q)^2 Gauss-Legendre points per fine patch of the 2R-ring
     neighborhood (coarse parameter point via the combinatorial fine->coarse
     map of the subdivision) and least-squares fitting it in the fine basis
     restricted to dofs with support in that neighborhood; the fitted fine

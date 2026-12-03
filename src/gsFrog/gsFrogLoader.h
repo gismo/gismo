@@ -115,11 +115,11 @@ gsSparseMatrix<T> gsFrogBuildCouplingMap(const gsFrogMesh<T> & mesh,
 
 // ---- subdivision matrices near extraordinary vertices ----
 //
-// A subdivision matrix maps coarse LOCAL Bezier coefs of the inner 2 rings
-// around an EV to fine LOCAL Bezier coefs of the inner 4 rings of the
-// subdivided mesh (both in the EV-map patch ordering (s,a,b), lexicographic,
-// patch frame cp index i+(p+1)*j). Rows = 16*valence*(p+1)^2,
-// cols = 4*valence*(p+1)^2. They are computed once per valence/degree/system/
+// A subdivision matrix maps coarse LOCAL Bezier coefs of the inner R rings
+// (R = template rings) around an EV to fine LOCAL Bezier coefs of the inner
+// 2R rings of the subdivided mesh (both in the EV-map patch ordering (s,a,b),
+// lexicographic, patch frame cp index i+(p+1)*j). Rows = 4*valence*R^2*(p+1)^2,
+// cols = valence*R^2*(p+1)^2. They are computed once per valence/degree/system/
 // reference-configuration type (see gsFrogBasis::computeSubdivisionMatrix and
 // examples/frogSubdivisionMatrices.cpp) and stored as
 //   <dir>/subdiv-v<valence>p<degree>.xml     (dir resolved via gsFileManager)

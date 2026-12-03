@@ -224,7 +224,7 @@ public:
 
     /// Uniform subdivision of the mesh (quad_split) and of the stored
     /// geometry (if any): per face, deCasteljau subdivision outside the inner
-    /// 2 rings of each EV; inside, the per-valence subdivision matrix from
+    /// R rings of each EV; inside, the per-valence subdivision matrix from
     /// \a subdivMats is applied to the local control values (patch frame,
     /// inner 2 coarse rings -> inner 4 fine rings). If \a subdivMats is empty,
     /// plain deCasteljau is used everywhere. Degree is kept; a single-EV
