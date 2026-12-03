@@ -308,7 +308,7 @@ typename gsPatchPreconditionersCreator<T>::OpUPtr gsPatchPreconditionersCreator<
     for ( index_t i=0; i<d; ++i )
     {
         // Solve generalized eigenvalue problem
-        ges.compute(local_stiff[i], local_mass[i], gsEigen::ComputeEigenvectors);
+        ges.compute(local_stiff[i].toDense(), local_mass[i].toDense(), gsEigen::ComputeEigenvectors);
         // Q^T M Q = I, or M = Q^{-T} Q^{-1}
         // Q^T K Q = D, or K = Q^{-T} D Q^{-1}
 
