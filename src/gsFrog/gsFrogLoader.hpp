@@ -219,9 +219,10 @@ void frogRegularStencil(const gsFrogMesh<T> & mesh, index_t F, index_t i, index_
     if (uLo || uHi)
     {
         index_t ei, ej; frogEdgeCp(ku, tu, p, ei, ej);
-        add(f, ei, ej, T(0.5));
         index_t ci, cj; Face nf = cross(f, ku, tu, ci, cj);
-        add(nf, ci, cj, T(0.5));
+        // boundary edge cps are their own dofs (weight 1, added by the caller):
+        // inner stencils do not write into them
+        if (nf.is_valid()) { add(f, ei, ej, T(0.5)); add(nf, ci, cj, T(0.5)); }
     }
 
     // v-direction edge (j adjacent to south side 0 if j==1, north side 2 if j==p-1)
@@ -232,36 +233,34 @@ void frogRegularStencil(const gsFrogMesh<T> & mesh, index_t F, index_t i, index_
     if (vLo || vHi)
     {
         index_t ei, ej; frogEdgeCp(kv, tv, p, ei, ej);
-        add(f, ei, ej, T(0.5));
         index_t ci, cj; Face nf = cross(f, kv, tv, ci, cj);
-        add(nf, ci, cj, T(0.5));
+        // boundary edge cps are their own dofs (weight 1, added by the caller):
+        // inner stencils do not write into them
+        if (nf.is_valid()) { add(f, ei, ej, T(0.5)); add(nf, ci, cj, T(0.5)); }
     }
 
-    // corner (both directions adjacent to an edge)
+    // corner (both directions adjacent to an edge): distribute weight 1/m over
+    // the m faces around the corner vertex. Boundary vertices are their own
+    // dofs (added by the caller), so their corner cps are skipped here.
     if ((uLo || uHi) && (vLo || vHi))
     {
         // corner k of a face: 0:(0,0) 1:(p,0) 2:(p,p) 3:(0,p)
         const short_t kc = uHi ? (vHi ? 2 : 1) : (vHi ? 3 : 0);
-        index_t ei, ej; frogCornerCp(kc, p, ei, ej);
-        add(f, ei, ej, T(0.25));
-        index_t ci, cj;
-        // corner kc on side k sits at edge parameter 0 if kc==k, else p
-        const index_t tcu = (kc == ku) ? 0 : p;
-        const index_t tcv = (kc == kv) ? 0 : p;
-        Face wu = cross(f, ku, tcu, ci, cj); add(wu, ci, cj, T(0.25));
-        Face nv = cross(f, kv, tcv, ci, cj); add(nv, ci, cj, T(0.25));
-        // diagonal face at the corner vertex
         const Vertex v = frogCorner(mesh, f, kc);
+        if (mesh.isBoundaryVertex(v)) return;   // boundary vertex dof handles it
         const std::vector<Face> around = mesh.facesAround(v);
+        GISMO_ASSERT(!around.empty(), "frogRegularStencil: no faces around corner vertex");
+        const T wc = T(1) / T(around.size());
         for (size_t d = 0; d < around.size(); ++d)
         {
             const Face df = around[d];
-            if (df.idx() == f.idx() || df.idx() == wu.idx() || df.idx() == nv.idx()) continue;
-            // find corner k' of df at vertex v
             for (short_t k2 = 0; k2 < 4; ++k2)
                 if (frogCorner(mesh, df, k2).idx() == v.idx())
-                { frogCornerCp(k2, p, ci, cj); add(df, ci, cj, T(0.25)); break; }
-            break;
+                {
+                    index_t ci, cj; frogCornerCp(k2, p, ci, cj);
+                    add(df, ci, cj, wc);
+                    break;
+                }
         }
     }
 }
@@ -431,6 +430,56 @@ gsSparseMatrix<T> gsFrogBuildCouplingMapCore(const gsFrogMesh<T> & mesh,
                 }
                 columns.push_back(col);
             }
+    }
+
+    // (2b) boundary dofs: the inner control points of boundary edges and the
+    //      corner cps at boundary vertices are their own dofs (weight 1 on each
+    //      incident face's cp), so the basis is a partition of unity also on
+    //      the boundary. Inner stencils do not write into these cps.
+    {
+        typedef typename FrogMesh::Halfedge Halfedge;
+        typedef typename FrogMesh::Face Face;
+        for (index_t F = 0; F < nF; ++F)
+        {
+            const Face f(F);
+            for (short_t k = 0; k < 4; ++k)
+            {
+                const Halfedge h = mesh.halfedgeOfSide(f, k);
+                if (mesh.mesh().face(mesh.mesh().opposite_halfedge(h)).is_valid())
+                    continue;   // interior side
+                for (index_t t = 1; t < p; ++t)
+                {
+                    index_t ci, cj;
+                    frogEdgeCp(k, t, p, ci, cj);
+                    std::map<index_t, T> col;
+                    col[F * per + frogTensorIndex(ci, cj, p)] = T(1);
+                    columns.push_back(col);
+                }
+            }
+        }
+        // boundary vertex corner cps: one dof per boundary vertex, weight 1 on
+        // the corner cp of every incident face
+        for (typename FrogMesh::Mesh::Vertex_iterator vit = mesh.mesh().vertices_begin();
+             vit != mesh.mesh().vertices_end(); ++vit)
+        {
+            if (!mesh.isBoundaryVertex(*vit)) continue;
+            std::map<index_t, T> col;
+            const std::vector<Face> around = mesh.facesAround(*vit);
+            for (size_t d = 0; d < around.size(); ++d)
+            {
+                const Face df = around[d];
+                for (short_t k2 = 0; k2 < 4; ++k2)
+                    if (frogCorner(mesh, df, k2).idx() == vit->idx())
+                    {
+                        index_t ci, cj;
+                        frogCornerCp(k2, p, ci, cj);
+                        col[df.idx() * per + frogTensorIndex(ci, cj, p)] = T(1);
+                        break;
+                    }
+            }
+            GISMO_ASSERT(!col.empty(), "gsFrogBuildCouplingMap: empty boundary vertex dof");
+            columns.push_back(col);
+        }
     }
 
     // (3) assemble sparse map (rows = local, cols = dofs)
