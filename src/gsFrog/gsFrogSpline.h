@@ -132,6 +132,18 @@ public:
 
     gsFrogSpline degreeElevate(short_t k = 1) const;
 
+    // ---- uniform subdivision onto a subdivided mesh ----
+
+    /// Subdivide this spline onto \a fineMesh (the combinatorial subdivision of
+    /// this spline's mesh, see gsFrogMesh::subdivide) using the face map \a map
+    /// and the EV subdivision matrices \a subdivMats (same rule as
+    /// gsFrogMesh::subdivideCoefs: deCasteljau per face outside the inner 2
+    /// rings of each EV, matrix application inside).
+    /// (Defined in gsFrogLoader.hpp.)
+    gsFrogSpline subdivide(MeshConstPtr fineMesh,
+                           const typename FrogMesh::SubdivisionMap & map,
+                           const std::map<index_t, gsSparseMatrix<T> > & subdivMats) const;
+
 private:
     void check() const
     {

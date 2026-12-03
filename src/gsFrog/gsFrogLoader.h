@@ -113,6 +113,34 @@ gsSparseMatrix<T> gsFrogBuildCouplingMap(const gsFrogMesh<T> & mesh,
                                          short_t p,
                                          index_t * numTemplateDofs = nullptr);
 
+// ---- subdivision matrices near extraordinary vertices ----
+//
+// A subdivision matrix maps coarse LOCAL Bezier coefs of the inner 2 rings
+// around an EV to fine LOCAL Bezier coefs of the inner 4 rings of the
+// subdivided mesh (both in the EV-map patch ordering (s,a,b), lexicographic,
+// patch frame cp index i+(p+1)*j). Rows = 16*valence*(p+1)^2,
+// cols = 4*valence*(p+1)^2. They are computed once per valence/degree/system/
+// reference-configuration type (see gsFrogBasis::computeSubdivisionMatrix and
+// examples/frogSubdivisionMatrices.cpp) and stored as
+//   <dir>/subdiv-v<valence>p<degree>.xml     (dir resolved via gsFileManager)
+
+/// Save a subdivision matrix to \a fn as a G+Smo XML file (gsFileData).
+template<class T>
+void gsFrogSaveSubdivisionMatrix(const std::string & fn,
+                                 const gsSparseMatrix<T> & M,
+                                 index_t valence, short_t p, index_t rings);
+
+/// Load <dir>/subdiv-v<valence>p<degree>.xml (dir resolved via gsFileManager:
+/// data dir first, then as given).
+template<class T>
+gsSparseMatrix<T> gsFrogLoadSubdivisionMatrix(const std::string & dir,
+                                              index_t valence, short_t p);
+
+/// Load one subdivision matrix per EV valence present in \a mesh from \a dir.
+template<class T>
+std::map<index_t, gsSparseMatrix<T> >
+gsFrogLoadSubdivisionMatrices(const std::string & dir, const gsFrogMesh<T> & mesh);
+
 } // namespace gismo
 
 #ifndef GISMO_BUILD_LIB

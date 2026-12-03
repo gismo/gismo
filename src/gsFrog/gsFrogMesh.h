@@ -11,9 +11,13 @@
 
 #pragma once
 
+#include <array>
+#include <map>
+#include <vector>
 #include <gsMesh2/gsSurfMesh.h>
 #include <gsCore/gsBoxTopology.h>
 #include <gsCore/gsMultiPatch.h>
+#include <gsMatrix/gsSparseMatrix.h>
 #include <gsNurbs/gsKnotVector.h>
 #include <gsNurbs/gsTensorBSpline.h>
 
@@ -195,6 +199,45 @@ public:
     /// (0 if the mesh was not created by makeSingleEV)
     index_t layoutValence() const { return m_layoutValence; }
     index_t layoutRings()   const { return m_layoutRings; }
+
+    // ---- uniform subdivision (one level: each face -> 4 faces) ----
+
+    /// Map from a coarse mesh to its combinatorial subdivision (quad_split):
+    /// per old face f, entries[f][k] (k = 0..3 = old corner k) gives the
+    /// subface at that corner: its fine face index and the rotation rot such
+    /// that the subface's local control point (a,b) corresponds to the
+    /// subpatch control point frogRotate(a,b,(4-rot)%4,p) of the old patch's
+    /// deCasteljau split (subpatch at old corner k covers the parameter square
+    /// [alpha/2,(alpha+1)/2] x [beta/2,(beta+1)/2] with alpha = (k==1||k==2),
+    /// beta = (k>=2)). inv[g] = {oldFace, k, rot} is the inverse lookup.
+    struct SubdivisionMap
+    {
+        struct Entry { index_t face; short_t rot; };
+        std::vector<std::array<Entry,4> >   entries;  // [oldFace][k]
+        std::vector<std::array<index_t,3> > inv;      // [fineFace] = {oldFace, k, rot}
+    };
+
+    /// Build the old->new face map for a coarse mesh and its quad_split
+    /// subdivision (fine). (Defined in gsFrogLoader.hpp.)
+    static SubdivisionMap buildSubdivisionMap(const gsFrogMesh & coarse,
+                                              const gsFrogMesh & fine);
+
+    /// Uniform subdivision of the mesh (quad_split) and of the stored
+    /// geometry (if any): per face, deCasteljau subdivision outside the inner
+    /// 2 rings of each EV; inside, the per-valence subdivision matrix from
+    /// \a subdivMats is applied to the local control values (patch frame,
+    /// inner 2 coarse rings -> inner 4 fine rings). If \a subdivMats is empty,
+    /// plain deCasteljau is used everywhere. Degree is kept; a single-EV
+    /// layout's ring count is doubled. (Defined in gsFrogLoader.hpp.)
+    Ptr subdivide(const std::map<index_t, gsSparseMatrix<T> > & subdivMats,
+                  SubdivisionMap * mapOut = nullptr) const;
+
+    /// Subdivide per-face control grids \a coefs (on this = coarse mesh) onto
+    /// \a fineMesh using \a map and the EV subdivision matrices \a subdivMats
+    /// (same rule as subdivide). (Defined in gsFrogLoader.hpp.)
+    std::vector<gsMatrix<T> > subdivideCoefs(const gsFrogMesh & fineMesh,
+        const std::vector<gsMatrix<T> > & coefs, const SubdivisionMap & map,
+        const std::map<index_t, gsSparseMatrix<T> > & subdivMats) const;
 
     index_t nFaces() const    { return static_cast<index_t>(m_mesh.n_faces()); }
     index_t nVertices() const { return static_cast<index_t>(m_mesh.n_vertices()); }
