@@ -36,7 +36,7 @@ void gsIetiSystem<T>::addSubdomain(JumpMatrixPtr jumpMatrix, OpPtr localMatrixOp
         && localRhs.rows() == localMatrixOp->cols(),
         "gsIetiSystem::addPatch: Dimensions do not agree." );
 
-    GISMO_ASSERT( this->m_jumpMatrices.empty() || this->m_jumpMatrices[0]->rows() == jumpMatrix->rows(),
+    GISMO_ENSURE( this->m_jumpMatrices.empty() || this->m_jumpMatrices[0]->rows() == jumpMatrix->rows(),
         "gsIetiSystem::addPatch: The dimension of the given transfer matrix "
         "is incompatible to the transfer matrices given previously." );
 
