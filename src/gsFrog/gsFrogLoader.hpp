@@ -546,7 +546,7 @@ gsSparseMatrix<T> gsFrogBuildCouplingMap(const gsFrogMesh<T> & mesh,
 // the coupling-map loader uses, so that file geometry and basis functions live
 // in the same mesh-local frame.
 template<class T>
-index_t gsFrogMesh<T>::addDimsFromFile(const std::string & fn)
+index_t gsFrogMesh<T>::addDimsFromFile(const std::string & fn, index_t rings)
 {
     GISMO_ASSERT(m_layoutValence > 0 && m_layoutRings > 0,
                  "gsFrogMesh::addDimsFromFile: mesh has no single-EV layout (use makeSingleEV); "
@@ -593,7 +593,9 @@ index_t gsFrogMesh<T>::addDimsFromFile(const std::string & fn)
         GISMO_ASSERT(nParsed == 3, "gsFrogMesh::addDimsFromFile: unexpected label '"
                      << aLabel->value() << "' in " << path << " (need patch_s_a_b or surface_s_a_b).");
         const std::array<index_t,3> key = std::array<index_t,3>{index_t(si), index_t(ai), index_t(bi)};
-        GISMO_ASSERT(evmap.patchFace.find(key) != evmap.patchFace.end(),
+        const bool inMap = evmap.patchFace.find(key) != evmap.patchFace.end();
+        // with rings > 0 the file may contain patches beyond the mesh layout window
+        GISMO_ASSERT(inMap || rings > 0,
                      "gsFrogMesh::addDimsFromFile: patch " << aLabel->value()
                      << " not in the single-EV neighborhood of " << path);
 
@@ -605,12 +607,33 @@ index_t gsFrogMesh<T>::addDimsFromFile(const std::string & fn)
         if (geoDim < 0) geoDim = geo->coefs().cols();
         GISMO_ASSERT(geo->coefs().cols() == geoDim,
                      "gsFrogMesh::addDimsFromFile: inconsistent geoDim in " << path);
-        patches[key] = geo->coefs();
+        if (inMap) patches[key] = geo->coefs();
     }
     GISMO_ASSERT(!patches.empty(), "gsFrogMesh::addDimsFromFile: no patches found in " << path);
-    GISMO_ASSERT(static_cast<index_t>(patches.size()) == nFaces(),
-                 "gsFrogMesh::addDimsFromFile: file has " << patches.size()
-                 << " patches but the mesh has " << nFaces() << " faces.");
+    if (rings > 0)
+    {
+        // load only the inner window: keep patches with a,b < rings and require
+        // the whole window to be present in the file
+        GISMO_ASSERT(rings <= m_layoutRings,
+                     "gsFrogMesh::addDimsFromFile: rings=" << rings << " exceeds layoutRings=" << m_layoutRings);
+        std::map<std::array<index_t,3>, gsMatrix<T> > win;
+        for (auto & kv : patches)
+            if (kv.first[1] < rings && kv.first[2] < rings)
+                win[kv.first] = kv.second;
+        for (index_t s = 0; s < m_layoutValence; ++s)
+            for (index_t a = 0; a < rings; ++a)
+                for (index_t b = 0; b < rings; ++b)
+                    GISMO_ASSERT(win.count(std::array<index_t,3>{s, a, b}),
+                                 "gsFrogMesh::addDimsFromFile: file " << path
+                                 << " misses patch (" << s << "," << a << "," << b << ") of the window.");
+        patches.swap(win);
+    }
+    else
+    {
+        GISMO_ASSERT(static_cast<index_t>(patches.size()) == nFaces(),
+                     "gsFrogMesh::addDimsFromFile: file has " << patches.size()
+                     << " patches but the mesh has " << nFaces() << " faces.");
+    }
 
     // template frame -> mesh-local frame (same mapping as gsFrogBuildCouplingMap)
     std::vector<gsMatrix<T> > extra(nFaces(), gsMatrix<T>::Zero(per, geoDim));
@@ -644,355 +667,10 @@ gsFrogMesh<T> gsFrogMesh<T>::makeSyntheticEV(index_t valence, short_t p,
     if (refPath.empty()) refPath = gsFileManager::find(refFn);
     if (refPath.empty() && gsFileManager::fileExists(refFn)) refPath = refFn;
     GISMO_ASSERT(!refPath.empty(), "gsFrogMesh::makeSyntheticEV: cannot find " << refFn);
-    res.addDimsFromFile(refPath);
+    // load only the mesh's own layout window (the refconfig file may have more rings)
+    res.addDimsFromFile(refPath, res.layoutRings());
     return res;
 }
 
-// ---------------------------------------------------------------------
-// Uniform subdivision
-// ---------------------------------------------------------------------
-
-namespace internal
-{
-
-/// deCasteljau split of one degree-p tensor Bezier grid at the mid in both
-/// directions. nets[k] (k=0..3) = subpatch at old corner k, in the OLD face's
-/// local frame: subpatch at corner k covers the old parameter square
-/// [alpha/2,(alpha+1)/2] x [beta/2,(beta+1)/2] with alpha = (k==1||k==2),
-/// beta = (k>=2); its local cp (a,b) sits at old parameter
-/// ((alpha + a/p)/2, (beta + b/p)/2).
-template<class T>
-void frogBezierSplit(const gsMatrix<T> & coefs, short_t p, gsMatrix<T> nets[4])
-{
-    const index_t dim = coefs.cols();
-    const index_t per = (p + 1) * (p + 1);
-    // split along direction 0 (index i) for each j -> half[h], h = u-half
-    gsMatrix<T> half[2];
-    for (int h = 0; h < 2; ++h)
-    {
-        half[h].resize(per, dim);
-        for (index_t j = 0; j <= p; ++j)
-        {
-            // deCasteljau triangle of the 1D polygon c[i] = coefs.row(i + (p+1)*j):
-            // lvl[k].row(i) = b_i^k; left coefs l_i = b_0^i, right r_i = b_{p-i}^i
-            std::vector<gsMatrix<T> > lvl(p + 1, gsMatrix<T>::Zero(p + 1, dim));
-            for (index_t i = 0; i <= p; ++i) lvl[0].row(i) = coefs.row(i + (p + 1) * j);
-            for (index_t k = 1; k <= p; ++k)
-                for (index_t i = 0; i + k <= p; ++i)
-                    lvl[k].row(i) = 0.5 * (lvl[k - 1].row(i) + lvl[k - 1].row(i + 1));
-            for (index_t i = 0; i <= p; ++i)
-                half[h].row(i + (p + 1) * j) = (h == 0 ? lvl[i].row(0) : lvl[p - i].row(i));
-        }
-    }
-    // split each half along direction 1 (index j) for each i
-    for (int h = 0; h < 2; ++h)
-        for (int h2 = 0; h2 < 2; ++h2)
-        {
-            const short_t k = short_t(h ? (h2 ? 2 : 1) : (h2 ? 3 : 0)); // corner order
-            nets[k].resize(per, dim);
-            for (index_t i = 0; i <= p; ++i)
-            {
-                std::vector<gsMatrix<T> > lvl(p + 1, gsMatrix<T>::Zero(p + 1, dim));
-                for (index_t j = 0; j <= p; ++j) lvl[0].row(j) = half[h].row(i + (p + 1) * j);
-                for (index_t kk = 1; kk <= p; ++kk)
-                    for (index_t j = 0; j + kk <= p; ++j)
-                        lvl[kk].row(j) = 0.5 * (lvl[kk - 1].row(j) + lvl[kk - 1].row(j + 1));
-                for (index_t j = 0; j <= p; ++j)
-                    nets[k].row(i + (p + 1) * j) = (h2 == 0 ? lvl[j].row(0) : lvl[p - j].row(j));
-            }
-        }
-}
-
-/// continuous version of frogRotate (for parameter values a,b in [0,p])
-template<class T>
-inline void frogRotateReal(T a, T b, index_t r, T p, T & oa, T & ob)
-{
-    switch (r % 4)
-    {
-        case 0:  oa = a;     ob = b;     break;
-        case 1:  oa = p - b; ob = a;     break;
-        case 2:  oa = p - a; ob = p - b; break;
-        default: oa = b;     ob = p - a; break;
-    }
-}
-
-} // namespace internal
-
-template<class T>
-typename gsFrogMesh<T>::SubdivisionMap
-gsFrogMesh<T>::buildSubdivisionMap(const gsFrogMesh & coarse, const gsFrogMesh & fine)
-{
-    typedef typename gsFrogMesh<T>::Vertex   Vertex;
-    typedef typename gsFrogMesh<T>::Halfedge Halfedge;
-    typedef typename gsFrogMesh<T>::Edge     Edge;
-    typedef typename gsFrogMesh<T>::Face     Face;
-
-    const index_t nF = coarse.nFaces();
-    GISMO_ASSERT(fine.nFaces() == 4 * nF,
-                 "gsFrogMesh::buildSubdivisionMap: fine mesh is not a quad_split of the coarse mesh.");
-
-    SubdivisionMap map;
-    map.entries.resize(nF);
-    map.inv.assign(fine.nFaces(), std::array<index_t,3>{{index_t(-1), index_t(-1), index_t(-1)}});
-
-    // per old face: 4 corners, 4 edge midpoints, 1 face center
-    std::vector<std::array<Vertex,4> > crn(nF);
-    std::vector<std::array<Vertex,4> > mid(nF);
-    std::vector<Vertex>               ctr(nF);
-    std::map<index_t, index_t> centerOwner;   // center vertex idx -> old face idx
-    for (index_t f = 0; f < nF; ++f)
-    {
-        const Face F(f);
-        for (short_t k = 0; k < 4; ++k)
-            crn[f][k] = coarse.mesh().from_vertex(coarse.halfedgeOfSide(F, k));
-        for (short_t k = 0; k < 4; ++k)
-        {
-            const Edge e = coarse.mesh().edge(coarse.halfedgeOfSide(F, k));
-            // midpoint of e in the fine mesh: the vertex on e that is not an old corner
-            const Halfedge h0 = fine.mesh().halfedge(e, 0);
-            const Halfedge h1 = fine.mesh().halfedge(e, 1);
-            Vertex cand[4] = { fine.mesh().from_vertex(h0), fine.mesh().to_vertex(h0),
-                               fine.mesh().from_vertex(h1), fine.mesh().to_vertex(h1) };
-            Vertex m;
-            for (int c = 0; c < 4; ++c)
-                if (cand[c] != crn[f][k] && cand[c] != crn[f][(k + 1) % 4]) { m = cand[c]; break; }
-            GISMO_ASSERT(m.is_valid(), "buildSubdivisionMap: no midpoint found on edge of face " << f);
-            mid[f][k] = m;
-        }
-        // face center: the vertex of fine face f (index kept by quad_split) that is
-        // neither a corner nor an edge midpoint of the old face
-        std::set<index_t> known;
-        for (short_t k = 0; k < 4; ++k) { known.insert(crn[f][k].idx()); known.insert(mid[f][k].idx()); }
-        Vertex o;
-        for (Vertex vit : fine.mesh().vertices(Face(f)))
-            if (known.count(vit.idx()) == 0) { o = vit; break; }
-        GISMO_ASSERT(o.is_valid(), "buildSubdivisionMap: no face center found for face " << f);
-        ctr[f] = o;
-        centerOwner[o.idx()] = f;
-    }
-
-    // assign each fine face to its old face via the face-center vertex
-    for (index_t g = 0; g < fine.nFaces(); ++g)
-    {
-        const Face G(g);
-        index_t f = -1;
-        for (Vertex vit : fine.mesh().vertices(G))
-            if (centerOwner.count(vit.idx())) { f = centerOwner[vit.idx()]; break; }
-        GISMO_ASSERT(f >= 0, "buildSubdivisionMap: fine face " << g << " has no center vertex.");
-
-        Vertex v[4];
-        for (short_t j = 0; j < 4; ++j)
-            v[j] = fine.mesh().from_vertex(fine.halfedgeOfSide(G, j));
-
-        // k = old corner contained in this subface
-        short_t k = -1;
-        for (short_t kk = 0; kk < 4; ++kk)
-            for (short_t j = 0; j < 4; ++j)
-                if (v[j] == crn[f][kk]) { k = kk; break; }
-        GISMO_ASSERT(k >= 0, "buildSubdivisionMap: subface " << g << " contains no old corner.");
-
-        // subpatch corner 0 (old param (alpha/2, beta/2)) vertex:
-        // k=0 -> corner 0, k=1 -> mid of side 0, k=2 -> center, k=3 -> mid of side 3
-        const Vertex w = (k == 0 ? crn[f][0] : k == 1 ? mid[f][0] : k == 2 ? ctr[f] : mid[f][3]);
-        short_t rot = -1;
-        for (short_t j = 0; j < 4; ++j)
-            if (v[j] == w) { rot = j; break; }
-        GISMO_ASSERT(rot >= 0, "buildSubdivisionMap: no rotation found for subface " << g);
-
-        map.entries[f][k].face = g;
-        map.entries[f][k].rot  = rot;
-        map.inv[g] = std::array<index_t,3>{{f, index_t(k), index_t(rot)}};
-    }
-    for (index_t f = 0; f < nF; ++f)
-        for (short_t k = 0; k < 4; ++k)
-            GISMO_ASSERT(map.entries[f][k].face < fine.nFaces(),
-                         "buildSubdivisionMap: old face " << f << " misses subface at corner " << k);
-    return map;
-}
-
-template<class T>
-std::vector<gsMatrix<T> > gsFrogMesh<T>::subdivideCoefs(const gsFrogMesh & fineMesh,
-    const std::vector<gsMatrix<T> > & coefs, const SubdivisionMap & map,
-    const std::map<index_t, gsMatrix<T> > & mats) const
-{
-    typedef typename gsFrogMesh<T>::Vertex Vertex;
-    const short_t p = m_degree;
-    const index_t per = (p + 1) * (p + 1);
-    const index_t nF  = nFaces();
-    GISMO_ASSERT(static_cast<index_t>(coefs.size()) == nF &&
-                 static_cast<index_t>(map.entries.size()) == nF &&
-                 fineMesh.nFaces() == 4 * nF && fineMesh.degree() == p,
-                 "gsFrogMesh::subdivideCoefs: inconsistent mesh/coefs/map.");
-    const index_t dim = coefs[0].cols();
-
-    // (1) plain deCasteljau per face, everywhere
-    std::vector<gsMatrix<T> > fine(fineMesh.nFaces(), gsMatrix<T>::Zero(per, dim));
-    gsMatrix<T> nets[4];
-    for (index_t f = 0; f < nF; ++f)
-    {
-        internal::frogBezierSplit(coefs[f], p, nets);
-        for (short_t k = 0; k < 4; ++k)
-        {
-            const index_t g = map.entries[f][k].face;
-            const index_t r = map.entries[f][k].rot;
-            for (index_t a = 0; a <= p; ++a)
-                for (index_t b = 0; b <= p; ++b)
-                {
-                    index_t a2, b2;
-                    frogRotate(a, b, (4 - r) % 4, p, a2, b2);
-                    fine[g].row(frogTensorIndex(a, b, p)) = nets[k].row(frogTensorIndex(a2, b2, p));
-                }
-        }
-    }
-
-    // (2) EV override: inner cR coarse rings -> inner 2*cR fine rings via the
-    //     subdivision matrices (rows/cols in EV-map patch frame); the ring
-    //     counts are derived from the matrix dimensions
-    if (!mats.empty())
-    {
-        const std::vector<Vertex> evs = extraordinaryVertices();
-        for (size_t e = 0; e < evs.size(); ++e)
-        {
-            const index_t v = valence(evs[e]);
-            typename std::map<index_t, gsMatrix<T> >::const_iterator it = mats.find(v);
-            GISMO_ASSERT(it != mats.end(),
-                         "gsFrogMesh::subdivideCoefs: no subdivision matrix for EV valence " << v);
-            const gsMatrix<T> & M = it->second;
-            const index_t cR = static_cast<index_t>(std::sqrt(double(M.cols()) / (v * per)) + 0.5);
-            const index_t fR = static_cast<index_t>(std::sqrt(double(M.rows()) / (v * per)) + 0.5);
-            GISMO_ASSERT(v * cR * cR * per == M.cols() && v * fR * fR * per == M.rows() &&
-                         fR == 2 * cR,
-                         "gsFrogMesh::subdivideCoefs: subdivision matrix for valence " << v
-                         << " has size " << M.rows() << "x" << M.cols()
-                         << ", expected (v*(2cR)^2*per) x (v*cR^2*per)");
-
-            internal::gsFrogEVMap<T> evC, evF;
-            evC.build(*this, evs[e], cR);
-            evF.build(fineMesh, evs[e], fR);
-            std::vector<std::array<index_t,3> > cKeys, fKeys;
-            for (typename std::map<std::array<index_t,3>, index_t>::iterator kv = evC.patchFace.begin();
-                 kv != evC.patchFace.end(); ++kv) cKeys.push_back(kv->first);
-            for (typename std::map<std::array<index_t,3>, index_t>::iterator kv = evF.patchFace.begin();
-                 kv != evF.patchFace.end(); ++kv) fKeys.push_back(kv->first);
-            const index_t nCols = cKeys.size() * per;
-            const index_t nRows = fKeys.size() * per;
-            GISMO_ASSERT(M.rows() == nRows && M.cols() == nCols,
-                         "gsFrogMesh::subdivideCoefs: subdivision matrix for valence " << v
-                         << " has size " << M.rows() << "x" << M.cols()
-                         << ", expected " << nRows << "x" << nCols);
-
-            // columns: coarse local coefs of the cR-ring nbhd, patch frame
-            gsMatrix<T> cvec(nCols, dim);
-            for (size_t ci = 0; ci < cKeys.size(); ++ci)
-            {
-                const index_t face = evC.patchFace[cKeys[ci]];
-                const index_t r = evC.faceRot[face];
-                for (index_t i = 0; i <= p; ++i)
-                    for (index_t j = 0; j <= p; ++j)
-                    {
-                        index_t i2, j2;
-                        frogTemplateToLocal(i, j, r, p, i2, j2); // patch (i,j) -> local (i2,j2)
-                        cvec.row(ci * per + frogTensorIndex(i, j, p)) =
-                            coefs[face].row(frogTensorIndex(i2, j2, p));
-                    }
-            }
-            const gsMatrix<T> fvec = M * cvec;
-            for (size_t fi = 0; fi < fKeys.size(); ++fi)
-            {
-                const index_t face = evF.patchFace[fKeys[fi]];
-                const index_t r = evF.faceRot[face];
-                for (index_t i = 0; i <= p; ++i)
-                    for (index_t j = 0; j <= p; ++j)
-                    {
-                        index_t i2, j2;
-                        frogTemplateToLocal(i, j, r, p, i2, j2);
-                        fine[face].row(frogTensorIndex(i2, j2, p)) =
-                            fvec.row(fi * per + frogTensorIndex(i, j, p));
-                    }
-            }
-        }
-    }
-    return fine;
-}
-
-template<class T>
-typename gsFrogMesh<T>::Ptr
-gsFrogMesh<T>::subdivide(const std::map<index_t, gsMatrix<T> > & mats,
-                         SubdivisionMap * mapOut) const
-{
-    Mesh fineMesh = m_mesh;
-    fineMesh.quad_split();
-    Ptr res(new gsFrogMesh(fineMesh, m_degree));
-    res->m_layoutValence = m_layoutValence;
-    res->m_layoutRings   = 2 * m_layoutRings;
-    SubdivisionMap map = buildSubdivisionMap(*this, *res);
-    if (!m_coefs.empty())
-        res->setCoefs(subdivideCoefs(*res, m_coefs, map, mats));
-    if (mapOut) *mapOut = map;
-    return res;
-}
-
-template<class T>
-gsFrogSpline<T> gsFrogSpline<T>::subdivide(MeshConstPtr fineMesh,
-    const typename FrogMesh::SubdivisionMap & map,
-    const std::map<index_t, gsMatrix<T> > & mats) const
-{
-    GISMO_ASSERT(fineMesh && m_mesh && fineMesh->degree() == m_mesh->degree() &&
-                 fineMesh->nFaces() == 4 * m_mesh->nFaces(),
-                 "gsFrogSpline::subdivide: fineMesh is not the subdivision of this spline's mesh.");
-    gsFrogSpline res(fineMesh, m_dim);
-    res.m_coefs = m_mesh->subdivideCoefs(*fineMesh, m_coefs, map, mats);
-    return res;
-}
-
-// ---- subdivision matrix files ----
-
-template<class T>
-void gsFrogSaveSubdivisionMatrix(const std::string & fn,
-                                 const gsMatrix<T> & M,
-                                 index_t valence, short_t p, index_t rings)
-{
-    gsFileData<T> data;
-    data.setFloatPrecision(17);
-    data.addString("valence = " + std::to_string(valence), "valence");
-    data.addString("degree = " + std::to_string(p), "degree");
-    data.addString("rings = " + std::to_string(rings), "rings");
-    data.add(M);
-    data.save(fn, true);   // compressed: writes <fn>.gz
-}
-
-template<class T>
-gsMatrix<T> gsFrogLoadSubdivisionMatrix(const std::string & dir,
-                                        index_t valence, short_t p)
-{
-    const std::string base = dir + "/subdiv-v" + std::to_string(valence) + "p"
-                           + std::to_string(p) + ".xml";
-    std::string path = gsFileManager::findInDataDir(base + ".gz");
-    if (path.empty()) path = gsFileManager::find(base + ".gz");
-    if (path.empty() && gsFileManager::fileExists(base + ".gz")) path = base + ".gz";
-    if (path.empty()) path = gsFileManager::findInDataDir(base);
-    if (path.empty()) path = gsFileManager::find(base);
-    if (path.empty() && gsFileManager::fileExists(base)) path = base;
-    GISMO_ASSERT(!path.empty(), "gsFrogLoadSubdivisionMatrix: cannot find " << base << "[.gz]");
-    gsFileData<T> data(path);
-    memory::unique_ptr<gsMatrix<T> > M = data.template getFirst<gsMatrix<T> >();
-    GISMO_ASSERT(M, "gsFrogLoadSubdivisionMatrix: no Matrix node in " << path);
-    return *M;
-}
-
-template<class T>
-std::map<index_t, gsMatrix<T> >
-gsFrogLoadSubdivisionMatrices(const std::string & dir, const gsFrogMesh<T> & mesh)
-{
-    std::map<index_t, gsMatrix<T> > res;
-    const std::vector<typename gsFrogMesh<T>::Vertex> evs = mesh.extraordinaryVertices();
-    for (size_t e = 0; e < evs.size(); ++e)
-    {
-        const index_t v = mesh.valence(evs[e]);
-        if (res.find(v) == res.end())
-            res[v] = gsFrogLoadSubdivisionMatrix<T>(dir, v, mesh.degree());
-    }
-    return res;
-}
 
 } // namespace gismo

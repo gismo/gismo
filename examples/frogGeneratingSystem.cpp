@@ -43,10 +43,10 @@
                      gsFileManager). If given, it supersedes --valence
                      and provides the geometry (no refconfig).(default: none)
     -d, --frogDir    Frog directory containing full-v<valence>p<degree>.xml
-                     (resolved via gsFileManager).    (default: frog/systems/lagrange)
+                     (resolved via gsFileManager).    (default: frog/systems/bubble)
     -r, --refDir     Reference-configuration directory containing
                      refconfig-v<valence>p<degree>.xml (synthetic mesh only).
-                                                              (default: frog/reference-configurations/typeA)
+                                                              (default: frog/reference-configurations)
     -o, --output     Output folder; a subfolder named after the
                      frog directory is created inside it.         (default: output)
     -c, --controlNet Also export the control net of every patch for every
@@ -74,8 +74,8 @@ int main(int argc, char* argv[])
     index_t valence = 3;
     index_t degree  = 4;
     std::string meshFile("");
-    std::string frogDir("frog/systems/lagrange");
-    std::string refDir ("frog/reference-configurations/typeA");
+    std::string frogDir("frog/systems/bubble");
+    std::string refDir ("frog/reference-configurations");
     std::string output ("output");
     bool controlNet = false;
     bool allAtOnce  = false;

@@ -18,24 +18,14 @@
     the geometry map; see gsFrogMesh::addFitDimension). If the function uses
     more variables than the mesh has dimensions, zero dims are appended
     first, so the fit becomes a later dimension. The fitted control values
-    are appended as one more geometry dimension.
+    are appended as one more geometry dimension. The errors {L^infty, L^2
+    absolute, L^2 relative} are printed.
 
-    With -l/--levels (default 3; 0 = no subdivision) the program iterates:
-    fit on the current mesh, export that level as one ParaView timestep
-    (time value = level), remove the fitted dim again, subdivide the mesh
-    once (gsFrogMesh::subdivide with the subdivision matrices from
-    -s/--subdivDir near EVs, deCasteljau elsewhere), and fit again on the
-    refined mesh with a freshly built basis. So the collection has levels+1
-    timesteps, one per level. The errors {L^infty, L^2 absolute, L^2 relative}
-    of every level are printed and written to a CSV table fit-<base>.csv
-    (columns level,faces,dofs,Linf,L2,L2rel) next to the .pvd.
-
-    Output layout: <output>/<frogDirName>/fit-<base>.pvd
-    (plus one .vts per patch per timestep) and fit-<base>.csv, where <base> is
-    full-v<valence>p<degree> for the synthetic mesh and
-    mesh-<meshFileBasename>-p<degree> for a mesh file.
+    Output layout: <output>/<frogDirName>/fit-<base>.pvd (one timestep, plus
+    one .vts per patch), where <base> is full-v<valence>p<degree> for the
+    synthetic mesh and mesh-<meshFileBasename>-p<degree> for a mesh file.
     With --controlNet, a second collection fit-<base>_cnet.pvd with the
-    control nets (one set per timestep) is written.
+    control nets is written.
 
     Command line parameters (see also --help):
     \code
@@ -47,22 +37,17 @@
                      gsFileManager). If given, it supersedes --valence
                      and provides the geometry (no refconfig).(default: none)
     -d, --frogDir    Frog directory containing full-v<valence>p<degree>.xml
-                     (resolved via gsFileManager).    (default: frog/systems/lagrange)
+                     (resolved via gsFileManager).    (default: frog/systems/bubble)
     -r, --refDir     Reference-configuration directory containing
                      refconfig-v<valence>p<degree>.xml (synthetic mesh only).
-                                                              (default: frog/reference-configurations/typeA)
+                                                              (default: frog/reference-configurations)
     -f, --function   Target function as a string in x/y/z, e.g. "sin(x)*cos(y)".
                                                               (default: sin(x)*cos(y))
     -q, --quadPoints Gauss-Legendre quadrature points per direction per patch.
                                                               (default: 2p+1)
-    -l, --levels     Number of fit-subdivide iterations; 0 = fit only, no
-                     subdivision.                               (default: 3)
-    -s, --subdivDir  Directory with the subdivision matrices
-                     subdiv-v<valence>p<degree>.xml (default:
-                     frog/subdivision/<frogDir name>/<refDir name>)
     -o, --output     Output folder; a subfolder named after the
                      frog directory is created inside it.         (default: output)
-    -c, --controlNet Also export the control net of each patch into a separate
+    -c, --controlNet Also export the control net (control point grid) of each patch into a separate
                      .pvd collection.                             (default: off)
     \endcode
 
@@ -74,9 +59,6 @@
 */
 
 #include <iostream>
-#include <fstream>
-#include <sstream>
-#include <iomanip>
 #include <string>
 #include <gismo.h>
 
@@ -87,16 +69,14 @@ int main(int argc, char* argv[])
     index_t valence = 3;
     index_t degree  = 4;
     std::string meshFile("");
-    std::string frogDir("frog/systems/lagrange");
-    std::string refDir ("frog/reference-configurations/typeA");
+    std::string frogDir("frog/systems/bubble");
+    std::string refDir ("frog/reference-configurations");
     std::string funcStr("sin(x)*cos(y)");
     index_t quadPoints = -1;   // -1 = default 2p+1
-    index_t levels  = 3;
-    std::string subdivDir("");
     std::string output ("output");
     bool controlNet = false;
 
-    gsCmdLine cmd("Fit a function in a FROG basis on a FROG mesh (optionally with subdivision levels) and export to ParaView.");
+    gsCmdLine cmd("Fit a function in a FROG basis on a FROG mesh and export to ParaView.");
     cmd.addInt   ("v", "valence", "Valence of the extraordinary vertex for the synthetic single-EV mesh", valence);
     cmd.addInt   ("p", "degree",  "Degree of the Bezier patches (equal in both tensor directions)", degree);
     cmd.addString("m", "mesh",    "Mesh file (.xml/.off/.obj/.stl); if given, it supersedes --valence and provides the geometry", meshFile);
@@ -104,17 +84,12 @@ int main(int argc, char* argv[])
     cmd.addString("r", "refDir",  "Reference-configuration directory containing refconfig-v<valence>p<degree>.xml (synthetic mesh only)", refDir);
     cmd.addString("f", "function", "Target function as a string in x/y/z, e.g. \"sin(x)*cos(y)\"", funcStr);
     cmd.addInt   ("q", "quadPoints", "Gauss-Legendre quadrature points per direction per patch (default: 2p+1)", quadPoints);
-    cmd.addInt   ("l", "levels",  "Number of fit-subdivide iterations (0 = fit only, no subdivision)", levels);
-    cmd.addString("s", "subdivDir", "Directory with subdivision matrices subdiv-v<valence>p<degree>.xml (default: frog/subdivision/<frogDir name>/<refDir name>)", subdivDir);
     cmd.addString("o", "output",  "Output folder; a subfolder named after the frog directory is created inside it", output);
     cmd.addSwitch("c", "controlNet", "Additionally export the control net (control point grid) of each patch", controlNet);
     try { cmd.getValues(argc, argv); } catch (int rv) { return rv; }
 
     const short_t p = static_cast<short_t>(degree);
     if (quadPoints < 0) quadPoints = 2 * degree + 1;
-    if (subdivDir.empty())
-        subdivDir = "frog/subdivision/" + gsFileManager::getFilename(frogDir)
-                  + "/" + gsFileManager::getFilename(refDir);
 
     // (1) create the mesh
     gsFrogMesh<real_t>::Ptr mesh;
@@ -138,10 +113,19 @@ int main(int argc, char* argv[])
     short_t fdim = mesh->geoDim() < 3 && funcStr.find('z') != std::string::npos ? 3 : mesh->geoDim();
     gsFunctionExpr<real_t> func(funcStr, fdim);
     gsInfo << "Fitting \"" << funcStr << "\" (domainDim=" << func.domainDim()
-           << ", " << quadPoints << " Gauss points per direction per patch, levels="
-           << levels << ")\n";
+           << ", " << quadPoints << " Gauss points per direction per patch)\n";
 
-    // (3) output folder + collections
+    // (3) basis
+    gsFrogBasis<real_t> basis;
+    basis.loadFromTemplate(mesh, frogDir, p);
+    gsInfo << "Basis: " << basis.size() << " dofs (" << basis.numTemplateFunctions()
+           << " template functions)\n";
+
+    // (4) fit and export
+    const gsVector<real_t> err = mesh->addFitDimension(func, basis, quadPoints);
+    gsInfo << "L^infty error = " << err(0) << "\n"
+           << "L^2     error = " << err(1) << " (absolute, relative " << err(2) << ")\n";
+
     gsFileManager::mkdir(output);
     const std::string outDir  = output + "/" + gsFileManager::getFilename(frogDir);
     gsFileManager::mkdir(outDir);
@@ -157,50 +141,12 @@ int main(int argc, char* argv[])
             new gsParaviewCollection<real_t>(outDir + "/" + netBase + ".pvd"));
     }
 
-    // (4) iterate: fit -> timestep -> drop fit dim -> subdivide -> fit again
-    std::ostringstream csv;
-    csv << std::setprecision(16);
-    csv << "level,faces,dofs,Linf,L2,L2rel\n";
-    for (index_t level = 0; level <= static_cast<index_t>(levels); ++level)
-    {
-        gsFrogBasis<real_t> basis;
-        basis.loadFromTemplate(mesh, frogDir, p);
-        gsInfo << "Level " << level << ": faces=" << mesh->nFaces() << ", basis "
-               << basis.size() << " dofs (" << basis.numTemplateFunctions()
-               << " template functions)\n";
-
-        const index_t g0 = mesh->geoDim();
-        const gsVector<real_t> err = mesh->addFitDimension(func, basis, quadPoints);
-        gsInfo << "  L^infty error = " << err(0) << "\n"
-               << "  L^2     error = " << err(1) << " (absolute, relative " << err(2) << ")\n";
-        csv << level << "," << mesh->nFaces() << "," << basis.size() << ","
-            << err(0) << "," << err(1) << "," << err(2) << "\n";
-
-        // one timestep per level (fit is the last geometry dim -> scalar field)
-        mesh->addParaviewTimeStep(pc, static_cast<real_t>(level), pcNet.get(),
-                                  netDir, netBase + "_t" + std::to_string(level));
-        mesh->dropDims(mesh->geoDim() - g0);   // remove this level's fit dim again
-
-        if (level < static_cast<index_t>(levels))
-        {
-            std::map<index_t, gsMatrix<real_t> > mats =
-                gsFrogLoadSubdivisionMatrices<real_t>(subdivDir, *mesh);
-            mesh = mesh->subdivide(mats);
-            gsInfo << "  subdivided: faces=" << mesh->nFaces() << "\n";
-        }
-    }
+    // one timestep (the fit is the last geometry dim -> scalar field)
+    mesh->addParaviewTimeStep(pc, 0, pcNet.get(), netDir, netBase);
     pc.save();
     if (pcNet) pcNet->save();
 
-    // (5) CSV table next to the paraview output
-    const std::string csvFn = outDir + "/fit-" + base + ".csv";
-    std::ofstream csvFile(csvFn.c_str());
-    GISMO_ASSERT(csvFile.good(), "frogFitting: cannot write " << csvFn);
-    csvFile << csv.str();
-    csvFile.close();
-
-    gsInfo << "Wrote " << collFn << " (" << (levels + 1) << " timesteps, one per level)"
-           << " and " << csvFn << "\n";
+    gsInfo << "Wrote " << collFn << " (1 timestep)\n";
     if (pcNet) gsInfo << "Wrote " << outDir << "/" << netBase << ".pvd\n";
 
     return EXIT_SUCCESS;

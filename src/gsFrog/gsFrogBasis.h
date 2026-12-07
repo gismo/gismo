@@ -116,28 +116,6 @@ public:
     /// operators (basis functions are unchanged as functions).
     gsFrogBasis degreeElevate(short_t k = 1) const;
 
-    /// Compute the EV subdivision matrix for a single-EV coarse mesh (R =
-    /// layoutRings, e.g. from makeSingleEV) and its combinatorial subdivision
-    /// \a fineMesh (face map \a map), using the fine basis \a fineBasis
-    /// (loadFromTemplate on \a fineMesh). Returns the (dense, highly
-    /// rectangular) local-to-local matrix with
-    ///   rows = fine local Bezier coefs of the faces within 2R rings of the EV,
-    ///   cols = coarse local Bezier coefs of the faces within the inner R rings,
-    /// both in the EV-map patch ordering (s,a,b) (lexicographic) and patch
-    /// frame (cp (0,0) toward the EV), cp index i + (p+1)*j.
-    /// Each column is computed by sampling the corresponding coarse local
-    /// Bezier basis function at (\a quPerDir)^2 Gauss-Legendre points per fine
-    /// patch of the 2R-ring neighborhood (coarse parameter point via the
-    /// combinatorial fine->coarse map) and least-squares fitting it in the
-    /// fine basis restricted to dofs with support in that neighborhood; the
-    /// fitted fine global coefs are then mapped to fine local coefs via the
-    /// fine coupling map. No entries are dropped (the matrix is stored dense).
-    /// (Defined in gsFrogBasis.hpp.)
-    static gsMatrix<T> computeSubdivisionMatrix(
-        const FrogMesh & coarseMesh, const FrogMesh & fineMesh,
-        const typename FrogMesh::SubdivisionMap & map,
-        const gsFrogBasis & fineBasis, index_t quPerDir);
-
 private:
     MeshConstPtr        m_mesh;
     gsSparseMatrix<T>   m_map;      // coupling map S

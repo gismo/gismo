@@ -31,10 +31,7 @@ namespace gismo
         const gsFrogMesh<real_t> &, const std::map<index_t, gsFrogTemplate<real_t> > &,
         short_t, index_t *);
 
-    template GISMO_EXPORT void gsFrogSaveSubdivisionMatrix<real_t>(
-        const std::string &, const gsMatrix<real_t> &, index_t, short_t, index_t);
-    template GISMO_EXPORT gsMatrix<real_t> gsFrogLoadSubdivisionMatrix<real_t>(
-        const std::string &, index_t, short_t);
-    template GISMO_EXPORT std::map<index_t, gsMatrix<real_t> > gsFrogLoadSubdivisionMatrices<real_t>(
-        const std::string &, const gsFrogMesh<real_t> &);
+
+
+
 }
