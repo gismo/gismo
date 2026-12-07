@@ -308,7 +308,7 @@ int main(int argc, char *argv[])
                 real_t Minvalue     = *std::max_element(eltErrs.begin(), eltErrs.end());
                 for(size_t i=0; i<eltErrs.size(); ++i)
                 {
-                    if (elMarked[i] == true and Minvalue > eltErrs[i]) // Avoid numerical issues
+                    if (elMarked[i] == true && Minvalue > eltErrs[i]) // Avoid numerical issues
                     {
                         Minvalue = eltErrs[i];
                     }
