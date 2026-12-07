@@ -111,6 +111,14 @@ public:
     /// Global dof vector -> scalar FROG spline (S applied, split per face)
     gsFrogSpline<T> makeSpline(const gsVector<T> & globalCoefs) const;
 
+    /// Inverse-direction projection: least-squares global coefs of a spline
+    /// given by its local (per-face Bezier) coefficients \a s, i.e. solve
+    /// S^T S c = S^T local with a 1e-14*maxdiag Tikhonov shift (the coupling
+    /// map can be rank-deficient by design for overcomplete generating
+    /// systems; the coef vector is then non-unique, the function is not).
+    /// (Defined in gsFrogBasis.hpp.)
+    gsVector<T> projectToGlobal(const gsFrogSpline<T> & s) const;
+
     /// Whole-mesh degree elevation p -> p+k: the Bezier multi-basis is
     /// elevated and S is composed with the block-diagonal per-face elevation
     /// operators (basis functions are unchanged as functions).

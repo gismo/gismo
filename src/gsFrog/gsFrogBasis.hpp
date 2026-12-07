@@ -100,6 +100,44 @@ gsFrogSpline<T> gsFrogBasis<T>::makeSpline(const gsVector<T> & globalCoefs) cons
 }
 
 template<class T>
+gsVector<T> gsFrogBasis<T>::projectToGlobal(const gsFrogSpline<T> & s) const
+{
+    GISMO_ASSERT(s.mesh().get() == m_mesh.get(),
+                 "gsFrogBasis::projectToGlobal: spline lives on a different mesh object.");
+    GISMO_ASSERT(s.coefs().size() == m_mesh->nFaces() && s.dim() == 1,
+                 "gsFrogBasis::projectToGlobal: need one scalar coef per face.");
+    const index_t per = (m_mesh->degree() + 1) * (m_mesh->degree() + 1);
+    gsVector<T> local(m_mesh->nFaces() * per);
+    index_t off = 0;
+    for (index_t f = 0; f < m_mesh->nFaces(); ++f, off += per)
+        for (index_t l = 0; l < per; ++l)
+            local(off + l) = s.coefs(f)(l, 0);
+    // normal equations S^T S c = S^T local (same Tikhonov shift as the fit)
+    gsSparseMatrix<T> M = m_map.transpose() * m_map;
+    const T maxd = M.diagonal().maxCoeff();
+    if (maxd > 0)
+        for (index_t i = 0; i < M.outerSize(); ++i)
+            for (typename gsSparseMatrix<T>::InnerIterator it(M, i); it; ++it)
+                if (it.row() == it.col()) it.valueRef() += 1e-14 * maxd;
+    gsVector<T> rhs = m_map.transpose() * local;   // non-const: the solvers take it by ref
+    typename gsSparseSolver<T>::SimplicialLDLT slv;
+    slv.compute(M);
+    gsMatrix<T> c;   // solver VectorType is a dynamic matrix
+    if (slv.info() == gsEigen::Success)
+        c = slv.solve(rhs);
+    else
+    {
+        gsConjugateGradient<T> solver(M);
+        gsOptionList solOpts = gsConjugateGradient<T>::defaultOptions();
+        solOpts.setReal("Tolerance", 1e-12);
+        solOpts.setInt("MaxIterations", 10000);
+        solver.setOptions(solOpts);
+        solver.solve(rhs, c);
+    }
+    return c;
+}
+
+template<class T>
 gsFrogBasis<T> gsFrogBasis<T>::degreeElevate(short_t k) const
 {
     typename FrogMesh::Ptr emesh = m_mesh->degreeElevated(k);
@@ -131,9 +169,10 @@ gsFrogBasis<T> gsFrogBasis<T>::degreeElevate(short_t k) const
 
 // Defined here because gsFrogBasis must be complete.
 template<class T>
-gsVector<T> gsFrogMesh<T>::addFitDimension(const gsFunction<T> & func,
-                                           const gsFrogBasis<T> & basis,
-                                           index_t quPerDir)
+typename gsFrogMesh<T>::FitResult
+gsFrogMesh<T>::addFitDimension(const gsFunction<T> & func,
+                               const gsFrogBasis<T> & basis,
+                               index_t quPerDir)
 {
     GISMO_ASSERT(basis.mesh().get() == this,
                  "gsFrogMesh::addFitDimension: basis lives on a different mesh object.");
@@ -246,10 +285,11 @@ gsVector<T> gsFrogMesh<T>::addFitDimension(const gsFunction<T> & func,
            << " (relative: " << (l2f > 0 ? l2 / l2f : 0) << ")\n";
 
     addDims(basis.makeSpline(c));   // fitted values as one more geometry dim
-    gsVector<T> res(3);
-    res(0) = linf;
-    res(1) = l2;
-    res(2) = (l2f > 0 ? l2 / l2f : T(0));
+    FitResult res;
+    res.linf  = linf;
+    res.l2    = l2;
+    res.l2rel = (l2f > 0 ? l2 / l2f : T(0));
+    res.coefs = c;
     return res;
 }
 

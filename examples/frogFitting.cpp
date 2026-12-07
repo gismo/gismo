@@ -37,18 +37,16 @@
                      gsFileManager). If given, it supersedes --valence
                      and provides the geometry (no refconfig).(default: none)
     -d, --frogDir    Frog directory containing full-v<valence>p<degree>.xml
-                     (resolved via gsFileManager).    (default: frog/systems/bubble)
-    -r, --refDir     Reference-configuration directory containing
-                     refconfig-v<valence>p<degree>.xml (synthetic mesh only).
-                                                              (default: frog/reference-configurations)
-    -f, --function   Target function as a string in x/y/z, e.g. "sin(x)*cos(y)".
-                                                              (default: sin(x)*cos(y))
-    -q, --quadPoints Gauss-Legendre quadrature points per direction per patch.
-                                                              (default: 2p+1)
-    -o, --output     Output folder; a subfolder named after the
-                     frog directory is created inside it.         (default: output)
-    -c, --controlNet Also export the control net (control point grid) of each patch into a separate
-                     .pvd collection.                             (default: off)
+                     (resolved via gsFileManager).    (default:
+   frog/systems/bubble) -r, --refDir     Reference-configuration directory
+   containing refconfig-v<valence>p<degree>.xml (synthetic mesh only). (default:
+   frog/reference-configurations) -f, --function   Target function as a string
+   in x/y/z, e.g. "sin(x)*cos(y)". (default: sin(x)*cos(y)) -q, --quadPoints
+   Gauss-Legendre quadrature points per direction per patch. (default: 2p+1) -o,
+   --output     Output folder; a subfolder named after the frog directory is
+   created inside it.         (default: output) -c, --controlNet Also export the
+   control net (control point grid) of each patch into a separate .pvd
+   collection.                             (default: off)
     \endcode
 
     This file is part of the G+Smo library.
@@ -58,38 +56,73 @@
     file, You can obtain one at http://mozilla.org/MPL/2.0/.
 */
 
+#include <gismo.h>
 #include <iostream>
 #include <string>
-#include <gismo.h>
 
 using namespace gismo;
 
 int main(int argc, char* argv[])
 {
     index_t valence = 3;
-    index_t degree  = 4;
+    index_t degree = 4;
     std::string meshFile("");
     std::string frogDir("frog/systems/bubble");
-    std::string refDir ("frog/reference-configurations");
+    std::string refDir("frog/reference-configurations");
     std::string funcStr("sin(x)*cos(y)");
-    index_t quadPoints = -1;   // -1 = default 2p+1
-    std::string output ("output");
+    index_t quadPoints = -1; // -1 = default 2p+1
+    std::string output("output");
     bool controlNet = false;
 
-    gsCmdLine cmd("Fit a function in a FROG basis on a FROG mesh and export to ParaView.");
-    cmd.addInt   ("v", "valence", "Valence of the extraordinary vertex for the synthetic single-EV mesh", valence);
-    cmd.addInt   ("p", "degree",  "Degree of the Bezier patches (equal in both tensor directions)", degree);
-    cmd.addString("m", "mesh",    "Mesh file (.xml/.off/.obj/.stl); if given, it supersedes --valence and provides the geometry", meshFile);
-    cmd.addString("d", "frogDir", "Frog directory containing full-v<valence>p<degree>.xml (resolved via gsFileManager)", frogDir);
-    cmd.addString("r", "refDir",  "Reference-configuration directory containing refconfig-v<valence>p<degree>.xml (synthetic mesh only)", refDir);
-    cmd.addString("f", "function", "Target function as a string in x/y/z, e.g. \"sin(x)*cos(y)\"", funcStr);
-    cmd.addInt   ("q", "quadPoints", "Gauss-Legendre quadrature points per direction per patch (default: 2p+1)", quadPoints);
-    cmd.addString("o", "output",  "Output folder; a subfolder named after the frog directory is created inside it", output);
-    cmd.addSwitch("c", "controlNet", "Additionally export the control net (control point grid) of each patch", controlNet);
-    try { cmd.getValues(argc, argv); } catch (int rv) { return rv; }
+    gsCmdLine cmd("Fit a function in a FROG basis on a FROG mesh and export to "
+                  "ParaView.");
+    cmd.addInt(
+        "v", "valence",
+        "Valence of the extraordinary vertex for the synthetic single-EV mesh",
+        valence);
+    cmd.addInt("p", "degree",
+               "Degree of the Bezier patches (equal in both tensor directions)",
+               degree);
+    cmd.addString("m", "mesh",
+                  "Mesh file (.xml/.off/.obj/.stl); if given, it supersedes "
+                  "--valence and provides the geometry",
+                  meshFile);
+    cmd.addString("d", "frogDir",
+                  "Frog directory containing full-v<valence>p<degree>.xml "
+                  "(resolved via gsFileManager)",
+                  frogDir);
+    cmd.addString("r", "refDir",
+                  "Reference-configuration directory containing "
+                  "refconfig-v<valence>p<degree>.xml (synthetic mesh only)",
+                  refDir);
+    cmd.addString(
+        "f", "function",
+        "Target function as a string in x/y/z, e.g. \"sin(x)*cos(y)\"",
+        funcStr);
+    cmd.addInt("q", "quadPoints",
+               "Gauss-Legendre quadrature points per direction per patch "
+               "(default: 2p+1)",
+               quadPoints);
+    cmd.addString("o", "output",
+                  "Output folder; a subfolder named after the frog directory "
+                  "is created inside it",
+                  output);
+    cmd.addSwitch("c", "controlNet",
+                  "Additionally export the control net (control point grid) of "
+                  "each patch",
+                  controlNet);
+    try
+    {
+        cmd.getValues(argc, argv);
+    }
+    catch (int rv)
+    {
+        return rv;
+    }
 
     const short_t p = static_cast<short_t>(degree);
-    if (quadPoints < 0) quadPoints = 2 * degree + 1;
+    if (quadPoints < 0)
+        quadPoints = 2 * degree + 1;
 
     // (1) create the mesh
     gsFrogMesh<real_t>::Ptr mesh;
@@ -98,19 +131,24 @@ int main(int argc, char* argv[])
     {
         mesh.reset(new gsFrogMesh<real_t>(
             gsFrogMesh<real_t>::makeSyntheticEV(valence, p, frogDir, refDir)));
-        base = "full-v" + std::to_string(mesh->layoutValence()) + "p" + std::to_string(p);
+        base = "full-v" + std::to_string(mesh->layoutValence()) + "p" +
+               std::to_string(p);
     }
     else
     {
-        mesh.reset(new gsFrogMesh<real_t>(gsFrogMesh<real_t>::fromMeshFile(meshFile, p)));
-        base = "mesh-" + gsFileManager::getBasename(meshFile) + "-p" + std::to_string(p);
+        mesh.reset(new gsFrogMesh<real_t>(
+            gsFrogMesh<real_t>::fromMeshFile(meshFile, p)));
+        base = "mesh-" + gsFileManager::getBasename(meshFile) + "-p" +
+               std::to_string(p);
     }
-    gsInfo << "Mesh: faces=" << mesh->nFaces() << " geoDim=" << mesh->geoDim() << " degree="
-           << mesh->degree() << "\n";
+    gsInfo << "Mesh: faces=" << mesh->nFaces() << " geoDim=" << mesh->geoDim()
+           << " degree=" << mesh->degree() << "\n";
 
     // (2) parse the target function; if it uses z but the mesh is 2D, the mesh
     //     is padded with a zero dim inside addFitDimension
-    short_t fdim = mesh->geoDim() < 3 && funcStr.find('z') != std::string::npos ? 3 : mesh->geoDim();
+    short_t fdim = mesh->geoDim() < 3 && funcStr.find('z') != std::string::npos
+                       ? 3
+                       : mesh->geoDim();
     gsFunctionExpr<real_t> func(funcStr, fdim);
     gsInfo << "Fitting \"" << funcStr << "\" (domainDim=" << func.domainDim()
            << ", " << quadPoints << " Gauss points per direction per patch)\n";
@@ -118,36 +156,68 @@ int main(int argc, char* argv[])
     // (3) basis
     gsFrogBasis<real_t> basis;
     basis.loadFromTemplate(mesh, frogDir, p);
-    gsInfo << "Basis: " << basis.size() << " dofs (" << basis.numTemplateFunctions()
-           << " template functions)\n";
+    gsInfo << "Basis: " << basis.size() << " dofs ("
+           << basis.numTemplateFunctions() << " template functions)\n";
 
     // (4) fit and export
-    const gsVector<real_t> err = mesh->addFitDimension(func, basis, quadPoints);
-    gsInfo << "L^infty error = " << err(0) << "\n"
-           << "L^2     error = " << err(1) << " (absolute, relative " << err(2) << ")\n";
+    const typename gsFrogMesh<real_t>::FitResult fit =
+        mesh->addFitDimension(func, basis, quadPoints);
+    gsInfo << "L^infty error = " << fit.linf << "\n"
+           << "L^2     error = " << fit.l2 << " (absolute, relative "
+           << fit.l2rel << ")\n";
 
     gsFileManager::mkdir(output);
-    const std::string outDir  = output + "/" + gsFileManager::getFilename(frogDir);
+    const std::string outDir =
+        output + "/" + gsFileManager::getFilename(frogDir);
     gsFileManager::mkdir(outDir);
-    const std::string collFn  = outDir + "/fit-" + base + ".pvd";
+    const std::string collFn = outDir + "/fit-" + base + ".pvd";
     gsParaviewCollection<real_t> pc(collFn);
     const std::string netBase = "fit-" + base + "_cnet";
-    const std::string netDir  = outDir + "/" + netBase + "_pvd";
-    memory::unique_ptr<gsParaviewCollection<real_t> > pcNet;
+    const std::string netDir = outDir + "/" + netBase + "_pvd";
+    memory::unique_ptr<gsParaviewCollection<real_t>> pcNet;
     if (controlNet)
     {
         gsFileManager::mkdir(netDir);
-        pcNet = memory::make_unique<gsParaviewCollection<real_t> >(
+        pcNet = memory::make_unique<gsParaviewCollection<real_t>>(
             new gsParaviewCollection<real_t>(outDir + "/" + netBase + ".pvd"));
     }
 
     // one timestep (the fit is the last geometry dim -> scalar field)
     mesh->addParaviewTimeStep(pc, 0, pcNet.get(), netDir, netBase);
-    pc.save();
-    if (pcNet) pcNet->save();
 
+    if (pcNet)
+    {
+        // global DOF coefficients as a point cloud in the control-net
+        // collection: row j = the coefficient vector of dof j over all
+        // geometry dims (existing dims projected to global coefs, the fit
+        // dim from the fit itself); first min(geoDim,3) dims are the point
+        // coordinates, further dims scalar point-data fields
+        const index_t nD = basis.size();
+        const index_t g = mesh->geoDim(); // includes the fit dim
+        gsMatrix<real_t> dofCoefs(nD, g);
+        for (index_t d = 0; d + 1 < g; ++d)
+        {
+            std::vector<gsMatrix<real_t>> c1(mesh->nFaces());
+            for (index_t f = 0; f < mesh->nFaces(); ++f)
+                c1[f] = mesh->coefs(f).col(d);
+            dofCoefs.col(d) =
+                basis.projectToGlobal(gsFrogSpline<real_t>(mesh, c1));
+        }
+        dofCoefs.col(g - 1) = fit.coefs;
+        gsFrogMesh<real_t>::writeDofCloudParaview(
+            dofCoefs, netDir + "/" + netBase + "_dofs");
+        pcNet->addPart("./" + gsFileManager::getFilename(netDir) + "/" +
+                           netBase + "_dofs.vtp",
+                       0, "Global DOFs");
+    }
+    pc.save();
     gsInfo << "Wrote " << collFn << " (1 timestep)\n";
-    if (pcNet) gsInfo << "Wrote " << outDir << "/" << netBase << ".pvd\n";
+
+    if (pcNet)
+    {
+        pcNet->save();
+        gsInfo << "Wrote " << outDir << "/" << netBase << ".pvd\n";
+    }
 
     return EXIT_SUCCESS;
 }

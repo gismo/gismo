@@ -164,6 +164,15 @@ public:
                                      const std::string & frogDir,
                                      const std::string & refDir);
 
+    /// Output of addFitDimension.
+    struct FitResult
+    {
+        T linf = 0;           ///< L^infty error at the quadrature points
+        T l2 = 0;             ///< L^2 error (absolute)
+        T l2rel = 0;          ///< L^2 error (relative to the function)
+        gsVector<T> coefs;    ///< global basis coefficients of the fit
+    };
+
     /// Fit \a func (a function of the physical coordinates, e.g. a
     /// gsFunctionExpr in x/y/z) in \a basis on this mesh by least squares over
     /// \a quPerDir Gauss-Legendre points per direction on each patch.
@@ -172,12 +181,12 @@ public:
     /// physical-space L2 fit; \a func is evaluated at the physical points.
     /// If func.domainDim() > geoDim(), zero dims are appended first, so the
     /// fit becomes a later dimension. The fitted control values are appended
-    /// as one more geometry dimension. Returns a vector of size 3 with the
-    /// errors at the quadrature points: {L^infty, L^2 absolute, L^2 relative}.
+    /// as one more geometry dimension. Returns the errors at the quadrature
+    /// points (linf, l2, l2rel) and the global basis coefficients of the fit.
     /// (Defined in gsFrogBasis.hpp.)
-    gsVector<T> addFitDimension(const gsFunction<T> & func,
-                                const gsFrogBasis<T> & basis,
-                                index_t quPerDir);
+    FitResult addFitDimension(const gsFunction<T> & func,
+                              const gsFrogBasis<T> & basis,
+                              index_t quPerDir);
 
     // ---- ParaView export ----
 
@@ -197,6 +206,14 @@ public:
     /// Write the stored geometry as a single-timestep ParaView collection
     /// (same dimension rule as addParaviewTimeStep).
     void writeParaview(const std::string & fn) const;
+
+    /// Write a cloud of global-DOF coefficient vectors as a .vtp point cloud
+    /// (writes <fn>.vtp). \a dofCoefs has one row per global DOF; the first
+    /// min(cols,3) columns become the point coordinates, every further column
+    /// d a scalar point-data field "dim<d>" (same dimension rule as
+    /// addParaviewTimeStep). (Defined in gsFrogMesh.hpp.)
+    static void writeDofCloudParaview(const gsMatrix<T> & dofCoefs,
+                                      const std::string & fn);
 
     /// Single-EV layout of a mesh created by makeSingleEV: valence and rings
     /// (0 if the mesh was not created by makeSingleEV)

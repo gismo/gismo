@@ -10,6 +10,9 @@
 */
 
 #include <queue>
+#include <fstream>
+#include <sstream>
+#include <iomanip>
 #include <map>
 #include <algorithm>
 #include <gsIO/gsFileData.h>
@@ -134,6 +137,61 @@ void gsFrogMesh<T>::writeParaview(const std::string & fn) const
     gsParaviewCollection<T> pc(fn);
     addParaviewTimeStep(pc, 0);
     pc.save();
+}
+
+template<class T>
+void gsFrogMesh<T>::writeDofCloudParaview(const gsMatrix<T> & dofCoefs,
+                                          const std::string & fn)
+{
+    GISMO_ASSERT(dofCoefs.rows() > 0 && dofCoefs.cols() > 0,
+                 "gsFrogMesh::writeDofCloudParaview: empty dof coefficient matrix.");
+    const index_t nD = dofCoefs.rows();
+    const index_t g  = dofCoefs.cols();
+    const index_t g3 = std::min<index_t>(g, 3);
+
+    std::ostringstream out;
+    out << std::setprecision(17);
+    out << "<?xml version=\"1.0\"?>\n"
+        << "<VTKFile type=\"PolyData\" version=\"0.1\" byte_order=\"LittleEndian\">\n"
+        << "  <PolyData>\n"
+        << "    <Piece NumberOfPoints=\"" << nD << "\" NumberOfVerts=\"" << nD
+        << "\" NumberOfLines=\"0\" NumberOfStrips=\"0\" NumberOfPolys=\"0\">\n"
+        << "      <Points>\n"
+        << "        <DataArray type=\"Float64\" NumberOfComponents=\"3\" format=\"ascii\">\n";
+    for (index_t j = 0; j < nD; ++j)
+    {
+        for (index_t d = 0; d < 3; ++d)
+            out << (d < g3 ? dofCoefs(j, d) : T(0)) << (d < 2 ? " " : "\n");
+    }
+    out << "        </DataArray>\n"
+        << "      </Points>\n"
+        << "      <Verts>\n"
+        << "        <DataArray type=\"Int64\" Name=\"connectivity\" format=\"ascii\">\n";
+    for (index_t j = 0; j < nD; ++j) out << j << "\n";
+    out << "        </DataArray>\n"
+        << "        <DataArray type=\"Int64\" Name=\"offsets\" format=\"ascii\">\n";
+    for (index_t j = 1; j <= nD; ++j) out << j << "\n";
+    out << "        </DataArray>\n"
+        << "      </Verts>\n";
+    if (g > 3)
+    {
+        out << "      <PointData>\n";
+        for (index_t d = 3; d < g; ++d)
+        {
+            out << "        <DataArray type=\"Float64\" Name=\"dim" << d
+                << "\" format=\"ascii\">\n";
+            for (index_t j = 0; j < nD; ++j) out << dofCoefs(j, d) << "\n";
+            out << "        </DataArray>\n";
+        }
+        out << "      </PointData>\n";
+    }
+    out << "    </Piece>\n"
+        << "  </PolyData>\n"
+        << "</VTKFile>\n";
+
+    std::ofstream file((fn + ".vtp").c_str());
+    GISMO_ASSERT(file.good(), "gsFrogMesh::writeDofCloudParaview: cannot write " << fn << ".vtp");
+    file << out.str();
 }
 
 
