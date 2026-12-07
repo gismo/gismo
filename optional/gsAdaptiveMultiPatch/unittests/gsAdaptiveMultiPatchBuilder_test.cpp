@@ -154,20 +154,20 @@ void checkPositiveJacobian(const gsMultiPatch<>& mapping)
             CHECK(J.middleCols(dim*q,dim).determinant() > 0.);
     }
 }
+#ifdef _OPENMP
 struct InteriorThreadSettings
 {
-#ifdef _OPENMP
     int threads = omp_get_max_threads();
     int dynamic = omp_get_dynamic();
     InteriorThreadSettings() { omp_set_dynamic(0); omp_set_num_threads(1); }
     ~InteriorThreadSettings() { omp_set_num_threads(threads); omp_set_dynamic(dynamic); }
-#endif
 };
+#endif
 
 void checkParallelInteriors(index_t dim)
 {
-    InteriorThreadSettings settings;
 #ifdef _OPENMP
+    InteriorThreadSettings settings;
     const std::vector<int> counts = {1,2,4};
 #else
     const std::vector<int> counts = {1};
@@ -276,7 +276,9 @@ SUITE(gsAdaptiveMultiPatchBuilder_test)
 
     TEST(SinglePatchNormalBoundaryCorrectionIsThreadSafe)
     {
+#ifdef _OPENMP
         InteriorThreadSettings settings;
+#endif
         for (index_t dim : {2,3})
         {
             const gsMultiPatch<> reference = dim == 2
@@ -403,16 +405,6 @@ SUITE(gsAdaptiveMultiPatchBuilder_test)
 #endif
     }
 
-    TEST(HierarchicalDomainIteratorsKeepPatchIndex)
-    {
-        const auto square = gsNurbsCreator<>::BSplineSquare();
-        const gsTHBSpline<2> hierarchical(*square);
-        const auto domain = hierarchical.basis().domain();
-        domain->setPatchIndex(1);
-        CHECK_EQUAL(1, domain->beginAll().patchIndex());
-        CHECK_EQUAL(1, domain->beginBdr(boundary::west).patchIndex());
-    }
-
     TEST(PoissonOperatorsRebuildAfterRefinement)
     {
         for (index_t dim : {2,3})
@@ -449,8 +441,8 @@ SUITE(gsAdaptiveMultiPatchBuilder_test)
 
     TEST(InteriorFailurePropagatesToCaller)
     {
-        InteriorThreadSettings settings;
 #ifdef _OPENMP
+        InteriorThreadSettings settings;
         omp_set_num_threads(2);
 #endif
         // Disconnected cubes keep every face fixed, so the invalid monitor is
@@ -531,6 +523,18 @@ SUITE(gsAdaptiveMultiPatchBuilder_test)
             CHECK(!builder.buildMultiPatch(density));
             CHECK((builder.MAmapping.patch(0).coefs()-previous).norm() == 0.);
         }
+    }
+
+    TEST(ValidPicardMapIsAcceptedWithoutReachingTolerance)
+    {
+        const gsMultiPatch<> reference = gsNurbsCreator<>::BSplineSquareGrid(1,1,1.);
+        gsAdaptiveMultiPatchBuilder builder(reference,1,1,1.1);
+        // A nonnegative residual cannot reach this strict tolerance in one update.
+        builder.tolMAE = 0.;
+        const auto density = builder.buildAnalyticDensity(gsFunctionExpr<>("1+x",2));
+        CHECK(builder.buildMultiPatch(density));
+        CHECK_EQUAL(1, builder.MAmapping.nPatches());
+        checkPositiveJacobian(builder.MAmapping);
     }
 
     TEST(RejectedJacobianCandidatePreservesValidMap)

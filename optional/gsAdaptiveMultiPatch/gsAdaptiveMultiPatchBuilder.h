@@ -86,8 +86,11 @@ public:
     //  functions to build mapping from density
     //-----------------------------------------
     // Reuse MAmapping when available and perform at most m_maxIter Picard updates.
-    // Return false on a failed Jacobian check or an invalid Picard radicand,
-    // leaving MAmapping unchanged. Positive samples do not certify invertibility.
+    // True means a candidate passed the numerical checks and was stored, even
+    // if the updates stopped at m_maxIter without meeting tolMAE. The log reports
+    // the stopping reason, final residual (if updated), and sampled Jacobian range.
+    // On a failed Jacobian check or invalid Picard radicand, return false and
+    // leave MAmapping unchanged. Positive samples do not certify invertibility.
     bool buildMultiPatch(const gsMultiPatch<> &density) const;
 
     //---------------------------------------------------------------------------------
