@@ -80,6 +80,11 @@ In the gismo/examples sub-directory we find:
 
 - \subpage gsView
 
+Optional adaptive multipatch module (enable \c GISMO_OPTIONAL=gsAdaptiveMultiPatch):
+
+- \subpage rh_poisson_example
+- \subpage rh_refinement_example
+
 
 */
 }
