@@ -533,7 +533,7 @@ SUITE(gsAdaptiveMultiPatchBuilder_test)
         builder.tolMAE = 0.;
         const auto density = builder.buildAnalyticDensity(gsFunctionExpr<>("1+x",2));
         CHECK(builder.buildMultiPatch(density));
-        CHECK_EQUAL(1, builder.MAmapping.nPatches());
+        CHECK_EQUAL(size_t(1), builder.MAmapping.nPatches());
         checkPositiveJacobian(builder.MAmapping);
     }
 

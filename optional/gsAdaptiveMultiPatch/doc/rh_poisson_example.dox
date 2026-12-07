@@ -94,7 +94,10 @@ supported layouts.
 
 \c buildMultiPatch rejects nonpositive or nonfinite sampled Jacobian
 determinants without replacing the previous map. This check does not prove
-global invertibility.
+global invertibility. An accepted map need not reach the Picard tolerance
+within the requested updates. The builder logs why the updates stopped, the
+final residual when updates were run, and the minimum and maximum sampled
+Jacobian determinants of the accepted computational map.
 
 \section rh_poisson_solve Solving Poisson on the current mesh
 

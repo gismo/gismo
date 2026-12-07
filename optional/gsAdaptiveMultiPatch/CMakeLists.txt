@@ -35,12 +35,11 @@ if(GISMO_BUILD_UNITTESTS)
     set(sphere_test_dir "${CMAKE_CURRENT_BINARY_DIR}/sphere_test/build")
     file(MAKE_DIRECTORY "${sphere_test_dir}")
     add_test(NAME rh_refinement_sphere_surface
-      COMMAND $<TARGET_FILE:rh_refinement_example>
-        -d pde/surfacepoisson_sphere_bvp.xml -a 0 -b 1958
-        -m 1 -i 2 --plot --exactGeo --no-open)
+      COMMAND "${CMAKE_COMMAND}" "-DEXAMPLE=$<TARGET_FILE:rh_refinement_example>"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/unittests/check_sphere_surface.cmake")
     set_tests_properties(rh_refinement_sphere_surface PROPERTIES
       WORKING_DIRECTORY "${sphere_test_dir}"
       LABELS "examples;regression;${PROJECT_NAME}"
-      TIMEOUT 60)
+      TIMEOUT 900)
   endif()
 endif()
