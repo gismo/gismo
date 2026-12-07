@@ -856,6 +856,7 @@ EXCLUDE_SYMBOLS        = internal::* \
 EXAMPLE_PATH           = "${gismo_BINARY_DIR}/doc/snippets" \
 			 "${gismo_SOURCE_DIR}/examples"\
 			 "${gismo_SOURCE_DIR}optional" \
+             "${gismo_SOURCE_DIR}/optional/gsAdaptiveMultiPatch/examples" \
              "${gismo_SOURCE_DIR}/optional/gsKLShell/tutorials"\
              "${gismo_SOURCE_DIR}/optional/gsStructuralAnalysis/tutorials"\
              "${gismo_SOURCE_DIR}/optional/gsElasticity/tutorials"\
