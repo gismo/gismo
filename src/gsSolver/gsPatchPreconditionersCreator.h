@@ -324,15 +324,16 @@ public:
     /// given on whole sides. Only elimination is supported
     /// (\a DirichletStrategy in \a opt). Each Dirichlet side removes the
     /// first or the last basis function of that direction, which is the
-    /// whole side when the knot vector is open. The patch index is the one
-    /// named by the boundary conditions. All boundary conditions must
-    /// name the same patch, which is the patch of \a basis; for a multipatch
-    /// set use gsBoundaryConditions::getConditionsForPatch. Otherwise the
-    /// function throws.
+    /// whole side when the knot vector in that direction is open. Directions
+    /// with a Dirichlet side must use an open knot vector (otherwise the
+    /// function throws). All boundary conditions must refer to patch 0; for a
+    /// multipatch set, extract one patch with
+    /// gsBoundaryConditions::getConditionsForPatch (which renumbers the
+    /// conditions to patch 0). Any condition on another patch throws.
     ///
     /// \param basis   A tensor basis (of one displacement component)
     /// \param geo     Geometry map of the patch
-    /// \param bc      Boundary conditions for each component
+    /// \param bc      Boundary conditions on patch 0 for each component
     /// \param opt     Assembler options (quadrature rule)
     /// \param lambda  First Lame parameter
     /// \param mu      Second Lame parameter (shear modulus)
@@ -353,7 +354,7 @@ public:
     ///
     /// As above; the boundary conditions of the component \f$ c \f$ are
     /// those registered for the unknown 0 with the component \f$ c \f$ or
-    /// with all components.
+    /// with all components, and all conditions must refer to patch 0.
     static gsSparseMatrix<T> elasticityLowRankMatrix(
         const gsBasis<T>& basis,
         const gsGeometry<T>& geo,
@@ -372,13 +373,15 @@ public:
     /// \f$ r_1, \dots, r_{d-1} \f$ (and \f$ r_0 = r_d = 1 \f$) is applied
     /// direction by direction with \f$ \sum_{m=0}^{d-1} r_m r_{m+1} \f$
     /// banded univariate matrices, each of which costs \f$ 2p+1 \f$
-    /// operations per unknown of a component. The application is cheaper
-    /// than a sparse matrix-vector product only for small ranks. The
-    /// storage is that of the univariate matrices.
+    /// operations per unknown of a component. For non-separable geometries,
+    /// the advantage of the matrix-free operator is memory rather than speed:
+    /// applying the univariate factors is slower than a sparse matrix-vector
+    /// product unless the ranks are very small, while the storage stays that
+    /// of the univariate matrices instead of the assembled sparse matrix.
     ///
     /// \param basis   A tensor basis (of one displacement component)
     /// \param geo     Geometry map of the patch
-    /// \param bc      Boundary conditions for each component
+    /// \param bc      Boundary conditions on patch 0 for each component
     /// \param opt     Assembler options (quadrature rule)
     /// \param lambda  First Lame parameter
     /// \param mu      Second Lame parameter (shear modulus)
@@ -398,7 +401,7 @@ public:
     ///
     /// As above; the boundary conditions of the component \f$ c \f$ are
     /// those registered for the unknown 0 with the component \f$ c \f$ or
-    /// with all components.
+    /// with all components, and all conditions must refer to patch 0.
     static OpUPtr            elasticityLowRankOp(
         const gsBasis<T>& basis,
         const gsGeometry<T>& geo,

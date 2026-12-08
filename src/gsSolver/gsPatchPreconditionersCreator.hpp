@@ -20,6 +20,7 @@
 #include <gsAssembler/gsExprAssembler.h>
 #include <gsAssembler/gsQuadrature.h>
 #include <gsNurbs/gsTensorBSplineBasis.h>
+#include <gsNurbs/gsNurbsBasis.h>
 
 #include <algorithm>
 
@@ -58,47 +59,17 @@ void ensurePatchZero( const gsBoundaryConditions<T>& bc )
 }
 
 template<typename T>
-gsBoundaryConditions<T> boundaryConditionsForComponent( const gsBoundaryConditions<T>& bc, short_t component, index_t patch = 0 )
+gsBoundaryConditions<T> boundaryConditionsForComponent( const gsBoundaryConditions<T>& bc, short_t component )
 {
     gsBoundaryConditions<T> result;
 
     for ( typename gsBoundaryConditions<T>::const_bciterator it = bc.beginAll(); it != bc.endAll(); ++it )
         for ( typename gsBoundaryConditions<T>::const_iterator cond = it->second.begin(); cond != it->second.end(); ++cond )
-            if ( cond->unknown() == 0 && cond->patch() == patch
+            if ( cond->unknown() == 0 && cond->patch() == 0
                  && ( cond->unkComponent() == -1 || cond->unkComponent() == component )
                  && !result.getConditionFromSide(cond->ps) )
                 result.addCondition(cond->ps,cond->type(),cond->function());
     return result;
-}
-
-// Records the patch named by the boundary conditions. With none, patch stays
-// as it was. Every condition of one call has to name the same patch.
-template<typename T>
-void noteBoundaryPatch( const gsBoundaryConditions<T>& bc, index_t& patch, bool& seen )
-{
-    for ( typename gsBoundaryConditions<T>::const_bciterator it = bc.beginAll(); it != bc.endAll(); ++it )
-        for ( typename gsBoundaryConditions<T>::const_iterator cond = it->second.begin(); cond != it->second.end(); ++cond )
-        {
-            if (cond->unknown() != 0)
-                continue;
-            if (!seen)
-            {
-                patch = cond->patch();
-                seen = true;
-            }
-            else
-                GISMO_ENSURE( cond->patch() == patch,
-                    "gsPatchPreconditionersCreator: the boundary conditions refer to more than one patch." );
-        }
-}
-
-template<typename T>
-index_t boundaryPatchIndex( const gsBoundaryConditions<T>& bc )
-{
-    index_t patch = 0;
-    bool seen = false;
-    noteBoundaryPatch(bc, patch, seen);
-    return patch;
 }
 
 template<typename T>
@@ -943,31 +914,48 @@ void setupLowRankElasticity(const gsBasis<T>& basis,
 
     // Unknowns: per component, the sides with Dirichlet conditions are eliminated.
     // One layer per side, the first or the last basis function, which is the
-    // whole side for an open knot vector. The patch index comes from the
-    // conditions; DirichletStrategy is checked above and is elimination.
-    index_t patch = 0;
-    bool seenPatch = false;
+    // whole side for an open knot vector. All conditions must refer to patch 0;
+    // DirichletStrategy is checked above and is elimination.
     for ( index_t c=0; c<d; ++c )
-        noteBoundaryPatch(bc[c], patch, seenPatch);
+        ensurePatchZero(bc[c]);
+
+    std::vector< std::vector<index_t> > lo(d, std::vector<index_t>(d, 0));
+    std::vector< std::vector<index_t> > hi(d, std::vector<index_t>(d, 0));
+    std::vector<bool> dirichletDir(d, false);
+    for ( index_t c=0; c<d; ++c )
+        for ( index_t m=0; m<d; ++m )
+        {
+            const boundary_condition<T>* low = bc[c].getConditionFromSide( patchSide(0, boxSide((short_t)m, false)) );
+            const boundary_condition<T>* high = bc[c].getConditionFromSide( patchSide(0, boxSide((short_t)m, true)) );
+            const bool hasLow = low && low->type() == condition_type::dirichlet;
+            const bool hasHigh = high && high->type() == condition_type::dirichlet;
+            if (hasLow || hasHigh)
+                dirichletDir[m] = true;
+            lo[c][m] = hasLow ? 1 : 0;
+            hi[c][m] = result.sz[m] - (hasHigh ? 1 : 0);
+        }
     for ( index_t m=0; m<d; ++m )
+    {
+        if (!dirichletDir[m])
+            continue;
         if ( const gsTensorBSplineBasis<1,T>* uni =
                 dynamic_cast<const gsTensorBSplineBasis<1,T>*>(&basis.component(m)) )
             GISMO_ENSURE( uni->knots().isOpen(),
                 "gsPatchPreconditionersCreator: removing one basis function per Dirichlet side needs an open knot vector." );
+        else if ( const gsTensorNurbsBasis<1,T>* nurbs =
+                dynamic_cast<const gsTensorNurbsBasis<1,T>*>(&basis.component(m)) )
+            GISMO_ENSURE( nurbs->knots().isOpen(),
+                "gsPatchPreconditionersCreator: removing one basis function per Dirichlet side needs an open knot vector." );
+        else
+            GISMO_ENSURE( false,
+                "gsPatchPreconditionersCreator: removing one basis function per Dirichlet side requires a univariate B-spline or NURBS basis with an open knot vector." );
+    }
 
     const index_t n = result.tensorSize();
     result.dofs.assign(d, std::vector<index_t>(n,-1));
     index_t offset = 0;
-    std::vector<index_t> lo(d), hi(d), idx(d);
     for ( index_t c=0; c<d; ++c )
     {
-        for ( index_t m=0; m<d; ++m )
-        {
-            const boundary_condition<T>* low = bc[c].getConditionFromSide( patchSide(patch, boxSide((short_t)m, false)) );
-            const boundary_condition<T>* high = bc[c].getConditionFromSide( patchSide(patch, boxSide((short_t)m, true)) );
-            lo[m] = (low && low->type() == condition_type::dirichlet) ? 1 : 0;
-            hi[m] = result.sz[m] - ((high && high->type() == condition_type::dirichlet) ? 1 : 0);
-        }
         for ( index_t I=0; I<n; ++I )
         {
             index_t rem = I;
@@ -976,7 +964,7 @@ void setupLowRankElasticity(const gsBasis<T>& basis,
             {
                 const index_t i = rem % result.sz[m];
                 rem /= result.sz[m];
-                free = free && i >= lo[m] && i < hi[m];
+                free = free && i >= lo[c][m] && i < hi[c][m];
             }
             if (free)
                 result.dofs[c][I] = offset++;
@@ -1460,10 +1448,10 @@ gsSparseMatrix<T> gsPatchPreconditionersCreator<T>::elasticityLowRankMatrix(
     T tol
     )
 {
-    const index_t patch = boundaryPatchIndex(bc);
+    ensurePatchZero(bc);
     std::vector< gsBoundaryConditions<T> > bcs;
     for ( index_t c=0; c<basis.dim(); ++c )
-        bcs.push_back( boundaryConditionsForComponent(bc,(short_t)c,patch) );
+        bcs.push_back( boundaryConditionsForComponent(bc,(short_t)c) );
     return elasticityLowRankMatrix(basis, geo, bcs, opt, lambda, mu, tol);
 }
 
@@ -1494,10 +1482,10 @@ typename gsPatchPreconditionersCreator<T>::OpUPtr gsPatchPreconditionersCreator<
     T tol
     )
 {
-    const index_t patch = boundaryPatchIndex(bc);
+    ensurePatchZero(bc);
     std::vector< gsBoundaryConditions<T> > bcs;
     for ( index_t c=0; c<basis.dim(); ++c )
-        bcs.push_back( boundaryConditionsForComponent(bc,(short_t)c,patch) );
+        bcs.push_back( boundaryConditionsForComponent(bc,(short_t)c) );
     return elasticityLowRankOp(basis, geo, bcs, opt, lambda, mu, tol);
 }
 

@@ -540,32 +540,85 @@ SUITE(gsPreconditioner_test)
             CHECK ( (lr - mat).norm() <= 1.e-12 * mat.norm() );
         }
 
-        // The same Dirichlet side registered on patch 1 is eliminated.
-        // One layer is removed only for elimination on an open knot vector.
+        // Boundary conditions must refer to patch 0 (matching the rest of
+        // gsPatchPreconditionersCreator); extracting a patch with
+        // getConditionsForPatch preserves component-wise roller conditions.
+        // One layer is removed only for elimination, and open knots are
+        // required only along directions that carry a Dirichlet side.
         {
             gsMultiPatch<> mp( *gsNurbsCreator<>::BSplineSquare() );
             mp.computeTopology();
             gsMultiBasis<> mb(mp,true);
             mb.setDegree(2);
-            gsConstantFunction<> zero(gsVector<>::Zero(2),2);
-            gsBoundaryConditions<> bc0, bc1, bcFree;
+            gsConstantFunction<> zero(gsVector<>::Zero(2),2), zero1(0,2);
+            gsBoundaryConditions<> bc0, bc1, mpBc, p1Bc, directRoller, bcFree;
             bc0.addCondition( 0, boundary::west, condition_type::dirichlet, &zero, 0, false, -1 );
             bc1.addCondition( 1, boundary::west, condition_type::dirichlet, &zero, 0, false, -1 );
+            mpBc.addCondition( 0, boundary::east, condition_type::dirichlet, &zero, 0, false, -1 );
+            mpBc.addCondition( 1, boundary::west, condition_type::dirichlet, &zero, 0, false, -1 );
+            mpBc.addCondition( 1, boundary::south, condition_type::dirichlet, &zero1, 0, false, 1 );
+            mpBc.getConditionsForPatch( 1, p1Bc );
+            directRoller.addCondition( 0, boundary::west, condition_type::dirichlet, &zero, 0, false, -1 );
+            directRoller.addCondition( 0, boundary::south, condition_type::dirichlet, &zero1, 0, false, 1 );
+
             gsOptionList opt = gsAssembler<>::defaultOptions();
+            const gsSparseMatrix<> mRollerDirect = gsPatchPreconditionersCreator<>::elasticityLowRankMatrix(
+                mb[0], mp.patch(0), directRoller, opt, lambda, mu, 1.e-8);
+            const gsSparseMatrix<> mRollerPatch = gsPatchPreconditionersCreator<>::elasticityLowRankMatrix(
+                mb[0], mp.patch(0), p1Bc, opt, lambda, mu, 1.e-8);
             const gsSparseMatrix<> m0 = gsPatchPreconditionersCreator<>::elasticityLowRankMatrix(
                 mb[0], mp.patch(0), bc0, opt, lambda, mu, 1.e-8);
-            const gsSparseMatrix<> m1 = gsPatchPreconditionersCreator<>::elasticityLowRankMatrix(
-                mb[0], mp.patch(0), bc1, opt, lambda, mu, 1.e-8);
             const gsSparseMatrix<> mFree = gsPatchPreconditionersCreator<>::elasticityLowRankMatrix(
                 mb[0], mp.patch(0), bcFree, opt, lambda, mu, 1.e-8);
-            CHECK ( m0.rows() == m1.rows() && m0.cols() == m1.cols() );
-            CHECK ( (m0 - m1).norm() <= 1.e-12 * m0.norm() );
-            CHECK ( mFree.rows() > m1.rows() );
+            CHECK_EQUAL( mRollerDirect.rows(), mRollerPatch.rows() );
+            CHECK ( (mRollerDirect - mRollerPatch).norm() <= 1.e-12 * mRollerDirect.norm() );
+            CHECK ( mRollerDirect.rows() < m0.rows() );
+            CHECK ( mFree.rows() > m0.rows() );
 
-            gsOptionList nitsche = opt;
-            nitsche.setInt("DirichletStrategy", dirichlet::nitsche);
-            CHECK_THROW ( gsPatchPreconditionersCreator<>::elasticityLowRankMatrix(
-                mb[0], mp.patch(0), bc0, nitsche, lambda, mu, 1.e-8), std::runtime_error );
+            struct MuteOutput
+            {
+                MuteOutput() : m_cerr(std::cerr.rdbuf(m_sink.rdbuf()))
+                { UnitTest::deactivate_output(); }
+                ~MuteOutput()
+                { UnitTest::reactivate_output(); std::cerr.rdbuf(m_cerr); }
+                std::ostringstream m_sink;
+                std::streambuf * m_cerr;
+            };
+            {
+                MuteOutput mute;
+                CHECK_THROW ( gsPatchPreconditionersCreator<>::elasticityLowRankMatrix(
+                    mb[0], mp.patch(0), bc1, opt, lambda, mu, 1.e-8), std::runtime_error );
+                CHECK_THROW ( gsPatchPreconditionersCreator<>::elasticityLowRankOp(
+                    mb[0], mp.patch(0), bc1, opt, lambda, mu, 1.e-8), std::runtime_error );
+                CHECK_THROW ( gsPatchPreconditionersCreator<>::elasticityLowRankMatrix(
+                    mb[0], mp.patch(0), mpBc, opt, lambda, mu, 1.e-8), std::runtime_error );
+
+                gsOptionList nitsche = opt;
+                nitsche.setInt("DirichletStrategy", dirichlet::nitsche);
+                CHECK_THROW ( gsPatchPreconditionersCreator<>::elasticityLowRankMatrix(
+                    mb[0], mp.patch(0), bc0, nitsche, lambda, mu, 1.e-8), std::runtime_error );
+            }
+
+            // Non-open knot vector in direction 0, open in direction 1:
+            // allowed without Dirichlet on direction 0, rejected with it.
+            gsKnotVector<real_t> kvNonOpen(0.0, 1.0, 4, 1, 1, 2);
+            gsKnotVector<real_t> kvOpen(0.0, 1.0, 2, 3, 1, 2);
+            gsTensorBSplineBasis<2,real_t> mixedBasis(kvNonOpen, kvOpen);
+            CHECK ( !mixedBasis.component(0).knots().isOpen() );
+            CHECK ( mixedBasis.component(1).knots().isOpen() );
+
+            gsBoundaryConditions<> dirOnOpen, dirOnNonOpen;
+            dirOnOpen.addCondition( 0, boundary::south, condition_type::dirichlet, &zero, 0, false, -1 );
+            dirOnNonOpen.addCondition( 0, boundary::west, condition_type::dirichlet, &zero, 0, false, -1 );
+            CHECK ( gsPatchPreconditionersCreator<>::elasticityLowRankMatrix(
+                mixedBasis, mp.patch(0), bcFree, opt, lambda, mu, 1.e-8).rows() > 0 );
+            CHECK ( gsPatchPreconditionersCreator<>::elasticityLowRankMatrix(
+                mixedBasis, mp.patch(0), dirOnOpen, opt, lambda, mu, 1.e-8).rows() > 0 );
+            {
+                MuteOutput mute;
+                CHECK_THROW ( gsPatchPreconditionersCreator<>::elasticityLowRankMatrix(
+                    mixedBasis, mp.patch(0), dirOnNonOpen, opt, lambda, mu, 1.e-8), std::runtime_error );
+            }
         }
     }
 
