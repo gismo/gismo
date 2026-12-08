@@ -852,13 +852,15 @@ public:
         for(const_iterator it = bc_all.begin(); it!= bc_all.end();it++)
         {
             if((*it).patch()==np)
-                result.add(0,(*it).side(),it->ctype(),(*it).function(),(*it).unknown());
+                result.add(0,(*it).side(),it->ctype(),(*it).function(),(*it).unknown(),
+                           (*it).unkComponent(),(*it).parametric());
         }
 
         for(const_citerator it = cornerBegin(); it!= cornerEnd();it++)
         {
             if((*it).patch==np)
-                result.addCornerValue( (*it).corner, (*it).value,  0, (*it).unknown);
+                result.addCornerValue( (*it).corner, (*it).value, 0, (*it).unknown,
+                                       (*it).component);
         }
     }
 

@@ -130,9 +130,11 @@ public:
     /// \f$ \sum_{k=1}^d \beta_k (\partial_k u, \partial_k v)_{L_2} + \alpha (u, v)_{L_2} \f$
     ///
     /// \param basis  A tensor basis
-    /// \param bc     Boundary conditions
+    /// \param bc     Boundary conditions on patch 0 (use
+    ///               gsBoundaryConditions::getConditionsForPatch for a
+    ///               multipatch set; conditions on another patch throw)
     /// \param opt    Assembler options
-    /// \param alpha  Scaling parameter (see above)
+    /// \param alpha  Non-negative scaling parameter (see above)
     /// \param beta   Vector with one positive scaling parameter per parametric direction
     static OpUPtr            fastDiagonalizationOp(
         const gsBasis<T>& basis,
@@ -161,7 +163,9 @@ public:
     ///
     /// \param basis  A tensor basis
     /// \param geo    Geometry map of the patch
-    /// \param bc     Boundary conditions
+    /// \param bc     Boundary conditions on patch 0 (use
+    ///               gsBoundaryConditions::getConditionsForPatch for a
+    ///               multipatch set; conditions on another patch throw)
     /// \param opt    Assembler options
     static OpUPtr            fastDiagonalizationOp(
         const gsBasis<T>& basis,
@@ -187,16 +191,23 @@ public:
     /// part to rule out all rigid body modes (for example a side clamped in
     /// all components). The constants are independent of the grid size h and
     /// the spline degree p, but not of \f$ \nu \f$: they grow like
-    /// \f$ (\lambda+2\mu)/\mu \f$.
-    /// \a alpha is that mass shift. It is passed to fastDiagonalization and
-    /// defaults to zero. If it is zero and a component has no Dirichlet side,
-    /// the block is singular and the call fails. With the separable geometry
-    /// weights the same coefficient multiplies the separable mass.
+    /// \f$ (\lambda+2\mu)/\mu = 2(1-\nu)/(1-2\nu) \f$, so conjugate-gradient
+    /// iteration counts grow steeply as \f$ \nu \to 0.5 \f$ (roughly as
+    /// \f$ (1-2\nu)^{-1/2} \f$ on a unit cube and faster on deformed patches,
+    /// reaching hundreds of iterations by \f$ \nu = 0.49 \f$).
+    /// \a alpha is that mass shift. It is passed to fastDiagonalization, must
+    /// be non-negative, and defaults to zero. If it is zero and a component
+    /// has no Dirichlet side, the block is singular and the call fails. With
+    /// the separable geometry weights the same coefficient multiplies the
+    /// separable mass.
     ///
     /// The unknowns are ordered component by component, as for a vector
     /// valued space of \a gsExprAssembler. The boundary conditions of the
     /// component \f$ c \f$ are those registered for the unknown 0 with the
-    /// component \f$ c \f$ or with all components.
+    /// component \f$ c \f$ or with all components. All boundary conditions
+    /// must refer to patch 0; for a multipatch set, extract one patch with
+    /// gsBoundaryConditions::getConditionsForPatch (which renumbers the
+    /// conditions to patch 0). Any condition on another patch throws.
     ///
     /// If a geometry is given, the block of the component \f$ c \f$ represents
     /// \f$ \sum_{k=1}^d (\tilde c_{c,k} \partial_k u_c, \partial_k v_c)_{L_2} \f$
@@ -232,12 +243,12 @@ public:
     /// geometry instead, and \a alpha multiplies the parameter-domain mass.
     ///
     /// \param basis   A tensor basis (of one displacement component)
-    /// \param bc      Boundary conditions
+    /// \param bc      Boundary conditions on patch 0
     /// \param opt     Assembler options
     /// \param lambda  First Lame parameter
     /// \param mu      Second Lame parameter (shear modulus)
     /// \param geo     Geometry map of the patch (optional)
-    /// \param alpha   Mass shift added to each block (default 0)
+    /// \param alpha   Non-negative mass shift added to each block (default 0)
     static OpUPtr            elasticityFastDiagonalizationOp(
         const gsBasis<T>& basis,
         const gsBoundaryConditions<T>& bc,
@@ -253,16 +264,16 @@ public:
     /// on the fast diagonalization approach
     ///
     /// As above, with one set of scalar boundary conditions per displacement
-    /// component. Use this version with assemblers that register the
-    /// components as separate unknowns.
+    /// component (all referring to patch 0). Use this version with assemblers
+    /// that register the components as separate unknowns.
     ///
     /// \param basis   A tensor basis (of one displacement component)
-    /// \param bc      Boundary conditions for each component
+    /// \param bc      Boundary conditions on patch 0 for each component
     /// \param opt     Assembler options
     /// \param lambda  First Lame parameter
     /// \param mu      Second Lame parameter (shear modulus)
     /// \param geo     Geometry map of the patch (optional)
-    /// \param alpha   Mass shift added to each block (default 0)
+    /// \param alpha   Non-negative mass shift added to each block (default 0)
     static OpUPtr            elasticityFastDiagonalizationOp(
         const gsBasis<T>& basis,
         const std::vector< gsBoundaryConditions<T> >& bc,
