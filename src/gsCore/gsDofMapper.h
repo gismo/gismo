@@ -116,8 +116,7 @@ public:
     /// constructor, which only accepts vector-shaped input. To reach the
     /// matrix-shaped constructor with an expression, wrap it in
     /// <tt>gsMatrix<index_t>(...)</tt>.
-    template<class E, typename std::enable_if<
-                 sizeof(std::declval<const E &>().cols()) != 0, int>::type = 0>
+    template<class E, typename = decltype(std::declval<const E &>().cols())>
     explicit gsDofMapper(const E & patchDofSizes, index_t nComp = 1)
     : gsDofMapper([&]() -> gsVector<typename E::Scalar>
                   {
