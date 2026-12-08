@@ -346,12 +346,60 @@ SUITE(gsPreconditioner_test)
             ux.addCondition(0, boundary::west, condition_type::dirichlet, &zero, 0, false, 0);
             CHECK_THROW( gsPatchPreconditionersCreator<>::elasticityFastDiagonalizationOp(
                 mb[0], ux, opt, lambda, mu), std::runtime_error );
-            // Dirichlet data on patch 1 only is not a side of the patch the operator reads.
+            // Conditions on a non-zero patch are rejected, even with alpha > 0
+            // or when patch 0 also has conditions.
             std::vector< gsBoundaryConditions<> > on1(2);
             on1[0].addCondition(1, boundary::west, condition_type::dirichlet, &zero, 0, false, 0);
             on1[1].addCondition(1, boundary::west, condition_type::dirichlet, &zero, 0, false, 1);
             CHECK_THROW( gsPatchPreconditionersCreator<>::elasticityFastDiagonalizationOp(
                 mb[0], on1, opt, lambda, mu, NULL, real_t(0)), std::runtime_error );
+            CHECK_THROW( gsPatchPreconditionersCreator<>::elasticityFastDiagonalizationOp(
+                mb[0], on1, opt, lambda, mu, NULL, real_t(1)), std::runtime_error );
+            gsBoundaryConditions<> multi;
+            multi.addCondition(0, boundary::west, condition_type::dirichlet, &zero, 0, false, -1);
+            multi.addCondition(1, boundary::south, condition_type::dirichlet, &zero, 0, false, 1);
+            CHECK_THROW( gsPatchPreconditionersCreator<>::elasticityFastDiagonalizationOp(
+                mb[0], multi, opt, lambda, mu), std::runtime_error );
+            CHECK_THROW( gsPatchPreconditionersCreator<>::elasticityFastDiagonalizationOp(
+                mb[0], multi, opt, lambda, mu, NULL, real_t(1)), std::runtime_error );
+            CHECK_THROW( gsPatchPreconditionersCreator<>::fastDiagonalizationOp(
+                mb[0], mp.patch(0), multi, opt), std::runtime_error );
+            gsVector<> beta(2);
+            beta << 1, 1;
+            CHECK_THROW( gsPatchPreconditionersCreator<>::fastDiagonalizationOp(
+                mb[0], multi, opt, real_t(1), beta), std::runtime_error );
+
+            // Negative mass shift alpha is rejected.
+            gsBoundaryConditions<> valid;
+            valid.addCondition(0, boundary::west, condition_type::dirichlet, &zero, 0, false, -1);
+            CHECK_THROW( gsPatchPreconditionersCreator<>::elasticityFastDiagonalizationOp(
+                mb[0], valid, opt, lambda, mu, NULL, real_t(-1)), std::runtime_error );
+            CHECK_THROW( gsPatchPreconditionersCreator<>::fastDiagonalizationOp(
+                mb[0], valid, opt, real_t(-1), beta), std::runtime_error );
+        }
+
+        // Extracting a single patch from a multipatch set preserves component
+        // indices (e.g. a roller side on component 1 only).
+        {
+            gsBoundaryConditions<> mpBc, p1Bc, directBc;
+            mpBc.addCondition(0, boundary::east, condition_type::dirichlet, &zero, 0, false, -1);
+            mpBc.addCondition(1, boundary::west, condition_type::dirichlet, &zero, 0, false, 0);
+            mpBc.addCondition(1, boundary::south, condition_type::dirichlet, &zero, 0, false, 1);
+            mpBc.getConditionsForPatch(1, p1Bc);
+
+            directBc.addCondition(0, boundary::west, condition_type::dirichlet, &zero, 0, false, 0);
+            directBc.addCondition(0, boundary::south, condition_type::dirichlet, &zero, 0, false, 1);
+
+            gsLinearOperator<>::uPtr op1 = gsPatchPreconditionersCreator<>::elasticityFastDiagonalizationOp(
+                mb[0], p1Bc, opt, lambda, mu);
+            gsLinearOperator<>::uPtr op0 = gsPatchPreconditionersCreator<>::elasticityFastDiagonalizationOp(
+                mb[0], directBc, opt, lambda, mu);
+            CHECK_EQUAL( op0->rows(), op1->rows() );
+            gsMatrix<> x, y0, y1;
+            x.setRandom(op0->cols(), 1);
+            op0->apply(x, y0);
+            op1->apply(x, y1);
+            CHECK ( (y0 - y1).norm() <= 1.e-12 * y0.norm() );
         }
 
         gsBoundaryConditions<> clamped;

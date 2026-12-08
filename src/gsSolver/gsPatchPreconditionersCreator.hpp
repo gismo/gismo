@@ -42,6 +42,20 @@ gsBoundaryConditions<T> boundaryConditionsForDirection( const gsBoundaryConditio
 }
 
 template<typename T>
+void ensurePatchZero( const gsBoundaryConditions<T>& bc )
+{
+    for ( typename gsBoundaryConditions<T>::const_bciterator it = bc.beginAll(); it != bc.endAll(); ++it )
+        for ( typename gsBoundaryConditions<T>::const_iterator cond = it->second.begin(); cond != it->second.end(); ++cond )
+            GISMO_ENSURE( cond->patch() == 0,
+                "gsPatchPreconditionersCreator: boundary conditions must refer to patch 0 "
+                "(use gsBoundaryConditions::getConditionsForPatch for a multipatch set)." );
+    for ( typename gsBoundaryConditions<T>::const_citerator it = bc.cornerBegin(); it != bc.cornerEnd(); ++it )
+        GISMO_ENSURE( it->patch == 0,
+            "gsPatchPreconditionersCreator: boundary conditions must refer to patch 0 "
+            "(use gsBoundaryConditions::getConditionsForPatch for a multipatch set)." );
+}
+
+template<typename T>
 gsBoundaryConditions<T> boundaryConditionsForComponent( const gsBoundaryConditions<T>& bc, short_t component )
 {
     gsBoundaryConditions<T> result;
@@ -549,6 +563,9 @@ typename gsPatchPreconditionersCreator<T>::OpUPtr gsPatchPreconditionersCreator<
         "gsPatchPreconditionersCreator<T>::fastDiagonalizationOp() needs one beta per direction." );
     GISMO_ASSERT ( (beta.array() > 0).all(),
         "gsPatchPreconditionersCreator<T>::fastDiagonalizationOp() needs positive betas." );
+    GISMO_ENSURE ( alpha >= (T)(0),
+        "gsPatchPreconditionersCreator<T>::fastDiagonalizationOp() needs non-negative alpha." );
+    ensurePatchZero(bc);
 
     return fastDiagonalization(basis, bc, opt, alpha, beta, 0);
 }
@@ -564,6 +581,7 @@ typename gsPatchPreconditionersCreator<T>::OpUPtr gsPatchPreconditionersCreator<
     const index_t d = basis.dim();
     GISMO_ASSERT ( geo.domainDim() == d && geo.targetDim() == d,
         "gsPatchPreconditionersCreator<T>::fastDiagonalizationOp(): geometry and basis do not fit." );
+    ensurePatchZero(bc);
 
     std::vector< univariateQuadrature<T> > qu(d);
     for ( index_t k=0; k<d; ++k )
@@ -593,6 +611,7 @@ typename gsPatchPreconditionersCreator<T>::OpUPtr gsPatchPreconditionersCreator<
     T alpha
     )
 {
+    ensurePatchZero(bc);
     std::vector< gsBoundaryConditions<T> > bcs;
     for ( index_t c=0; c<basis.dim(); ++c )
         bcs.push_back( boundaryConditionsForComponent(bc,(short_t)c) );
@@ -614,8 +633,12 @@ typename gsPatchPreconditionersCreator<T>::OpUPtr gsPatchPreconditionersCreator<
         "gsPatchPreconditionersCreator<T>::elasticityFastDiagonalizationOp() needs boundary conditions for each component." );
     GISMO_ASSERT ( mu > 0 && lambda + mu > 0,
         "gsPatchPreconditionersCreator<T>::elasticityFastDiagonalizationOp() needs mu>0 and lambda+mu>0." );
+    GISMO_ENSURE ( alpha >= (T)(0),
+        "gsPatchPreconditionersCreator::elasticityFastDiagonalizationOp(): alpha must be non-negative." );
 
     const index_t d = basis.dim();
+    for ( index_t c=0; c<d; ++c )
+        ensurePatchZero(bc[c]);
     if (alpha == (T)(0))
         for ( index_t c=0; c<d; ++c )
         {
@@ -729,7 +752,7 @@ typename gsPatchPreconditionersCreator<T>::OpUPtr gsPatchPreconditionersCreator<
     for ( index_t i=0; i<d; ++i )
     {
         // Solve generalized eigenvalue problem
-        ges.compute(local_stiff[i], local_mass[i], gsEigen::ComputeEigenvectors);
+        ges.compute(local_stiff[i].toDense(), local_mass[i].toDense(), gsEigen::ComputeEigenvectors);
         // Q^T M Q = I, or M = Q^{-T} Q^{-1}
         // Q^T K Q = D, or K = Q^{-T} D Q^{-1}
 
