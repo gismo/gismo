@@ -113,11 +113,9 @@
 #include <linkcell.h>
 #endif
 
-#if defined(__has_include)
-#  if __has_include(<gsElasticity/src/gsElasticityAssembler.h>)
-#    include <gsElasticity/src/gsElasticityAssembler.h>
-#    define IETI_HAVE_ELASTICITY 1
-#  endif
+#ifdef gsElasticity_ENABLED
+#  include <gsElasticity/src/gsElasticityAssembler.h>
+#  define IETI_HAVE_ELASTICITY 1
 #endif
 
 using namespace gismo;
@@ -976,6 +974,7 @@ void buildReference(const Options& o, Problem& R, int& status, std::string& fail
     if (!numberingIsIdentity(R)) { status = 1; failures += " numbering"; }
 }
 
+#ifdef IETI_WITH_LINKCELL
 /// Free dofs of global patch k (all components) with the dofs of its
 /// clamped sides eliminated; the weight of the linkcell partition
 index_t patchFreeDofs(const Problem& P, const Options& o, index_t k)
@@ -994,6 +993,7 @@ index_t patchFreeDofs(const Problem& P, const Options& o, index_t k)
     el.erase(std::unique(el.begin(), el.end()), el.end());
     return P.dim * (b->size() - (index_t)el.size());
 }
+#endif
 
 //---------------------------------------------------------------------------
 // Patch-local data
@@ -1573,6 +1573,38 @@ struct Dual
 
     real_t norm(Par& par, const Matrix& a) const { return math::sqrt(dot(par, a, a)); }
 
+    /// Inner products of a consistent vector with a batch of consistent vectors
+    void dotBatch(Par& par, const Matrix& a, const std::vector<Matrix>& bs,
+                  std::vector<real_t>& out) const
+    {
+        const size_t m = bs.size();
+        out.assign(m, (real_t)0);
+        if (m == 0) return;
+        if (!distributed)
+        {
+            for (size_t j=0; j<m; ++j) out[j] = a.col(0).dot(bs[j].col(0));
+            return;
+        }
+        for (size_t j=0; j<m; ++j)
+        {
+            real_t s = 0;
+            for (index_t i=0; i<nLocal; ++i) s += weight(i,0)*a(i,0)*bs[j](i,0);
+            out[j] = s;
+        }
+#ifdef GISMO_WITH_MPI
+        if (par.size > 1)
+        {
+            const double t = MPI_Wtime();
+            std::vector<real_t> r(m, (real_t)0);
+            MPI_Allreduce(out.data(), r.data(), (int)m, MPI_DOUBLE, MPI_SUM, par.comm);
+            out.swap(r);
+            par.commTime  += MPI_Wtime() - t;
+            par.commCalls += 1;
+            par.commBytes += 8.0 * m;
+        }
+#endif
+    }
+
     /// The vector in the global numbering, on every rank (for the checks)
     Matrix global(Par& par, const Matrix& x) const
     {
@@ -2015,8 +2047,8 @@ double dualKernelTime(const std::vector<JumpMatrix>& B, index_t n, index_t reps)
 /// Counters of the inner iterations
 struct InnerStats
 {
-    double dirCalls, dirIters, conCalls, conIters;
-    InnerStats() : dirCalls(0), dirIters(0), conCalls(0), conIters(0) {}
+    double dirCalls, dirIters, dirMaxed, conCalls, conIters, conMaxed;
+    InnerStats() : dirCalls(0), dirIters(0), dirMaxed(0), conCalls(0), conIters(0), conMaxed(0) {}
 };
 
 /// Sides (1..2*dim) of global patch k that carry a clamp and/or an interface
@@ -2067,21 +2099,26 @@ public:
         real_t rz = r.col(0).dot(z.col(0));
         const real_t rz0 = rz;
         index_t it = 0;
+        bool converged = !(rz0 > 0);
         if (rz0 > 0)
             for (; it<m_maxit; ++it)
             {
                 Ap = m_A * p;
-                const real_t a = rz / p.col(0).dot(Ap.col(0));
+                const real_t pAp = p.col(0).dot(Ap.col(0));
+                if (!(pAp > 0)) break;
+                const real_t a = rz / pAp;
                 x += a * p;
                 r -= a * Ap;
                 m_M->apply(r, z);
                 const real_t rzn = r.col(0).dot(z.col(0));
-                if (rzn <= m_tol*m_tol*rz0) { ++it; break; }
+                if (rzn <= m_tol*m_tol*rz0) { converged = true; ++it; break; }
+                if (!(rzn > 0)) break;
                 p = z + (rzn/rz) * p;
                 rz = rzn;
             }
         m_st->dirCalls += 1;
         m_st->dirIters += it;
+        if (!converged) m_st->dirMaxed += 1;
     }
     index_t rows() const { return m_A.rows(); }
     index_t cols() const { return m_A.rows(); }
@@ -2141,65 +2178,60 @@ public:
         Matrix x;
         x.setZero(n, 1);
         if (z.norm() > 0)
-            x = m_MCt * m_S.solve(z);
-        static int dbg = 0;
-        if (dbg < 3 && z.norm() > 0)
         {
-            ++dbg;
-            gsInfo << "diagnostic particular solution: |C x - z| " << (Matrix(m_C * x) - z).norm()
-                   << ", |z| " << z.norm() << ", |x| " << x.norm() << ", rank of S " << m_S.rank()
-                   << " of " << nc << "\n";
+            x = m_MCt * m_S.solve(z);
+            Matrix dz = z - m_C * x;
+            if (dz.norm() > 0)
+                x += m_MCt * m_S.solve(dz);
         }
-        Matrix r = w - m_A * x;
+        Matrix g = w - m_A * x;
         Matrix v;
-        project(r, v);
+        project(g, v);
         Matrix p = v, Ap;
-        real_t rz = r.col(0).dot(v.col(0));
+        real_t rz = g.col(0).dot(v.col(0));
         const real_t rz0 = rz;
         index_t it = 0;
+        bool converged = !(rz0 > 0);
         if (rz0 > 0)
             for (; it<m_maxit; ++it)
             {
                 Ap = m_A * p;
-                const real_t a = rz / p.col(0).dot(Ap.col(0));
+                const real_t pAp = p.col(0).dot(Ap.col(0));
+                if (!(pAp > 0)) break;
+                const real_t a = rz / pAp;
                 x += a * p;
-                r -= a * Ap;
-                project(r, v);
-                const real_t rzn = r.col(0).dot(v.col(0));
-                if (rzn <= m_tol*m_tol*rz0) { ++it; break; }
+                g -= a * Ap;
+                project(g, v);
+                const real_t rzn = g.col(0).dot(v.col(0));
+                if (rzn <= m_tol*m_tol*rz0) { converged = true; ++it; break; }
+                if (!(rzn > 0)) break;
                 p = v + (rzn/rz) * p;
                 rz = rzn;
             }
-        static int dbg2 = 0;
-        if (dbg2 < 2 && z.norm() > 0)
-        {
-            ++dbg2;
-            Matrix Cd;
-            Cd.setZero(nc, n);
-            for (index_t k2=0; k2<m_C.outerSize(); ++k2)
-                for (SparseMatrix::InnerIterator it2(m_C, k2); it2; ++it2)
-                    Cd(it2.row(), it2.col()) = it2.value();
-            gsInfo << "diagnostic constrained CG end: iterations " << it << ", |C x - z| " << (Cd*x - z).norm()
-                   << ", |x| " << x.norm() << ", rz0 " << rz0 << ", rz " << rz << ", |C| " << Cd.norm() << "\n";
-        }
         m_st->conCalls += 1;
         m_st->conIters += it;
+        if (!converged) m_st->conMaxed += 1;
         out.setZero(n+nc, 1);
         out.topRows(n) = x;
     }
     index_t rows() const { return m_A.rows() + m_C.rows(); }
     index_t cols() const { return rows(); }
 private:
-    /// v = M^{-1} r - M^{-1} C^T (C M^{-1} C^T)^{-1} C M^{-1} r
-    void project(const Matrix& r, Matrix& v) const
+    /// Strip range(C^T) from g and set v = M^{-1} g with C v = 0.
+    /// Removing C^T y from g makes g -> 0 at convergence instead of
+    /// stagnating near C^T mu, avoiding cancellation in g.dot(v) when
+    /// inner-tol is tight or float-factor is small.
+    void project(Matrix& g, Matrix& v) const
     {
-        m_M->apply(r, v);
-        // A second pass removes the loss of feasibility by rounding that
-        // accumulates over the iterations with a single projection.
+        m_M->apply(g, v);
         for (int pass=0; pass<2; ++pass)
         {
+            const real_t gNorm = g.norm();
             Matrix t = m_S.solve(Matrix(m_C * v));
+            g -= m_C.transpose() * t;
             v -= m_MCt * t;
+            if (pass == 0 && g.norm() < (real_t)(0.1) * gNorm)
+                m_M->apply(g, v);
         }
     }
     SparseMatrix m_A;
@@ -2873,7 +2905,7 @@ void IetiMpi::setup(Timers& t, Memory& mem)
                     << ": the patch is not a box with interfaces on the sides of its skeleton.");
                 dirichletSolver = memory::make_shared(new InnerCg(blocks.A11, M, m_opt.innerTol,
                     m_opt.innerMaxIt, m_stats));
-                if (m_opt.check && q == 0 && m_par.rank == 0)
+                if (m_opt.check && !m_opt.quiet && q == 0 && m_par.rank == 0)
                 {
                     Matrix b = Matrix::Random(blocks.A11.rows(), 1), xi, xe;
                     dirichletSolver->apply(b, xi);
@@ -2915,7 +2947,7 @@ void IetiMpi::setup(Timers& t, Memory& mem)
                 p.solver->apply(in, out);
                 p.Psi.col(j) = out.topRows(p.n).col(0);
             }
-            if (m_opt.check && q == 0 && m_par.rank == 0)
+            if (m_opt.check && !m_opt.quiet && q == 0 && m_par.rank == 0)
             {
                 Matrix Cd;
                 Cd.setZero(nc, p.n);
@@ -3364,6 +3396,75 @@ CgInfo cgDistributed(const Op& A, const Op& M, const Dual& D, Par& par, const Ma
     return info;
 }
 
+/// Truncated flexible conjugate gradients (Notay, SIAM J. Sci. Comput. 22,
+/// 2000) with the inner products of the multiplier layout (replicated or
+/// distributed). Keeps the last mTrunc search directions and their images
+/// under A so that a mildly varying inexact local solver or preconditioner
+/// does not stall the outer iteration.
+CgInfo fcgDistributed(const Op& A, const Op& M, const Dual& D, Par& par, const Matrix& rhs,
+                      Matrix& x, real_t tol, index_t maxIt, index_t mTrunc = 20)
+{
+    CgInfo info;
+    info.iterations = 0;
+    info.error = 0;
+    info.cond = -1;
+    const real_t rhsNorm = D.norm(par, rhs);
+    if (rhsNorm == 0)
+    {
+        x.setZero(rhs.rows(), 1);
+        return info;
+    }
+    Matrix tmp, res;
+    A.apply(x, tmp);
+    res = rhs - tmp;
+    info.error = D.norm(par, res) / rhsNorm;
+    if (info.error < tol) return info;
+
+    std::vector<Matrix> dir, Adir;
+    std::vector<real_t> dAd;
+    std::vector<real_t> dots;
+    size_t nextSlot = 0;
+    Matrix w, d, q;
+
+    while (info.iterations < maxIt)
+    {
+        ++info.iterations;
+        M.apply(res, w);
+        d = w;
+        if (!Adir.empty())
+        {
+            D.dotBatch(par, w, Adir, dots);
+            for (size_t j=0; j<dir.size(); ++j)
+                d -= (dots[j] / dAd[j]) * dir[j];
+        }
+        A.apply(d, q);
+        const real_t delta = D.dot(par, d, q);
+        if (!(delta > 0)) break;
+        const real_t alpha = D.dot(par, d, res) / delta;
+        x   += alpha * d;
+        res -= alpha * q;
+        info.error = D.norm(par, res) / rhsNorm;
+        if (info.error < tol) break;
+        if (mTrunc > 0)
+        {
+            if ((index_t)dir.size() < mTrunc)
+            {
+                dir.push_back(d);
+                Adir.push_back(q);
+                dAd.push_back(delta);
+            }
+            else
+            {
+                dir[nextSlot]  = d;
+                Adir[nextSlot] = q;
+                dAd[nextSlot]  = delta;
+                nextSlot = (nextSlot + 1) % (size_t)mTrunc;
+            }
+        }
+    }
+    return info;
+}
+
 //---------------------------------------------------------------------------
 // Reference: the serial IETI-DP of the library classes (all patches)
 //---------------------------------------------------------------------------
@@ -3444,7 +3545,7 @@ int main(int argc, char* argv[])
     o.young = 1.0; o.poisson = 0.3;
     o.primal = "ve"; o.eliminateVertices = false;
     o.localSolver = "lu"; o.partition = "lex";
-    o.tol = 1e-12; o.maxIt = 500; o.innerTol = 1e-10; o.innerMaxIt = 1000;
+    o.tol = 1e-12; o.maxIt = 500; o.innerTol = -1; o.innerMaxIt = 1000;
     o.floatFactor = 1e-1;
     o.check = o.checkDirect = o.checkTopology = o.fastDiag = o.quiet = false;
     o.cost = "n2"; o.lcMethod = 1;
@@ -3473,7 +3574,7 @@ int main(int argc, char* argv[])
     cmd.addSwitch("",  "eliminate-vertices", "Eliminate vertex constraints in the local systems", o.eliminateVertices);
     cmd.addString("",  "local-solver", "Local solver: lu, ldlt (ldlt only with --eliminate-vertices and primal v) fastdiag-dirichlet (inner CG preconditioned by fast diagonalization for the Dirichlet solves of the preconditioner, exact constrained solves) or fastdiag (inexact Dirichlet and constrained solves; box patches only)", o.localSolver);
     cmd.addReal  ("",  "float-factor", "Factor of the shift alpha = factor*mu*vol/emax^2 on floating patches (fast diagonalization)", o.floatFactor);
-    cmd.addReal  ("",  "inner-tol", "Relative tolerance of the inner CG of --local-solver=fastdiag", o.innerTol);
+    cmd.addReal  ("",  "inner-tol", "Relative tolerance of the inner CG of --local-solver=fastdiag (<= 0: automatic, paired with --tol)", o.innerTol);
     cmd.addInt   ("",  "inner-maxit", "Maximum number of inner CG iterations", o.innerMaxIt);
     cmd.addString("",  "partition", "Patch distribution: lex, morton or linkcell (needs GISMO_WITH_LINKCELL)", o.partition);
     cmd.addString("",  "cost",      "Patch weight of the linkcell partition: n (unknowns) or n2 (squared)", o.cost);
@@ -3482,7 +3583,7 @@ int main(int argc, char* argv[])
     cmd.addReal  ("t", "tol",       "Relative residual tolerance of the CG solver", o.tol);
     cmd.addInt   ("",  "maxit",     "Maximum number of CG iterations", o.maxIt);
     cmd.addSwitch("",  "check",     "Compare with the serial IETI-DP of the library classes", o.check);
-    cmd.addSwitch("",  "check-direct", "Compare with a direct solve of the global system (gsElasticityAssembler)", o.checkDirect);
+    cmd.addSwitch("",  "check-direct", "Compare with a direct solve of the global system (needs optional module gsElasticity)", o.checkDirect);
     cmd.addSwitch("q", "quiet",     "Print only the result line", o.quiet);
     cmd.addString("",  "tag",       "Label copied to the result line", o.tag);
     cmd.addSwitch("",  "setup-only", "Stop after the coarse problem and print the timing split of the setup", o.setupOnly);
@@ -3516,9 +3617,15 @@ int main(int argc, char* argv[])
                  "--emulate-ranks needs --setup-only and one MPI rank.");
 
     GISMO_ENSURE(par.size <= P.nPatches, "More ranks than patches.");
-    if (o.localSolver == "fastdiag" || o.localSolver == "fastdiag-dirichlet")
+    const bool inexactLocal = (o.localSolver == "fastdiag" || o.localSolver == "fastdiag-dirichlet");
+    if (inexactLocal)
     {
         GISMO_ENSURE(!o.eliminateVertices, "--local-solver=fastdiag does not eliminate vertices.");
+        if (o.innerTol <= 0)
+            o.innerTol = std::max<real_t>((real_t)(1e-13), std::min<real_t>((real_t)(1e-10), (real_t)(1e-2) * o.tol));
+        else if (o.innerTol > o.tol && par.rank == 0 && !o.quiet)
+            gsWarn << "--inner-tol (" << o.innerTol << ") is looser than --tol ("
+                   << o.tol << "); outer solve may stall before reaching --tol.\n";
         // The inexact operator differs from the exact one by the inner tolerance.
         o.gateMult = o.gateL2 = o.gateComp = o.gateDirectL2 = o.gateDirectComp = 1e-6;
     }
@@ -3616,7 +3723,12 @@ int main(int argc, char* argv[])
 
     // The problem on all patches, on every rank, for the checks
     Problem R;
-    const bool needReference = o.check || o.checkDirect || o.checkTopology;
+#ifdef IETI_HAVE_ELASTICITY
+    const bool doCheckDirect = o.checkDirect;
+#else
+    const bool doCheckDirect = false;
+#endif
+    const bool needReference = o.check || doCheckDirect || o.checkTopology;
     if (needReference)
     {
         buildReference(o, R, status, failures);
@@ -3724,7 +3836,14 @@ int main(int argc, char* argv[])
     par.commTime = 0; par.commCalls = 0; par.commBytes = 0;
     ieti.resetCoarseTimes();
     t0 = wallTime();
-    if (dual.distributed)
+    if (inexactLocal)
+    {
+        const CgInfo ci = fcgDistributed(ieti.schur(), ieti.prec(), dual, par, ieti.rhs(), lambda, o.tol, o.maxIt);
+        iterations = ci.iterations;
+        converged  = ci.error < o.tol;
+        cond       = ci.cond;
+    }
+    else if (dual.distributed)
     {
         const CgInfo ci = cgDistributed(ieti.schur(), ieti.prec(), dual, par, ieti.rhs(), lambda, o.tol, o.maxIt);
         iterations = ci.iterations;
@@ -3772,7 +3891,7 @@ int main(int argc, char* argv[])
     real_t l2norm = -1;
     const index_t dim = P.dim;
     std::vector<SparseMatrix> mass;
-    if (o.check || o.checkDirect)
+    if (o.check || doCheckDirect)
     {
         for (size_t i=0; i<ieti.patches().size(); ++i)
             mass.push_back(assembleMass(P, ieti.patches()[i].k));
@@ -3859,8 +3978,8 @@ int main(int argc, char* argv[])
         if (!(chkDirComp <= o.gateDirectComp)) { status = 1; failures += " direct-compliance"; }
     }
 #else
-    if (o.checkDirect)
-    { status = 1; failures += " direct-check-unavailable"; }
+    if (o.checkDirect && par.rank == 0 && !o.quiet)
+        gsInfo << "note: --check-direct skipped (built without optional module gsElasticity).\n";
 #endif
 
     // Topology cross-check
@@ -3876,7 +3995,7 @@ int main(int argc, char* argv[])
         const std::set<std::pair<int,int> > viaLc = patchPairsLinkcell(R, o, nDofPairs);
         lcPairs = (index_t)viaLc.size();
         ok = ok && (viaLc == viaMapper);
-        if (par.rank == 0)
+        if (par.rank == 0 && !o.quiet)
             gsInfo << "topology: patch pairs linkcell=" << viaLc.size() << " dof-mapper=" << viaMapper.size()
                    << " computeTopology(faces)=" << viaTopo.size() << " coincident-dof-pairs=" << nDofPairs << "\n";
         topo = ok ? "PASS" : "FAIL";
@@ -3905,7 +4024,9 @@ int main(int argc, char* argv[])
     const double tDual = par.maxOf(tm.dual);
     const real_t condMax  = cond;
     const double dirCalls = par.sumOf(ieti.stats().dirCalls), dirIters = par.sumOf(ieti.stats().dirIters),
-                 conCalls = par.sumOf(ieti.stats().conCalls), conIters = par.sumOf(ieti.stats().conIters);
+                 dirMaxed = par.sumOf(ieti.stats().dirMaxed),
+                 conCalls = par.sumOf(ieti.stats().conCalls), conIters = par.sumOf(ieti.stats().conIters),
+                 conMaxed = par.sumOf(ieti.stats().conMaxed);
     const std::string memFields = mem.fields(par);
     const double tCsolveMax = par.maxOf(tCsolve), tCcommMax = par.maxOf(tCcomm);
     index_t cgItTot = 0, cgItMax = 0;
@@ -3918,6 +4039,10 @@ int main(int argc, char* argv[])
 
     if (par.rank == 0)
     {
+        if ((dirMaxed > 0 || conMaxed > 0) && !o.quiet)
+            gsWarn << "inner CG did not converge within --inner-maxit (" << o.innerMaxIt
+                   << ") (dirichlet=" << dirMaxed
+                   << ", constrained=" << conMaxed << ").\n";
         std::ostringstream os;
         os.precision(10);
         os << "RESULT"
@@ -3982,8 +4107,10 @@ int main(int argc, char* argv[])
            << " local_solver=" << o.localSolver
            << " inner_dir_calls=" << dirCalls
            << " inner_dir_iters=" << dirIters
+           << " inner_dir_maxed=" << dirMaxed
            << " inner_con_calls=" << conCalls
            << " inner_con_iters=" << conIters
+           << " inner_con_maxed=" << conMaxed
            << " cond=" << condMax
            << " relres=" << relRes
            << " compliance=" << compliance
