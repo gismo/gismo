@@ -82,6 +82,25 @@ void addJump(gsIetiSystem<real_t>& system, JumpMatrix jump)
     system.addSubdomain(jump.moveToPtr(), makeMatrixOp(A.moveToPtr()), give(rhs));
 }
 
+void addJump(gsScaledDirichletPrec<real_t>& prec, JumpMatrix jump)
+{
+    const index_t n = jump.cols();
+    gsSparseMatrix<real_t> S(n, n);
+    S.setIdentity();
+    prec.addSubdomain(jump.moveToPtr(), makeMatrixOp(S.moveToPtr()));
+}
+
+void addPrimalJump(gsPrimalSystem<real_t>& primal, const JumpMatrix& jump)
+{
+    const index_t n = jump.cols();
+    gsSparseMatrix<real_t> A(n, n);
+    A.setIdentity();
+    gsMatrix<real_t> rhs(n, 1);
+    rhs.setZero();
+    gsSparseMatrix<real_t> basis(n, primal.nPrimalDofs());
+    primal.addContribution(jump, A, rhs, give(basis));
+}
+
 } // namespace
 
 SUITE(gsIetiMapper_test)
@@ -91,7 +110,8 @@ SUITE(gsIetiMapper_test)
 // with no rows on the others. The multiplier count is the count of the full
 // problem, also when the first patch is outside the list. Edge averages use
 // the same primal numbering. An index outside the patch range throws, and a
-// zero-row jump matrix is rejected by gsIetiSystem.
+// zero-row jump matrix is rejected by gsIetiSystem, gsScaledDirichletPrec
+// and gsPrimalSystem.
 TEST(patch_subset)
 {
     gsMultiPatch<real_t> mp = gsNurbsCreator<real_t>::BSplineSquareGrid(2, 2, 1.0);
@@ -144,9 +164,18 @@ TEST(patch_subset)
 
     gsIetiSystem<real_t> system;
     addJump(system, sub.jumpMatrix(1));
+    gsScaledDirichletPrec<real_t> prec;
+    addJump(prec, sub.jumpMatrix(1));
+    gsPrimalSystem<real_t> primal(sub.nPrimalDofs());
+    addPrimalJump(primal, sub.jumpMatrix(1));
+    gsPrimalSystem<real_t> primalZero(0);
+    addPrimalJump(primalZero, sub.jumpMatrix(0));
     {
         MuteOutput mute;
         CHECK_THROW(addJump(system, sub.jumpMatrix(0)), std::runtime_error);
+        CHECK_THROW(addJump(prec, sub.jumpMatrix(0)), std::runtime_error);
+        CHECK_THROW(addPrimalJump(primal, sub.jumpMatrix(0)), std::runtime_error);
+        CHECK_THROW(addPrimalJump(primalZero, sub.jumpMatrix(1)), std::runtime_error);
     }
 
     const std::vector<index_t> negative(1, -1);
