@@ -184,8 +184,12 @@ void gsPrimalSystem<T>::addContribution(
         OpPtr embedding
     )
 {
-    if (m_jumpMatrix.rows()==0&&m_jumpMatrix.cols()==0)
+    if (m_primalBases.empty())
         m_jumpMatrix.resize(jumpMatrix.rows(),nPrimalDofs());
+    else
+        GISMO_ENSURE( m_jumpMatrix.rows() == jumpMatrix.rows(),
+            "gsPrimalSystem::addContribution: The dimension of the given transfer matrix "
+            "is incompatible to the transfer matrices given previously." );
 
     GISMO_ASSERT( primalBasis.cols() == m_jumpMatrix.cols(),
         "gsPrimalSystem::incorporate: The given problem size does not match the stored primal problem size. "
