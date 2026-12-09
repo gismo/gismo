@@ -279,7 +279,8 @@ template<class T>
 gsSparseMatrix<T> gsFrogBuildCouplingMapCore(const gsFrogMesh<T> & mesh,
                                              const std::map<index_t, gsFrogTemplate<T> > & templates,
                                              short_t p,
-                                             index_t * numTemplateDofs)
+                                             index_t * numTemplateDofs,
+                                             std::vector<index_t> * evDofRanges)
 {
     typedef gsFrogMesh<T> FrogMesh;
     const index_t nF = mesh.nFaces();
@@ -326,6 +327,8 @@ gsSparseMatrix<T> gsFrogBuildCouplingMapCore(const gsFrogMesh<T> & mesh,
             evNbrFaces.insert(*it);
         evNbrs.push_back(evmap.coveredFaces);
         evTemplateSigs.push_back(std::map<Sig, index_t>());
+        if (evDofRanges)
+            evDofRanges->push_back(static_cast<index_t>(columns.size()));
 
         for (index_t f = 0; f < tmpl.numFunctions(); ++f)
         {
@@ -365,6 +368,8 @@ gsSparseMatrix<T> gsFrogBuildCouplingMapCore(const gsFrogMesh<T> & mesh,
     }
     if (numTemplateDofs)
         *numTemplateDofs = static_cast<index_t>(columns.size()); // template dofs come first
+    if (evDofRanges)
+        evDofRanges->push_back(static_cast<index_t>(columns.size())); // one past the last EV range
 
     // (2) regular region: all faces outside the EV cores get (p-1)^2 inner dofs
     //     with the C1 stencil. A stencil whose restriction to an EV neighborhood
@@ -505,11 +510,12 @@ template<class T>
 gsSparseMatrix<T> gsFrogBuildCouplingMap(const gsFrogMesh<T> & mesh,
                                          const gsFrogTemplate<T> & tmpl,
                                          short_t p,
-                                         index_t * numTemplateDofs)
+                                         index_t * numTemplateDofs,
+                                         std::vector<index_t> * evDofRanges)
 {
     std::map<index_t, gsFrogTemplate<T> > templates;
     templates[tmpl.valence()] = tmpl;
-    return internal::gsFrogBuildCouplingMapCore(mesh, templates, p, numTemplateDofs);
+    return internal::gsFrogBuildCouplingMapCore(mesh, templates, p, numTemplateDofs, evDofRanges);
 }
 
 /// Build the coupling map from already-loaded templates, one per EV valence.
@@ -517,9 +523,10 @@ template<class T>
 gsSparseMatrix<T> gsFrogBuildCouplingMap(const gsFrogMesh<T> & mesh,
                                          const std::map<index_t, gsFrogTemplate<T> > & templates,
                                          short_t p,
-                                         index_t * numTemplateDofs)
+                                         index_t * numTemplateDofs,
+                                         std::vector<index_t> * evDofRanges)
 {
-    return internal::gsFrogBuildCouplingMapCore(mesh, templates, p, numTemplateDofs);
+    return internal::gsFrogBuildCouplingMapCore(mesh, templates, p, numTemplateDofs, evDofRanges);
 }
 
 /// Build the coupling map from a template directory: loads
@@ -528,7 +535,8 @@ template<class T>
 gsSparseMatrix<T> gsFrogBuildCouplingMap(const gsFrogMesh<T> & mesh,
                                          const std::string & templateDir,
                                          short_t p,
-                                         index_t * numTemplateDofs)
+                                         index_t * numTemplateDofs,
+                                         std::vector<index_t> * evDofRanges)
 {
     std::map<index_t, gsFrogTemplate<T> > templates;
     const std::vector<typename gsFrogMesh<T>::Vertex> evs = mesh.extraordinaryVertices();
@@ -538,7 +546,7 @@ gsSparseMatrix<T> gsFrogBuildCouplingMap(const gsFrogMesh<T> & mesh,
         if (templates.find(v) == templates.end())
             templates[v].load(templateDir, v, p);
     }
-    return internal::gsFrogBuildCouplingMapCore(mesh, templates, p, numTemplateDofs);
+    return internal::gsFrogBuildCouplingMapCore(mesh, templates, p, numTemplateDofs, evDofRanges);
 }
 
 // Defined here (not in gsFrogMesh.hpp) because it needs internal::gsFrogEVMap

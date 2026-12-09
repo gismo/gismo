@@ -184,9 +184,10 @@ public:
     /// as one more geometry dimension. Returns the errors at the quadrature
     /// points (linf, l2, l2rel) and the global basis coefficients of the fit.
     /// Among all least-squares coefficient vectors (the generating system may
-    /// be overcomplete, making the normal equations singular), the
-    /// minimum-variance one is returned (minimizing sum_i (c_i - mean(c))^2,
-    /// not the min-norm one); the fitted function is the same either way.
+    /// be overcomplete, making the normal equations singular), the one
+    /// minimizing the localized objective is returned: c_i^2 for dofs not
+    /// near an EV, (c_i - mean)^2 per EV for the template dofs of that EV
+    /// (see gsFrogBasis::evDofRanges); the fitted function is the same either way.
     /// (Defined in gsFrogBasis.hpp.)
     FitResult addFitDimension(const gsFunction<T> & func,
                               const gsFrogBasis<T> & basis,

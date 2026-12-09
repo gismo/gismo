@@ -85,6 +85,12 @@ public:
     /// to get the f-th generating-system function as a gsFrogSpline.
     index_t numTemplateFunctions() const { return m_numTemplate; }
 
+    /// Per-EV template dof ranges (valid after loadFromTemplate): nEV+1
+    /// entries, the generating-system dofs of EV e are [r[e], r[e+1]) (the
+    /// leading dofs of the coupling map; EVs in the order of
+    /// gsFrogMesh::extraordinaryVertices). Empty for initIdentity.
+    const std::vector<index_t> & evDofRanges() const { return m_evDofRanges; }
+
     MeshConstPtr mesh() const { return m_mesh; }
 
     /// Number of global dofs (basis functions)
@@ -113,11 +119,12 @@ public:
 
     /// Inverse-direction projection: least-squares global coefs of a spline
     /// given by its local (per-face Bezier) coefficients \a s, i.e. solve
-    /// S^T S c = S^T local with a 1e-14*maxdiag Tikhonov shift (the coupling
-    /// map can be rank-deficient by design for overcomplete generating
-    /// systems; the coef vector is then non-unique, the function is not).
-    /// Among all least-squares solutions, the minimum-variance one is
-    /// returned (minimizing sum_i (c_i - mean(c))^2, not the min-norm one).
+    /// S^T S c = S^T local (the coupling map can be rank-deficient by design
+    /// for overcomplete generating systems; the coef vector is then
+    /// non-unique, the function is not). Among all least-squares solutions,
+    /// the one minimizing the localized objective is returned exactly:
+    /// c_i^2 for dofs not near an EV, (c_i - mean)^2 per EV for that EV's
+    /// template dofs (see evDofRanges).
     /// (Defined in gsFrogBasis.hpp.)
     gsVector<T> projectToGlobal(const gsFrogSpline<T> & s) const;
 
@@ -131,6 +138,7 @@ private:
     gsSparseMatrix<T>   m_map;      // coupling map S
     gsMappedBasis<2,T>  m_mbasis;   // evaluable basis over the Bezier multi-basis
     index_t             m_numTemplate = 0; // leading dofs from the template files
+    std::vector<index_t> m_evDofRanges;    // per-EV template dof ranges (see evDofRanges)
 };
 
 } // namespace gismo

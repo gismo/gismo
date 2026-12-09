@@ -90,13 +90,18 @@ inline void frogTemplateToLocal(index_t i, index_t j, index_t r, short_t p,
     that come from the template files (the generating-system functions, in
     file order per EV).
 
+    If \a evDofRanges is given, it receives nEV+1 entries: the template dofs
+    of EV e are the leading dofs [r[e], r[e+1]) of the coupling map (EVs in
+    the order of gsFrogMesh::extraordinaryVertices, functions in file order).
+
     \ingroup Frog
 */
 template<class T>
 gsSparseMatrix<T> gsFrogBuildCouplingMap(const gsFrogMesh<T> & mesh,
                                          const std::string & templateDir,
                                          short_t p,
-                                         index_t * numTemplateDofs = nullptr);
+                                         index_t * numTemplateDofs = nullptr,
+                                         std::vector<index_t> * evDofRanges = nullptr);
 
 /// Same, but from an already-loaded template (no file I/O); every EV of the
 /// mesh must have valence == tmpl.valence().
@@ -104,14 +109,16 @@ template<class T>
 gsSparseMatrix<T> gsFrogBuildCouplingMap(const gsFrogMesh<T> & mesh,
                                          const gsFrogTemplate<T> & tmpl,
                                          short_t p,
-                                         index_t * numTemplateDofs = nullptr);
+                                         index_t * numTemplateDofs = nullptr,
+                                         std::vector<index_t> * evDofRanges = nullptr);
 
 /// Same, but from already-loaded templates, one per EV valence (no file I/O).
 template<class T>
 gsSparseMatrix<T> gsFrogBuildCouplingMap(const gsFrogMesh<T> & mesh,
                                          const std::map<index_t, gsFrogTemplate<T> > & templates,
                                          short_t p,
-                                         index_t * numTemplateDofs = nullptr);
+                                         index_t * numTemplateDofs = nullptr,
+                                         std::vector<index_t> * evDofRanges = nullptr);
 
 } // namespace gismo
 
