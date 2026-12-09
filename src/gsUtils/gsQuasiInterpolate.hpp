@@ -544,7 +544,7 @@ template<typename T>
 void gsQuasiInterpolate<T>::distributePoints(T a, T b, index_t n, gsMatrix<T> &points)
 {
     points.resize(1,n);
-    for(int k=0; k<n; k++)
+    for(index_t k=0; k<n; k++)
         points.at(k) = a + (T)k/(T)(n-1) * (b-a);
 }
 
