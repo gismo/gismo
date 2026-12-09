@@ -116,6 +116,8 @@ public:
     /// S^T S c = S^T local with a 1e-14*maxdiag Tikhonov shift (the coupling
     /// map can be rank-deficient by design for overcomplete generating
     /// systems; the coef vector is then non-unique, the function is not).
+    /// Among all least-squares solutions, the minimum-variance one is
+    /// returned (minimizing sum_i (c_i - mean(c))^2, not the min-norm one).
     /// (Defined in gsFrogBasis.hpp.)
     gsVector<T> projectToGlobal(const gsFrogSpline<T> & s) const;
 

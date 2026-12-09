@@ -20,9 +20,74 @@
 #include <gsIO/gsParaviewCollection.h>
 #include <gsIO/gsWriteParaview.h>
 #include <gsCore/gsField.h>
+#include <gsCore/gsFunction.h>
 
 namespace gismo
 {
+
+namespace internal
+{
+
+/// Per-patch function g(u) = | func(X(u)) - s(u) | in parametric coordinates:
+/// \a func is evaluated at the physical point X(u) of the geometry patch
+/// \a geo, \a s is a scalar Bezier patch on the same face. Used to export the
+/// exact pointwise fit error as a ParaView scalar field.
+template<class T>
+class gsFrogAbsErrorFn : public gsFunction<T>
+{
+public:
+    gsFrogAbsErrorFn(const gsGeometry<T> & geo, const gsFunction<T> & func,
+                     const gsTensorBSpline<2,T> & s)
+        : m_geo(&geo), m_func(&func), m_spline(s) { }
+
+    void eval_into(const gsMatrix<T> & u, gsMatrix<T> & res) const override
+    {
+        gsMatrix<T> x;
+        m_geo->eval_into(u, x);                 // g3 x n physical points
+        const index_t fd = m_func->domainDim();
+        const index_t gx = std::min<index_t>(fd, x.rows());
+        gsMatrix<T> xp(fd, x.cols());
+        xp.topRows(gx) = x.topRows(gx);
+        if (fd > x.rows()) xp.bottomRows(fd - x.rows()).setZero(); // zero-padded dims, as in addFitDimension
+        const gsMatrix<T> fv = m_func->eval(xp); // 1 x n
+        gsMatrix<T> sv;
+        m_spline.eval_into(u, sv);               // 1 x n
+        res = (fv - sv).cwiseAbs();
+    }
+
+    short_t domainDim() const override { return 2; }
+
+    /// Parameter domain of the face's Bezier patch (unit square)
+    gsMatrix<T> support() const override { return m_geo->support(); }
+
+private:
+    const gsGeometry<T> * m_geo;
+    const gsFunction<T> * m_func;
+    gsTensorBSpline<2,T>  m_spline;
+};
+
+/// Piecewise function set holding one gsFrogAbsErrorFn per face.
+template<class T>
+class gsFrogAbsErrorFnSet : public gsFunctionSet<T>
+{
+public:
+    void add(const gsGeometry<T> & geo, const gsFunction<T> & func,
+             const gsTensorBSpline<2,T> & s)
+    { m_fns.push_back(gsFrogAbsErrorFn<T>(geo, func, s)); }
+
+    const gsFunctionSet<T> & piece(const index_t i) const override
+    { return m_fns[i]; }
+    index_t nPieces() const override { return static_cast<index_t>(m_fns.size()); }
+    short_t domainDim() const override { return 2; }
+    gsMatrix<T> support() const override
+    { return m_fns.empty() ? gsMatrix<T>() : m_fns[0].support(); }
+
+private:
+    std::vector<gsFrogAbsErrorFn<T> > m_fns;
+};
+
+} // namespace internal
+
 
 template<class T>
 void gsFrogMesh<T>::setLinearGeometry()
@@ -136,6 +201,51 @@ void gsFrogMesh<T>::writeParaview(const std::string & fn) const
 {
     gsParaviewCollection<T> pc(fn);
     addParaviewTimeStep(pc, 0);
+    pc.save();
+}
+
+template<class T>
+void gsFrogMesh<T>::addParaviewErrorTimeStep(gsParaviewCollection<T> & pc, T time,
+                                             const gsFunction<T> & func,
+                                             const gsFrogSpline<T> & s,
+                                             const std::string & fieldName) const
+{
+    GISMO_ASSERT(!m_coefs.empty(), "gsFrogMesh::addParaviewErrorTimeStep: no geometry stored (geoDim=0).");
+    GISMO_ASSERT(s.mesh().get() == this,
+                 "gsFrogMesh::addParaviewErrorTimeStep: spline lives on a different mesh object.");
+    GISMO_ASSERT(s.dim() == 1,
+                 "gsFrogMesh::addParaviewErrorTimeStep: need a scalar spline.");
+    const index_t nF = nFaces();
+    const index_t g3 = std::min<index_t>(geoDim(), 3);
+
+    // geometry part: first g3 dims
+    std::vector<gsMatrix<T> > geoCoefs(nF);
+    for (index_t f = 0; f < nF; ++f)
+        geoCoefs[f] = m_coefs[f].leftCols(g3);
+    gsMultiPatch<T> mp = toMultiPatch(geoCoefs);
+
+    pc.newTimeStep(mp, time);
+
+    // exact |func - s| at the exported points, as a parametric field per face.
+    // NB: gsField stores non-owning pointers to mp and fns, which must outlive
+    // the addField call (they are locals here, so they do)
+    internal::gsFrogAbsErrorFnSet<T> fns;
+    for (index_t f = 0; f < nF; ++f)
+        fns.add(mp.piece(f), func, bezierPatch(f, s.coefs(f)));
+    gsField<T> field(mp, fns, true);
+    pc.addField(field, fieldName);
+
+    pc.saveTimeStep();
+}
+
+template<class T>
+void gsFrogMesh<T>::writeParaviewError(const std::string & fn,
+                                       const gsFunction<T> & func,
+                                       const gsFrogSpline<T> & s,
+                                       const std::string & fieldName) const
+{
+    gsParaviewCollection<T> pc(fn);
+    addParaviewErrorTimeStep(pc, 0, func, s, fieldName);
     pc.save();
 }
 

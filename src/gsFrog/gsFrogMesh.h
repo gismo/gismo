@@ -183,6 +183,10 @@ public:
     /// fit becomes a later dimension. The fitted control values are appended
     /// as one more geometry dimension. Returns the errors at the quadrature
     /// points (linf, l2, l2rel) and the global basis coefficients of the fit.
+    /// Among all least-squares coefficient vectors (the generating system may
+    /// be overcomplete, making the normal equations singular), the
+    /// minimum-variance one is returned (minimizing sum_i (c_i - mean(c))^2,
+    /// not the min-norm one); the fitted function is the same either way.
     /// (Defined in gsFrogBasis.hpp.)
     FitResult addFitDimension(const gsFunction<T> & func,
                               const gsFrogBasis<T> & basis,
@@ -206,6 +210,26 @@ public:
     /// Write the stored geometry as a single-timestep ParaView collection
     /// (same dimension rule as addParaviewTimeStep).
     void writeParaview(const std::string & fn) const;
+
+    /// Add one timestep of the stored geometry (first min(geoDim,3) dims)
+    /// plus the exact pointwise absolute error |func - s| of the scalar FROG
+    /// spline \a s (e.g. the fit from addFitDimension) as a scalar point-data
+    /// field \a fieldName to the collection \a pc (time value \a time).
+    /// The field is evaluated at the same points as the exported geometry,
+    /// so the written values are the true errors at those points.
+    /// (Defined in gsFrogMesh.hpp.)
+    void addParaviewErrorTimeStep(gsParaviewCollection<T> & pc, T time,
+                                  const gsFunction<T> & func,
+                                  const gsFrogSpline<T> & s,
+                                  const std::string & fieldName = "error") const;
+
+    /// Write the stored geometry (first min(geoDim,3) dims) plus the error
+    /// field |func - s| as a single-timestep ParaView collection
+    /// (see addParaviewErrorTimeStep). (Defined in gsFrogMesh.hpp.)
+    void writeParaviewError(const std::string & fn,
+                            const gsFunction<T> & func,
+                            const gsFrogSpline<T> & s,
+                            const std::string & fieldName = "error") const;
 
     /// Write a cloud of global-DOF coefficient vectors as a .vtp point cloud
     /// (writes <fn>.vtp). \a dofCoefs has one row per global DOF; the first

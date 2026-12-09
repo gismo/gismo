@@ -17,6 +17,53 @@
 namespace gismo
 {
 
+namespace internal
+{
+
+/// Solve the (possibly singular but consistent) normal equations \a M c = \a rhs
+/// (already carrying the eps*I Tikhonov shift, eps = 1e-14*maxdiag) and return
+/// the minimum-variance solution: among all least-squares solutions, the one
+/// minimizing sum_i (c_i - mean(c))^2 = c^T P c with P = I - 11^T/n.
+///
+/// Tikhonov selection: solutions of (M + eps*P)c = rhs converge to the
+/// minimizer of c^T P c over the solution set. By Sherman-Morrison, with
+/// A = M + eps*I (one factorization, two solves u = A^-1 rhs, v = A^-1 1):
+///     c = u + (eps/n) * s * v,   s = (1^T u) / (1 - (eps/n)(1^T v)).
+/// If the denominator vanishes (degenerate case M*1 = 0, where the variance
+/// is invariant along the all-ones direction), fall back to the min-norm
+/// solution u. CG is only a fallback if the direct factorization fails.
+template<class T>
+gsMatrix<T> gsFrogSolveMinVariance(const gsSparseMatrix<T> & M,
+                                   gsVector<T> & rhs, T eps)
+{
+    const index_t n = rhs.size();
+    typename gsSparseSolver<T>::SimplicialLDLT slv;
+    slv.compute(M);
+    if (slv.info() == gsEigen::Success)
+    {
+        const gsMatrix<T> u = slv.solve(rhs);
+        const gsMatrix<T> v = slv.solve(gsVector<T>::Ones(n));
+        const T denom = T(1) - (eps / n) * v.sum();
+        if (std::abs(denom) > T(1e-6))
+        {
+            const T s = u.sum() / denom;
+            return u + (eps / n) * s * v;
+        }
+        return u;   // degenerate: variance invariant along 1, use min-norm
+    }
+    gsConjugateGradient<T> solver(M);
+    gsOptionList solOpts = gsConjugateGradient<T>::defaultOptions();
+    solOpts.setReal("Tolerance", 1e-12);
+    solOpts.setInt("MaxIterations", 10000);
+    solver.setOptions(solOpts);
+    gsMatrix<T> c;
+    solver.solve(rhs, c);
+    return c;
+}
+
+} // namespace internal
+
+
 template<class T>
 void gsFrogBasis<T>::init(MeshConstPtr mesh, const gsSparseMatrix<T> & map)
 {
@@ -120,21 +167,8 @@ gsVector<T> gsFrogBasis<T>::projectToGlobal(const gsFrogSpline<T> & s) const
             for (typename gsSparseMatrix<T>::InnerIterator it(M, i); it; ++it)
                 if (it.row() == it.col()) it.valueRef() += 1e-14 * maxd;
     gsVector<T> rhs = m_map.transpose() * local;   // non-const: the solvers take it by ref
-    typename gsSparseSolver<T>::SimplicialLDLT slv;
-    slv.compute(M);
-    gsMatrix<T> c;   // solver VectorType is a dynamic matrix
-    if (slv.info() == gsEigen::Success)
-        c = slv.solve(rhs);
-    else
-    {
-        gsConjugateGradient<T> solver(M);
-        gsOptionList solOpts = gsConjugateGradient<T>::defaultOptions();
-        solOpts.setReal("Tolerance", 1e-12);
-        solOpts.setInt("MaxIterations", 10000);
-        solver.setOptions(solOpts);
-        solver.solve(rhs, c);
-    }
-    return c;
+    const T eps = 1e-14 * maxd;
+    return internal::gsFrogSolveMinVariance(M, rhs, eps);
 }
 
 template<class T>
@@ -236,24 +270,14 @@ gsFrogMesh<T>::addFitDimension(const gsFunction<T> & func,
     // factorization with 1e-14*maxdiag reproduces exactly representable
     // functions to round-off; CG is only a fallback if it fails.
     const T maxd = M.diagonal().maxCoeff();
+    const T eps = 1e-14 * maxd;
     if (maxd > 0)
         for (index_t i = 0; i < nD; ++i)
-            M.coeffRef(i, i) += 1e-14 * maxd;
+            M.coeffRef(i, i) += eps;
 
-    gsMatrix<T> c;
-    typename gsSparseSolver<T>::SimplicialLDLT slv;
-    slv.compute(M);
-    if (slv.info() == gsEigen::Success)
-        c = slv.solve(rhs);
-    else
-    {
-        gsConjugateGradient<T> solver(M);
-        gsOptionList solOpts = gsConjugateGradient<T>::defaultOptions();
-        solOpts.setReal("Tolerance", 1e-12);
-        solOpts.setInt("MaxIterations", 10000);
-        solver.setOptions(solOpts);
-        solver.solve(rhs, c);
-    }
+    // min-variance coefficient vector among all least-squares solutions
+    // (see internal::gsFrogSolveMinVariance)
+    gsMatrix<T> c = internal::gsFrogSolveMinVariance(M, rhs, eps);
 
     // errors at the quadrature points
     T linf = 0, l2 = 0, l2f = 0;

@@ -25,7 +25,10 @@
     one .vts per patch), where <base> is full-v<valence>p<degree> for the
     synthetic mesh and mesh-<meshFileBasename>-p<degree> for a mesh file.
     With --controlNet, a second collection fit-<base>_cnet.pvd with the
-    control nets is written.
+    control nets is written. With --error, a third collection
+    fit-<base>_err.pvd with the original mesh (without the appended fit
+    dimension) plus the exact pointwise absolute fit error |f - fit| as a
+    scalar field "error" is written.
 
     Command line parameters (see also --help):
     \code
@@ -47,6 +50,9 @@
    created inside it.         (default: output) -c, --controlNet Also export the
    control net (control point grid) of each patch into a separate .pvd
    collection.                             (default: off)
+    -e, --error      Also export the original mesh plus the exact pointwise
+   absolute fit error as a scalar
+   field into fit-<base>_err.pvd.       (default: off)
     \endcode
 
     This file is part of the G+Smo library.
@@ -73,6 +79,7 @@ int main(int argc, char* argv[])
     index_t quadPoints = -1; // -1 = default 2p+1
     std::string output("output");
     bool controlNet = false;
+    bool exportError = false;
 
     gsCmdLine cmd("Fit a function in a FROG basis on a FROG mesh and export to "
                   "ParaView.");
@@ -111,6 +118,11 @@ int main(int argc, char* argv[])
                   "Additionally export the control net (control point grid) of "
                   "each patch",
                   controlNet);
+    cmd.addSwitch("e", "error",
+                  "Additionally export the original mesh plus the exact "
+                  "pointwise absolute fit error as a scalar field into "
+                  "fit-<base>_err.pvd",
+                  exportError);
     try
     {
         cmd.getValues(argc, argv);
@@ -217,6 +229,16 @@ int main(int argc, char* argv[])
     {
         pcNet->save();
         gsInfo << "Wrote " << outDir << "/" << netBase << ".pvd\n";
+    }
+
+    if (exportError)
+    {
+        // original mesh (without the appended fit dim) + exact |f - fit|
+        // scalar field on it
+        const std::string errFn = outDir + "/fit-" + base + "_err.pvd";
+        mesh->dropDims(1);
+        mesh->writeParaviewError(errFn, func, basis.makeSpline(fit.coefs));
+        gsInfo << "Wrote " << errFn << " (original mesh + error field)\n";
     }
 
     return EXIT_SUCCESS;
