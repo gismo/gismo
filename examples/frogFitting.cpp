@@ -11,6 +11,13 @@
     FROG directory (-d/--frogDir, one template per EV valence present in the
     mesh).
 
+    Isogeometric setup: before fitting, all geometry dimensions are L2-
+    projected into the basis (gsFrogMesh::projectDimsIntoBasis), so the
+    physical domain is itself a FROG spline; for the synthetic meshes this
+    is a no-op up to round-off (the reference configuration already lies in
+    the space), for file meshes the geometry is approximated in the space.
+    The projection errors per dimension are printed.
+
     The target function is given as a string (-f/--function, parsed with
     gsFunctionExpr, variables x/y/z) and fitted in the basis by least squares
     over -q/--quadPoints Gauss-Legendre points per direction per patch
@@ -170,6 +177,12 @@ int main(int argc, char* argv[])
     basis.loadFromTemplate(mesh, frogDir, p);
     gsInfo << "Basis: " << basis.size() << " dofs ("
            << basis.numTemplateFunctions() << " template functions)\n";
+
+    // (3b) isogeometric setup: L2-project the geometry dims into the basis,
+    //      so the physical domain is itself a FROG spline (a no-op up to
+    //      round-off for the synthetic meshes, whose reference configuration
+    //      already lies in the space)
+    mesh->projectDimsIntoBasis(basis, quadPoints);
 
     // (4) fit and export
     const typename gsFrogMesh<real_t>::FitResult fit =

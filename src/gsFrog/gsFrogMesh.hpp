@@ -479,7 +479,7 @@ void gsFrogMesh<T>::checkEVSeparation(index_t minDist) const
         for (size_t j = i + 1; j < evs.size(); ++j)
         {
             auto it = dist.find(evs[j].idx());
-            GISMO_ASSERT(it != dist.end() && it->second >= minDist,
+            GISMO_ENSURE(it != dist.end() && it->second >= minDist,
                 "gsFrogMesh: extraordinary vertices " << evs[i].idx() << " and " << evs[j].idx()
                 << " are only " << (it == dist.end() ? -1 : it->second)
                 << " edges apart (need >= " << minDist << ").");

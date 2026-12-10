@@ -307,7 +307,7 @@ gsSparseMatrix<T> gsFrogBuildCouplingMapCore(const gsFrogMesh<T> & mesh,
     for (size_t e = 0; e < evs.size(); ++e)
     {
         const index_t v = mesh.valence(evs[e]);
-        GISMO_ASSERT(templates.find(v) != templates.end(),
+        GISMO_ENSURE(templates.find(v) != templates.end(),
                      "gsFrogBuildCouplingMap: no template given for EV valence " << v);
         const gsFrogTemplate<T> & tmpl = templates.at(v);
         const index_t R = tmpl.rings();
@@ -317,7 +317,7 @@ gsSparseMatrix<T> gsFrogBuildCouplingMapCore(const gsFrogMesh<T> & mesh,
         for (std::set<index_t>::iterator it = evmap.coreFaces.begin();
              it != evmap.coreFaces.end(); ++it)
         {
-            GISMO_ASSERT(evFaces.count(*it) == 0,
+            GISMO_ENSURE(evFaces.count(*it) == 0,
                 "gsFrogBuildCouplingMap: face " << *it << " lies in the EV core (inner "
                 << R-1 << " rings) of two extraordinary vertices; EVs too close.");
             evFaces.insert(*it);
@@ -339,7 +339,7 @@ gsSparseMatrix<T> gsFrogBuildCouplingMapCore(const gsFrogMesh<T> & mesh,
                     {
                         const std::array<index_t,3> key = std::array<index_t,3>{s, a, b};
                         auto pf = evmap.patchFace.find(key);
-                        GISMO_ASSERT(pf != evmap.patchFace.end(),
+                        GISMO_ENSURE(pf != evmap.patchFace.end(),
                                      "gsFrogBuildCouplingMap: patch (s,a,b) not mapped (mesh too small around EV?).");
                         const index_t face = pf->second;
                         const index_t r = evmap.faceRot[face];

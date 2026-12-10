@@ -193,6 +193,21 @@ public:
                               const gsFrogBasis<T> & basis,
                               index_t quPerDir);
 
+    /// L2-project the geometry dimensions [firstDim, firstDim+numDims) of
+    /// this mesh into the FROG space given by \a basis (isogeometric setup:
+    /// the physical domain itself becomes a FROG spline). Quadrature as in
+    /// addFitDimension: Gauss-Legendre in parameter space, weights times the
+    /// Jacobian determinant of the *current* geometry, i.e. the projection
+    /// is taken w.r.t. the current domain. The local Bezier coefficients of
+    /// each projected dim are replaced in place by the projected ones (S c).
+    /// Returns one FitResult per projected dim (errors at the quadrature
+    /// points and the global coefficients). If numDims < 0, all dims from
+    /// firstDim on are projected. (Defined in gsFrogBasis.hpp.)
+    std::vector<FitResult> projectDimsIntoBasis(const gsFrogBasis<T> & basis,
+                                                index_t quPerDir,
+                                                index_t firstDim = 0,
+                                                index_t numDims = -1);
+
     // ---- ParaView export ----
 
     /// Add one timestep of the stored geometry to the ParaView collection
@@ -357,7 +372,7 @@ private:
             const Halfedge start = m_mesh.halfedge(*it);
             Halfedge h = start;
             do { ++n; h = m_mesh.next_halfedge(h); } while (h != start);
-            GISMO_ASSERT(n == 4, "gsFrogMesh requires a mesh of quadrangular faces (face "
+            GISMO_ENSURE(n == 4, "gsFrogMesh requires a mesh of quadrangular faces (face "
                            << it->idx() << " has " << n << " edges).");
         }
     }

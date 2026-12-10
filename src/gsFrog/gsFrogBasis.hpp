@@ -285,48 +285,41 @@ gsFrogBasis<T> gsFrogBasis<T>::degreeElevate(short_t k) const
 }
 
 // Defined here because gsFrogBasis must be complete.
-template<class T>
-typename gsFrogMesh<T>::FitResult
-gsFrogMesh<T>::addFitDimension(const gsFunction<T> & func,
-                               const gsFrogBasis<T> & basis,
-                               index_t quPerDir)
+namespace internal
 {
-    GISMO_ASSERT(basis.mesh().get() == this,
-                 "gsFrogMesh::addFitDimension: basis lives on a different mesh object.");
-    GISMO_ASSERT(quPerDir > 0, "gsFrogMesh::addFitDimension: need quadrature points.");
-    const index_t per = (m_degree + 1) * (m_degree + 1);
 
-    // pad the geometry with zero dims up to the function's domain dimension,
-    // so that the fit becomes a later dimension
-    while (geoDim() < static_cast<index_t>(func.domainDim()))
-        addDims(gsMatrix<T>::Zero(per, 1));
-
-    gsMultiPatch<T> mp = toMultiPatch();
-    const index_t nF = nFaces();
+template<class T, class F>
+void gsFrogAssembleLS(const gsFrogMesh<T> & mesh,
+                      const gsFrogBasis<T> & basis,
+                      const gsMatrix<T> & u, const gsVector<T> & w,
+                      F && targetFn,
+                      gsSparseMatrix<T> & M,
+                      std::vector<gsVector<T> > & rhs)
+{
+    // Least-squares assembly over all patches: quadrature points u (2 x nq on
+    // the unit square) with weights w (nq); per face, targetFn(x) returns the
+    // target values at the physical points x (nTargets x nq). Weights include
+    // the Jacobian determinant of the current geometry, i.e. physical-space L2.
+    // Fills M = sum wq B B^T (nD x nD) and one rhs per target row.
+    const index_t nF = mesh.nFaces();
     const index_t nD = basis.size();
-    const index_t g  = geoDim();
-
-    // Gauss-Legendre rule on the unit square (patch parameter domain)
-    gsGaussRule<T> qu(gsVector<index_t>::Constant(2, quPerDir));
-    gsMatrix<T> u; gsVector<T> w;
-    qu.mapTo(gsVector<T>::Zero(2), gsVector<T>::Ones(2), u, w);   // u: 2 x nq, w: nq
+    const index_t g  = mesh.geoDim();
     const index_t nq = u.cols();
 
-    // assemble normal equations M c = rhs (M may be singular by design when
-    // the generating system is overcomplete; the system is consistent)
+    gsMultiPatch<T> mp = mesh.toMultiPatch();
     gsSparseEntries<T> trips;
-    gsVector<T> rhs = gsVector<T>::Zero(nD);   // non-const: solver takes it by ref
-    gsMatrix<T> x, deriv, Bv;
+    rhs.clear();
+    gsMatrix<T> x, deriv, Bv, b;
     gsMatrix<index_t> act;
     gsVector<T> wq(nq);
-    gsMatrix<T> b;
     for (index_t k = 0; k < nF; ++k)
     {
         mp.piece(k).eval_into(u, x);        // g x nq physical points
         mp.piece(k).deriv_into(u, deriv);   // (g*2) x nq, row i*2+j = d X_i / d u_j
-        basis.mappedBasis().piece(k).active_into(u, act);  // nAct x nq global dof ids
-        basis.mappedBasis().piece(k).eval_into(u, Bv);     // nAct x nq values
-        b = func.eval(x);                   // 1 x nq  (x has g = func.domainDim() rows)
+        basis.mappedBasis().piece(k).active_into(u, act);
+        basis.mappedBasis().piece(k).eval_into(u, Bv);
+        b = targetFn(x);                    // nTargets x nq
+        if (k == 0) rhs.resize(b.rows(), gsVector<T>::Zero(nD));
         for (index_t q = 0; q < nq; ++q)
         {
             gsMatrix<T> J(g, 2);
@@ -340,27 +333,39 @@ gsFrogMesh<T>::addFitDimension(const gsFunction<T> & func,
             for (index_t a = 0; a < nAct; ++a)
             {
                 const index_t j = act(a, q);
-                rhs(j) += wq(q) * Bv(a, q) * b(0, q);
+                for (index_t t = 0; t < (index_t)b.rows(); ++t)
+                    rhs[t](j) += wq(q) * Bv(a, q) * b(t, q);
                 for (index_t a2 = 0; a2 < nAct; ++a2)
                     trips.add(j, act(a2, q), wq(q) * Bv(a, q) * Bv(a2, q));
             }
     }
-    gsSparseMatrix<T> M(nD, nD);
+    M.resize(nD, nD);
     M.setFromTriplets(trips.begin(), trips.end());
-    // M can be singular by design (overcomplete generating systems), but the
-    // system is consistent; gsFrogSolveMinVariance returns the exact
-    // min-variance solution among all least-squares solutions (no shift needed)
-    gsMatrix<T> c = internal::gsFrogSolveMinVariance(M, rhs, basis.evDofRanges());
+}
 
-    // errors at the quadrature points
-    T linf = 0, l2 = 0, l2f = 0;
-    for (index_t k = 0; k < nF; ++k)
+/// Errors of a coefficient vector \a c at the quadrature points (same setup as
+/// gsFrogAssembleLS): fills linf, l2, l2f for targetFn(x) (1 x nq per face).
+template<class T, class F>
+void gsFrogEvalErrors(const gsFrogMesh<T> & mesh,
+                      const gsFrogBasis<T> & basis,
+                      const gsMatrix<T> & u, const gsVector<T> & w,
+                      F && targetFn,
+                      const gsVector<T> & c,
+                      T & linf, T & l2, T & l2f)
+{
+    const index_t g  = mesh.geoDim();
+    const index_t nq = u.cols();
+    gsMultiPatch<T> mp = mesh.toMultiPatch();
+    gsMatrix<T> x, deriv, Bv, b;
+    gsMatrix<index_t> act;
+    linf = 0; l2 = 0; l2f = 0;
+    for (index_t k = 0; k < mesh.nFaces(); ++k)
     {
         mp.piece(k).eval_into(u, x);
         mp.piece(k).deriv_into(u, deriv);
         basis.mappedBasis().piece(k).active_into(u, act);
         basis.mappedBasis().piece(k).eval_into(u, Bv);
-        b = func.eval(x);
+        b = targetFn(x);
         for (index_t q = 0; q < nq; ++q)
         {
             gsMatrix<T> J(g, 2);
@@ -378,6 +383,47 @@ gsFrogMesh<T>::addFitDimension(const gsFunction<T> & func,
     }
     l2  = std::sqrt(l2);
     l2f = std::sqrt(l2f);
+}
+
+} // namespace internal
+
+// Defined here because gsFrogBasis must be complete.
+template<class T>
+typename gsFrogMesh<T>::FitResult
+gsFrogMesh<T>::addFitDimension(const gsFunction<T> & func,
+                               const gsFrogBasis<T> & basis,
+                               index_t quPerDir)
+{
+    GISMO_ASSERT(basis.mesh().get() == this,
+                 "gsFrogMesh::addFitDimension: basis lives on a different mesh object.");
+    GISMO_ASSERT(quPerDir > 0, "gsFrogMesh::addFitDimension: need quadrature points.");
+    const index_t per = (m_degree + 1) * (m_degree + 1);
+
+    // pad the geometry with zero dims up to the function's domain dimension,
+    // so that the fit becomes a later dimension
+    while (geoDim() < static_cast<index_t>(func.domainDim()))
+        addDims(gsMatrix<T>::Zero(per, 1));
+
+    // Gauss-Legendre rule on the unit square (patch parameter domain)
+    gsGaussRule<T> qu(gsVector<index_t>::Constant(2, quPerDir));
+    gsMatrix<T> u; gsVector<T> w;
+    qu.mapTo(gsVector<T>::Zero(2), gsVector<T>::Ones(2), u, w);
+
+    // assemble normal equations M c = rhs for the target func (physical points)
+    gsSparseMatrix<T> M;
+    std::vector<gsVector<T> > rhs;
+    internal::gsFrogAssembleLS<T>(*this, basis, u, w,
+        [&func](const gsMatrix<T> & x) { return func.eval(x); }, M, rhs);
+    GISMO_ASSERT(rhs.size() == 1, "gsFrogMesh::addFitDimension: expected one target.");
+
+    // M can be singular by design (overcomplete generating systems), but the
+    // system is consistent; gsFrogSolveMinVariance returns the exact solution
+    // of the localized objective among all least-squares solutions
+    gsMatrix<T> c = internal::gsFrogSolveMinVariance(M, rhs[0], basis.evDofRanges());
+
+    T linf, l2, l2f;
+    internal::gsFrogEvalErrors<T>(*this, basis, u, w,
+        [&func](const gsMatrix<T> & x) { return func.eval(x); }, c, linf, l2, l2f);
     gsInfo << "gsFrogMesh::addFitDimension: L^2 error = " << l2
            << " (relative: " << (l2f > 0 ? l2 / l2f : 0) << ")\n";
 
@@ -387,6 +433,62 @@ gsFrogMesh<T>::addFitDimension(const gsFunction<T> & func,
     res.l2    = l2;
     res.l2rel = (l2f > 0 ? l2 / l2f : T(0));
     res.coefs = c;
+    return res;
+}
+
+template<class T>
+std::vector<typename gsFrogMesh<T>::FitResult>
+gsFrogMesh<T>::projectDimsIntoBasis(const gsFrogBasis<T> & basis,
+                                    index_t quPerDir,
+                                    index_t firstDim,
+                                    index_t numDims)
+{
+    GISMO_ASSERT(basis.mesh().get() == this,
+                 "gsFrogMesh::projectDimsIntoBasis: basis lives on a different mesh object.");
+    GISMO_ASSERT(quPerDir > 0, "gsFrogMesh::projectDimsIntoBasis: need quadrature points.");
+    GISMO_ASSERT(geoDim() > 0, "gsFrogMesh::projectDimsIntoBasis: no geometry stored.");
+    const index_t per = (m_degree + 1) * (m_degree + 1);
+    const index_t g   = geoDim();
+    if (numDims < 0) numDims = g - firstDim;
+    GISMO_ASSERT(firstDim >= 0 && firstDim + numDims <= g,
+                 "gsFrogMesh::projectDimsIntoBasis: dim range out of bounds.");
+
+    // Gauss-Legendre rule on the unit square (patch parameter domain)
+    gsGaussRule<T> qu(gsVector<index_t>::Constant(2, quPerDir));
+    gsMatrix<T> u; gsVector<T> w;
+    qu.mapTo(gsVector<T>::Zero(2), gsVector<T>::Ones(2), u, w);
+
+    // the targets are the geometry dims themselves: targetFn(x) = x
+    gsSparseMatrix<T> M;
+    std::vector<gsVector<T> > rhs;
+    internal::gsFrogAssembleLS<T>(*this, basis, u, w,
+        [](const gsMatrix<T> & x) { return x; }, M, rhs);
+    GISMO_ASSERT((index_t)rhs.size() == g, "gsFrogMesh::projectDimsIntoBasis: expected g targets.");
+
+    std::vector<FitResult> res(numDims);
+    for (index_t d = 0; d < numDims; ++d)
+    {
+        gsVector<T> & r = rhs[firstDim + d];
+        gsVector<T> c = internal::gsFrogSolveMinVariance(M, r, basis.evDofRanges());
+        T linf, l2, l2f;
+        const index_t dd = firstDim + d;
+        internal::gsFrogEvalErrors<T>(*this, basis, u, w,
+            [dd](const gsMatrix<T> & x) { return x.row(dd); }, c, linf, l2, l2f);
+        res[d].linf  = linf;
+        res[d].l2    = l2;
+        res[d].l2rel = (l2f > 0 ? l2 / l2f : T(0));
+        res[d].coefs = c;
+        gsInfo << "gsFrogMesh::projectDimsIntoBasis: dim " << dd
+               << " L^infty error = " << linf << ", L^2 error = " << l2
+               << " (relative: " << res[d].l2rel << ")\n";
+
+        // replace the local Bezier coefficients of dim dd by the projected ones
+        const gsVector<T> local = basis.map() * c;
+        index_t off = 0;
+        for (index_t f = 0; f < nFaces(); ++f, off += per)
+            for (index_t l = 0; l < per; ++l)
+                m_coefs[f](l, dd) = local(off + l);
+    }
     return res;
 }
 
