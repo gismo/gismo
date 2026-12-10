@@ -80,11 +80,14 @@ inline void frogTemplateToLocal(index_t i, index_t j, index_t r, short_t p,
       support in the inner R-1 rings around their EV, so separation >= 4
       keeps the cores disjoint.
 
-    \note Boundary: the inner control points of boundary edges and the corner
-    control points at boundary vertices are their own dofs (weight 1 on each
-    incident face's cp), and the inner stencils do not write into boundary
-    edge/corner cps. Hence the basis IS a partition of unity also on the
-    boundary of an open mesh (all row sums 1).
+    \note Boundary (open meshes): the inner control points of a boundary edge
+    are their own dofs (weight 1 on the incident face's cp); the two of them
+    adjacent to the edge's endpoints additionally write 1/2 into that vertex's
+    corner cp on every incident face, unless the vertex is a corner vertex of
+    the outline (valence 2), which keeps its own weight-1 dof. Inner stencils
+    do not write into boundary edge/corner cps. Hence the basis is C1 up to the
+    boundary and IS a partition of unity also there (at a smooth boundary
+    vertex the corner cps receive 1/2 + 1/2 = 1; all row sums 1).
 
     If \a numTemplateDofs is given, it receives the number of leading dofs
     that come from the template files (the generating-system functions, in

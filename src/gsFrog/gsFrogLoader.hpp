@@ -441,13 +441,39 @@ gsSparseMatrix<T> gsFrogBuildCouplingMapCore(const gsFrogMesh<T> & mesh,
             }
     }
 
-    // (2b) boundary dofs: the inner control points of boundary edges and the
-    //      corner cps at boundary vertices are their own dofs (weight 1 on each
-    //      incident face's cp), so the basis is a partition of unity also on
-    //      the boundary. Inner stencils do not write into these cps.
+    // (2b) boundary dofs (C1 up to the boundary of an open mesh):
+    //      - inner cps of a boundary edge (edge indices t = 1..p-1) are their
+    //        own dofs with weight 1 on the incident face's cp. The two of them
+    //        adjacent to the edge's endpoint vertices (t = 1 and t = p-1)
+    //        additionally write 1/2 into that endpoint vertex's corner cp on
+    //        every incident face — unless the vertex is a corner vertex of the
+    //        mesh outline (valence 2). Hence at a smooth boundary vertex the
+    //        corner cps receive 1/2 + 1/2 = 1, so the basis is a partition of
+    //        unity also on the boundary (all row sums 1).
+    //      - a corner vertex of the outline (valence 2) keeps its own dof:
+    //        weight 1 on the corner cp of its incident face.
+    //      Inner stencils do not write into boundary edge/corner cps.
     {
         typedef typename FrogMesh::Halfedge Halfedge;
         typedef typename FrogMesh::Face Face;
+        typedef typename FrogMesh::Vertex Vertex;
+        // add 1/2 at the corner cp of vertex v on every incident face
+        auto addHalfAtVertex = [&](std::map<index_t, T> & col, const Vertex & v)
+        {
+            const std::vector<Face> around = mesh.facesAround(v);
+            for (size_t d = 0; d < around.size(); ++d)
+            {
+                const Face df = around[d];
+                for (short_t k2 = 0; k2 < 4; ++k2)
+                    if (frogCorner(mesh, df, k2).idx() == v.idx())
+                    {
+                        index_t ci, cj;
+                        frogCornerCp(k2, p, ci, cj);
+                        col[df.idx() * per + frogTensorIndex(ci, cj, p)] += T(0.5);
+                        break;
+                    }
+            }
+        };
         for (index_t F = 0; F < nF; ++F)
         {
             const Face f(F);
@@ -462,16 +488,26 @@ gsSparseMatrix<T> gsFrogBuildCouplingMapCore(const gsFrogMesh<T> & mesh,
                     frogEdgeCp(k, t, p, ci, cj);
                     std::map<index_t, T> col;
                     col[F * per + frogTensorIndex(ci, cj, p)] = T(1);
+                    if (t == 1)         // adjacent to corner k of f
+                    {
+                        const Vertex v = frogCorner(mesh, f, k);
+                        if (mesh.valence(v) != 2) addHalfAtVertex(col, v);
+                    }
+                    if (t == p - 1)     // adjacent to corner k+1 of f
+                    {
+                        const Vertex v = frogCorner(mesh, f, (k + 1) % 4);
+                        if (mesh.valence(v) != 2) addHalfAtVertex(col, v);
+                    }
                     columns.push_back(col);
                 }
             }
         }
-        // boundary vertex corner cps: one dof per boundary vertex, weight 1 on
-        // the corner cp of every incident face
+        // corner vertices of the outline (valence 2): own dof, weight 1 on the
+        // corner cp of the incident face
         for (typename FrogMesh::Mesh::Vertex_iterator vit = mesh.mesh().vertices_begin();
              vit != mesh.mesh().vertices_end(); ++vit)
         {
-            if (!mesh.isBoundaryVertex(*vit)) continue;
+            if (!mesh.isBoundaryVertex(*vit) || mesh.valence(*vit) != 2) continue;
             std::map<index_t, T> col;
             const std::vector<Face> around = mesh.facesAround(*vit);
             for (size_t d = 0; d < around.size(); ++d)
