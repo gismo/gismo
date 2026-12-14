@@ -8,8 +8,7 @@
     License, v. 2.0. If a copy of the MPL was not distributed with this
     file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
-    Author(s):
-
+    Author(s): M.M. Hodzelmans
 **/
 
 #include "gismo_unittest.h"
@@ -503,6 +502,30 @@ TEST(per_component_createMapper_rejects_null_basis)
 
     std::vector<const gsFunctionSet<real_t>*> onlyNull(1, nullptr);
     CHECK_THROW(createMapper(onlyNull, mb.topology(), bc, 0, false), std::runtime_error);
+}
+
+
+// 15. Pins the numbering of a glued two-patch mapper with Dirichlet sides,
+// two components, to literal global indices.
+TEST(two_patch_numbering_literal)
+{
+    // Bilinear, 3 x 3 dofs per patch; patch 0 east is glued to patch 1 west
+    gsMultiPatch<real_t> mp = gsNurbsCreator<real_t>::BSplineSquareGrid(2, 1, 1.0);
+    gsMultiBasis<real_t> mb(mp);
+    mb.uniformRefine();
+    // Dirichlet on patch 0 west in component 0 only, and on patch 1 north in both
+    gsConstantFunction<real_t> zero(0.0, 2);
+    gsBoundaryConditions<real_t> bc;
+    bc.addCondition(0, boundary::west , condition_type::dirichlet, &zero, 0, false, 0);
+    bc.addCondition(1, boundary::north, condition_type::dirichlet, &zero, 0, false, -1);
+    gsDofMapper m = createMapper(mb, bc, /*nComp=*/2, /*unk=*/0, /*conforming=*/true, /*finalize=*/true);
+
+    // Local dofs of patch 0, then patch 1, per component
+    gsVector<index_t> want0(18), want1(18);
+    want0 << 21,  0,  7, 22,  1,  8, 23,  2, 24,   7,  3,  4,  8,  5,  6, 24, 25, 26;
+    want1 <<  9, 10, 19, 11, 12, 20, 13, 14, 27,  19, 15, 16, 20, 17, 18, 27, 28, 29;
+    CHECK(m.asVector(0) == want0);
+    CHECK(m.asVector(1) == want1);
 }
 
 }

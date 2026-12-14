@@ -20,7 +20,7 @@ namespace gismo
 
 gsDofMapper::gsDofMapper() :
   m_offset(2,0), m_nPatches(1), m_shift(0), m_numFreeDofs(1,0), m_numElimDofs(1,0),
-  m_numCpldDofs(1,0), m_curElimId(-1)
+  m_numCpldDofs(1,0), m_curElimId(-1), m_isIdentity(false)
 { }
 
 gsDofMapper::gsDofMapper(const gsVector<index_t> & patchDofSizes, index_t nComp)
@@ -395,6 +395,7 @@ std::ostream& gsDofMapper::print( std::ostream& os ) const
 
     m_dofs.assign(nComp, std::vector<index_t>(nDofs, 0));
     m_tagged.clear();
+    m_isIdentity = true;
 }
 
   void gsDofMapper::initPatchDofs(const gsMatrix<index_t> & sz)
@@ -422,6 +423,7 @@ std::ostream& gsDofMapper::print( std::ostream& os ) const
     m_numElimDofs.assign(nC+1,0);
     m_numCpldDofs.assign(nC+1,1); m_numCpldDofs.front()=0;
 
+    m_isIdentity = false;
     m_nPatches = nP;
     m_offset.assign(nC*(nP+1), 0);
     m_numFreeDofs.assign(nC+1, 0);
