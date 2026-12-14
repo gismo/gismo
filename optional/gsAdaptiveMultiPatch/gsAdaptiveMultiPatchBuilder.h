@@ -14,10 +14,14 @@
 #ifndef GS_ADAPTIVE_MULTIPATCH_BUILDER_H
 #define GS_ADAPTIVE_MULTIPATCH_BUILDER_H
 
-#include <fstream>  // For file operations
+#include <gsCore/gsFunctionExpr.h>
+#include <gsCore/gsMultiBasis.h>
+#include <gsCore/gsMultiPatch.h>
+#include <gsPde/gsBoundaryConditions.h>
 #include <gsSolver/gsLinearOperator.h>
 
-using namespace gismo;
+namespace gismo
+{
 
 class GISMO_EXPORT gsAdaptiveMultiPatchBuilder
 {
@@ -32,6 +36,8 @@ public:
     * match in tangential degree and knot vector after applying the interface's
     * coordinate orientation (including supported permutations and reversals).
     * Nonmatching interfaces and T-junctions are outside the supported scope.
+    * Shared 2D edges use the mean of the two density magnitudes in matching
+    * edge coordinates.
     * The 3D moving solver also requires clamped, nonperiodic bases.
     *
     * @param mapping initial geometry mapping, with arbitrary finite parameter boxes
@@ -79,7 +85,8 @@ public:
     // Project f o F_p o A_p into the unit-domain moving mesh spline space.
     gsMultiPatch<> buildAnalyticDensity(const gsFunctionExpr<> &f) const;
 
-    // Build a density from marked elements of Hbasis, defined on unit parameter boxes.
+    // Build a density on unit parameter boxes. Supply one flag per element of
+    // Hbasis in patch order, and one basis per geometry patch.
     gsMultiPatch<> buildDensity(const gsMultiBasis<> Hbasis, const  std::vector<bool> elMarked, const index_t setRhogrid = 0, const  index_t setRhoZero = 0) const;
 
     //-----------------------------------------
@@ -92,6 +99,10 @@ public:
     // On a failed Jacobian check or invalid Picard radicand, return false and
     // leave MAmapping unchanged. Positive samples do not certify invertibility.
     bool buildMultiPatch(const gsMultiPatch<> &density) const;
+
+    /// True if the latest build accepted a map after reaching tolMAE.
+    /// False before the first build, after rejection, and after zero updates.
+    bool lastConverged() const { return m_lastConverged; }
 
     //---------------------------------------------------------------------------------
     //  functions to project the composition of Initial mapping and moving mesh mapping
@@ -142,6 +153,7 @@ private:
     gsMultiPatch<> initial_mapping;
     real_t m_IntensityMAE;
     bool m_exactGeo;
+    mutable bool m_lastConverged = false;
     gsFunctionExpr<> neumann_id;
     gsBoundaryConditions<> bc_mae;
     gsLinearOperator<>::Ptr m_neumannPoisson, m_massInverse, m_dirichletPoisson;
@@ -149,5 +161,7 @@ public:
     // Composition bases on [0,1]^d.
     gsMultiBasis<> mapping_basis;
 };
+
+} // namespace gismo
 
 #endif // GS_ADAPTIVE_MULTIPATCH_BUILDER_H

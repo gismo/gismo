@@ -1,5 +1,5 @@
 /** @file gsAdaptiveMultiPatchBuilder_test.cpp
-    @brief Regression tests for hierarchical 3D moving mesh updates.
+    @brief Regression tests for 2D and 3D moving mesh updates.
     This file is part of the G+Smo library, under the Mozilla Public License v2.0.
 
     Author(s): M. BAHARI
@@ -20,6 +20,18 @@ gsMultiPatch<> loadCylinder()
     cylinder.addPatch(give(geometry));
     cylinder.computeTopology();
     return cylinder;
+}
+
+gsMultiPatch<> flippedSquarePair()
+{
+    gsMultiPatch<> reference = gsNurbsCreator<>::BSplineSquareGrid(1,1,1.);
+    auto neighbor = reference.patch(0).clone();
+    const gsMatrix<> original = neighbor->coefs();
+    neighbor->coefs().col(0) = 1.+original.col(1).array();
+    neighbor->coefs().col(1) = 1.-original.col(0).array();
+    reference.addPatch(give(neighbor));
+    reference.computeTopology();
+    return reference;
 }
 
 void checkParameterConversion(const gsMultiPatch<>& original,
@@ -533,8 +545,81 @@ SUITE(gsAdaptiveMultiPatchBuilder_test)
         builder.tolMAE = 0.;
         const auto density = builder.buildAnalyticDensity(gsFunctionExpr<>("1+x",2));
         CHECK(builder.buildMultiPatch(density));
+        CHECK(!builder.lastConverged());
         CHECK_EQUAL(size_t(1), builder.MAmapping.nPatches());
         checkPositiveJacobian(builder.MAmapping);
+    }
+
+    TEST(ConvergenceStatusTracksTheLatestBuild)
+    {
+        const auto reference = gsNurbsCreator<>::BSplineSquareGrid(2,1,1.);
+        gsAdaptiveMultiPatchBuilder builder(reference,1,1,3.,0,0,true);
+        CHECK(!builder.lastConverged());
+        const auto density = builder.buildAnalyticDensity(gsFunctionExpr<>("1",2));
+        CHECK(builder.buildMultiPatch(density));
+        CHECK(builder.lastConverged());
+        builder.m_maxIter = 0;
+        CHECK(builder.buildMultiPatch(density));
+        CHECK(!builder.lastConverged());
+    }
+
+    TEST(Flipped2DInterfaceUsesBothSidesOfTheMonitor)
+    {
+        const gsMultiPatch<> reference = flippedSquarePair();
+        CHECK_EQUAL(size_t(1), reference.nInterfaces());
+        const auto& interface = reference.interfaces().front();
+        const patchSide first = interface.first(), second = interface.second();
+        CHECK(first.direction() != second.direction());
+        CHECK(!interface.dirOrientation(first, 1-first.direction()));
+
+        gsAdaptiveMultiPatchBuilder builder(reference,2,2,3.,0,0,true);
+        auto density = builder.buildAnalyticDensity(gsFunctionExpr<>("1",2));
+        auto& varying = density.patch(second.patch);
+        varying.coefs().col(0) = 1.+varying.basis().anchors().row(1-second.direction()).transpose().array();
+        CHECK(builder.buildMultiPatch(density));
+        checkInterfaces(reference, builder.MAmapping);
+        checkPositiveJacobian(builder.MAmapping);
+
+        gsMatrix<> edgeMidpoint = gsMatrix<>::Constant(2,1,0.5);
+        edgeMidpoint(first.direction(),0) = first.parameter();
+        CHECK((builder.MAmapping.patch(first.patch).eval(edgeMidpoint)-edgeMidpoint).norm() > 1e-6);
+
+        gsMultiPatch<> reversed = reference;
+        reversed.interfaces().front() = interface.getInverse();
+        gsAdaptiveMultiPatchBuilder reversedBuilder(reversed,2,2,3.,0,0,true);
+        CHECK(reversedBuilder.buildMultiPatch(density));
+        for (size_t p = 0; p < reference.nPatches(); ++p)
+            CHECK((builder.MAmapping.patch(p).coefs()-reversedBuilder.MAmapping.patch(p).coefs()).norm() < 1e-10);
+    }
+
+    TEST(Flipped2DInterfaceRejectsIncompatibleTraceBases)
+    {
+        for (bool sameSize : {false,true})
+        {
+            gsMultiPatch<> reference = flippedSquarePair();
+            reference.patch(0).insertKnot(0.25, 0);
+            if (sameSize)
+                reference.patch(0).insertKnot(0.25, 1);
+            gsAdaptiveMultiPatchBuilder builder(reference,0,0,3.,0,0,true);
+            gsMultiPatch<> density;
+            for (size_t p = 0; p < reference.nPatches(); ++p)
+            {
+                const auto& basis = reference.basis(p);
+                density.addPatch(basis.makeGeometry(gsMatrix<>::Ones(basis.size(),1)));
+            }
+            CHECK_THROW(builder.buildMultiPatch(density), std::runtime_error);
+            CHECK(builder.MAmapping.empty());
+        }
+    }
+
+    TEST(MarkedDensityRequiresOneFlagPerElement)
+    {
+        const auto reference = gsNurbsCreator<>::BSplineSquareGrid(2,1,1.);
+        const gsMultiBasis<> basis(reference);
+        gsAdaptiveMultiPatchBuilder builder(reference);
+        const size_t count = basis.totalElements();
+        CHECK_THROW(builder.buildDensity(basis, std::vector<bool>(count-1)), std::runtime_error);
+        CHECK_THROW(builder.buildDensity(basis, std::vector<bool>(count+1)), std::runtime_error);
     }
 
     TEST(RejectedJacobianCandidatePreservesValidMap)
@@ -691,6 +776,7 @@ SUITE(gsAdaptiveMultiPatchBuilder_test)
         const gsMultiPatch<> first = incremental.MAmapping;
         incremental.m_maxIter = 0;
         CHECK(incremental.buildMultiPatch(density));
+        CHECK(!incremental.lastConverged());
         for (size_t p = 0; p < first.nPatches(); ++p)
             CHECK((first.patch(p).coefs()-incremental.MAmapping.patch(p).coefs()).norm() == 0.);
         incremental.m_maxIter = 1;

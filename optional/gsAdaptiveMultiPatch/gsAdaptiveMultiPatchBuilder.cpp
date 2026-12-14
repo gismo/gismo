@@ -21,6 +21,9 @@
 #include <omp.h>
 #endif
 
+namespace gismo
+{
+
 typedef gsExprAssembler<>::geometryMap geometryMap;
 typedef gsExprAssembler<>::variable    variable;
 typedef gsExprAssembler<>::space       space;
@@ -211,27 +214,73 @@ void assembleDensityRhs(const gsBasis<>& basis, const gsMatrix<>& mappingCoefs,
     }
 }
 
-// Density restricted to one side of the unit square, as a function of the tangential parameter
-class EdgeFunction : public gsFunction<real_t>
+// The moving bases are on unit boxes. Reversing coefficients represents a
+// reflected trace exactly when the second knot sequence reflects to the first.
+template <short_t d>
+void checkInterfaceTrace(const gsTensorBSplineBasis<d>& basis, const boundaryInterface& interface)
+{
+    const patchSide first = interface.first(), second = interface.second();
+    const real_t knotTolerance = std::max(real_t(1e-12),
+                                          real_t(4)*std::numeric_limits<real_t>::epsilon());
+    for (index_t dir = 0; dir < d; ++dir)
+    {
+        if (dir == first.direction())
+            continue;
+        const index_t mapped = interface.dirMap(first, dir);
+        GISMO_ENSURE(mapped >= 0 && mapped < d && mapped != second.direction(),
+                     "MMPDE requires an interface map between tangential directions.");
+        const auto& from = basis.knots(dir);
+        const auto& to = basis.knots(mapped);
+        GISMO_ENSURE(basis.degree(dir) == basis.degree(mapped)
+                     && basis.component(dir).size() == basis.component(mapped).size()
+                     && from.size() == to.size(),
+                     "MMPDE requires matching interface trace bases.");
+        const bool aligned = interface.dirOrientation(first, dir);
+        for (index_t i = 0; i < static_cast<index_t>(from.size()); ++i)
+        {
+            const real_t knot = aligned ? to[i] : 1.-to[to.size()-1-i];
+            GISMO_ENSURE(math::abs(from[i]-knot) < knotTolerance,
+                         "MMPDE requires matching oriented interface knot vectors.");
+        }
+    }
+}
+
+// Average the magnitudes of both monitor traces on a shared edge, expressed
+// in the first side's coordinates. Exterior edges use their own monitor.
+class EdgeMonitor : public gsFunction<real_t>
 {
 public:
-    EdgeFunction(const gsFunction<real_t>& rho, index_t dir, real_t fixedVal)
-    : m_rho(rho), m_dir(dir), m_fixed(fixedVal) { }
+    EdgeMonitor(const gsMultiPatch<>& density, patchSide side, const boundaryInterface* interface)
+        : m_density(density), m_side(side), m_interface(interface) { }
 
-    short_t domainDim() const { return 1; }
-    short_t targetDim() const { return 1; }
+    short_t domainDim() const override { return 1; }
+    short_t targetDim() const override { return 1; }
 
-    void eval_into(const gsMatrix<real_t>& u, gsMatrix<real_t>& result) const
+    void eval_into(const gsMatrix<>& u, gsMatrix<>& result) const override
     {
-        gsMatrix<real_t> pts(2, u.cols());
-        pts.row(m_dir)   = u.row(0);
-        pts.row(1-m_dir).setConstant(m_fixed);
-        m_rho.eval_into(pts, result);
+        gsMatrix<> points(2, u.cols());
+        const index_t tangent = 1-m_side.direction();
+        points.row(tangent) = u.row(0);
+        points.row(m_side.direction()).setConstant(m_side.parameter());
+        m_density.patch(m_side.patch).eval_into(points, result);
+        result = result.cwiseAbs();
+        if (m_interface)
+        {
+            const patchSide other = m_interface->second();
+            const index_t mapped = 1-other.direction();
+            points.row(other.direction()).setConstant(other.parameter());
+            points.row(mapped) = u.row(0);
+            if (!m_interface->dirOrientation(m_side, tangent))
+                points.row(mapped).array() = 1.-points.row(mapped).array();
+            gsMatrix<> values;
+            m_density.patch(other.patch).eval_into(points, values);
+            result = (result + values.cwiseAbs()) * real_t(0.5);
+        }
     }
 private:
-    const gsFunction<real_t>& m_rho;
-    index_t m_dir;
-    real_t  m_fixed;
+    const gsMultiPatch<>& m_density;
+    const patchSide m_side;
+    const boundaryInterface* m_interface;
 };
 
 // A trace of a volume monitor in the free coordinates of an edge or face.
@@ -261,6 +310,7 @@ private:
 struct MMPDEMonitorScale
 {
     real_t a = 0., b = 1., C = 6.;
+    MMPDEMonitorScale() = default;
     MMPDEMonitorScale(real_t lo, real_t hi, real_t intensity)
     {
         if (hi-lo >= 1e-5 && intensity > 1.)
@@ -268,6 +318,8 @@ struct MMPDEMonitorScale
             a = (intensity-1.)/(hi-lo);
             b = 1.-a*lo;
         }
+        // The fixed margin keeps 1 - scaledMonitor/C positive at the
+        // sampled monitor maximum and provides room for between-sample peaks.
         C = a*hi+b+5.;
     }
 };
@@ -520,7 +572,7 @@ gsAdaptiveMultiPatchBuilder::gsAdaptiveMultiPatchBuilder(const gsMultiPatch<> ma
                      "MAE requires a tensor B-spline or hierarchical tensor basis in 2D or 3D.");
     }
     // basis function for the composition
-    gsMultiBasis<> mapping_basis(initial_mapping, false);
+    gsMultiBasis<> compositionBasis(initial_mapping, false);
     //-------------------------------------------------------------------------------------
     // MAE needs tensor B-splines; for a hierarchy, start from its level-0 grid.
     gsMultiBasis<> dbasis;
@@ -544,7 +596,7 @@ gsAdaptiveMultiPatchBuilder::gsAdaptiveMultiPatchBuilder(const gsMultiPatch<> ma
     for(index_t i = 0; i < numRefine; ++i)
     {
         dbasis.uniformRefine();
-        mapping_basis.uniformRefine();
+        compositionBasis.uniformRefine();
     }
     // Reduce degree if possible while maintaining minimum degree of 1
     if (numReduce > 0){
@@ -561,7 +613,7 @@ gsAdaptiveMultiPatchBuilder::gsAdaptiveMultiPatchBuilder(const gsMultiPatch<> ma
 
     // Store input parameters
     this->m_basis        = dbasis;
-    this->mapping_basis  = mapping_basis;
+    this->mapping_basis  = compositionBasis;
     this->m_maxIter      = maxIter;
     this->m_IntensityMAE = IntensityMAE;
     this->m_exactGeo     = exactGeo;
@@ -718,6 +770,9 @@ gsMultiPatch<> gsAdaptiveMultiPatchBuilder::buildDensity(const gsMultiBasis<> Hb
 
     // ... basis_0 of degree 0 to represent error as a piecewise constant function
     const size_t nP = this->initial_mapping.nPatches();
+    GISMO_ENSURE(Hbasis.nBases() == nP, "One marking basis per geometry patch is required.");
+    GISMO_ENSURE(elMarked.size() == Hbasis.totalElements(),
+                 "One marking flag per element is required.");
     // one unit-square basis per patch, not coupled across interfaces (piecewise constants are discontinuous)
     gsMultiBasis<>::BasisContainer bases0;
     for (size_t pn=0; pn < nP; ++pn)
@@ -752,7 +807,7 @@ gsMultiPatch<> gsAdaptiveMultiPatchBuilder::buildDensity(const gsMultiBasis<> Hb
     //------------------------------------------------------
     // piecewise density construction from error distribution
     // globalCount: counter for the current global element index
-    int globalCount = 0;
+    size_t globalCount = 0;
     const index_t nDofs0 = basis_0.basis(0).size();
     for (size_t pn=0; pn < nP; ++pn )// for all patches
     {
@@ -847,6 +902,7 @@ gsMultiPatch<> gsAdaptiveMultiPatchBuilder::buildDensity(const gsMultiBasis<> Hb
  */
 bool gsAdaptiveMultiPatchBuilder::buildMultiPatch(const gsMultiPatch<> &density) const
 {
+    m_lastConverged = false;
     GISMO_ENSURE(m_maxIter >= 0, "Picard update budget must be nonnegative.");
     SampledJacobianRange jacobian;
     if (m_maxIter > 0 && !MAmapping.empty() && !checkSampledJacobian(MAmapping, jacobian))
@@ -975,10 +1031,7 @@ bool gsAdaptiveMultiPatchBuilder::buildMultiPatch(const gsMultiPatch<> &density)
         geometryMap PP    = A.getMap(Psi);
 
         //... density in new optimized mesh
-        auto rho          = A.getCoeff(density, PP);
-
-        // ... update residual
-        solution u_sol    = A.getSolution(u, solVector);
+        const auto mappedRho = A.getCoeff(density, PP);
 
         // Initialize the system
         A.initSystem();
@@ -986,7 +1039,7 @@ bool gsAdaptiveMultiPatchBuilder::buildMultiPatch(const gsMultiPatch<> &density)
         // The 2D expression is nonnegative for a symmetric Hessian and a
         // positive monitor. The projected map's Jacobian need not be symmetric.
         const auto radicand = pow(div(PP).val(), IGdim) - gammaMAE*jac(PP).det()
-                            + gammaMAE*CoeffDensity/(int_uh_0*abs(rho.val()) + int_uh_1);
+                            + gammaMAE*CoeffDensity/(int_uh_0*abs(mappedRho.val()) + int_uh_1);
         const real_t minimumRadicand = ev.min(radicand);
         if (!math::isfinite(minimumRadicand) || minimumRadicand < 0.)
         {
@@ -994,8 +1047,8 @@ bool gsAdaptiveMultiPatchBuilder::buildMultiPatch(const gsMultiPatch<> &density)
                    << minimumRadicand << ".\n";
             return false;
         }
-        const auto ExprMAE = pow(radicand, 1./IGdim);
-        const real_t IntegDensity = ev.integral(ExprMAE);
+        const auto picardRoot = pow(radicand, 1./IGdim);
+        const real_t IntegDensity = ev.integral(picardRoot);
         if (!math::isfinite(IntegDensity) || IntegDensity <= 0.)
         {
             gsWarn << "Monge-Ampere Picard update rejected: invalid radicand normalization.\n";
@@ -1004,7 +1057,7 @@ bool gsAdaptiveMultiPatchBuilder::buildMultiPatch(const gsMultiPatch<> &density)
         CoeffCond = Neumann_Int/IntegDensity;
 
         // Update rhs of MAE-BFO method
-        A.assemble(u * CoeffCond * (-1.) * ExprMAE);//rhs vector
+        A.assemble(u * CoeffCond * (-1.) * picardRoot);//rhs vector
 
         // Compute the Neumann terms defined on physical space
         A.assembleBdr(bc_mae.get("Neumann"), u * g_N.tr() * nv(G) );
@@ -1033,7 +1086,7 @@ bool gsAdaptiveMultiPatchBuilder::buildMultiPatch(const gsMultiPatch<> &density)
         converged = l2Res < tolMAE;
         if (converged || updates == m_maxIter)
         {
-            auto L2MAE = math::sqrt(ev.integral( pow( 1. - (int_uh_0*abs(rho.val()) + int_uh_1)*jac(PP).det()/CoeffDensity,2) ));
+            auto L2MAE = math::sqrt(ev.integral( pow( 1. - (int_uh_0*abs(mappedRho.val()) + int_uh_1)*jac(PP).det()/CoeffDensity,2) ));
             gsInfo << ". L2_res: " << std::scientific << l2Res
                    << ". L2_err: " << L2MAE << ". max(rho): " << maxrho;
             break;
@@ -1043,6 +1096,7 @@ bool gsAdaptiveMultiPatchBuilder::buildMultiPatch(const gsMultiPatch<> &density)
         return false;
     Psi.computeTopology();
     this->MAmapping = give(Psi);
+    m_lastConverged = converged;
     timer.stop();
     gsInfo << ". Niter: " << updates << ". Map accepted (" << picardStopReason(updates, converged) << ")"
            << ". min(Jac): " << std::scientific << jacobian.minimum
@@ -1065,6 +1119,22 @@ bool gsAdaptiveMultiPatchBuilder::buildMultiPatchMMPDE(const gsMultiPatch<> &den
     const bool reuseMapping = !MAmapping.empty();
     GISMO_ENSURE(!reuseMapping || static_cast<index_t>(MAmapping.nPatches()) == nP,
                  "Previous mapping must have one patch per geometry patch.");
+    const auto* tensor = dynamic_cast<const gsTensorBSplineBasis<2>*>(&m_basis.basis(0));
+    GISMO_ENSURE(tensor, "2D MMPDE requires a tensor B-spline basis.");
+    const auto& B = *tensor;
+
+    // Each shared edge is solved in the first side's coordinates, then copied.
+    // Validate the traces before allocating or updating any edge coefficients.
+    std::vector<std::array<const boundaryInterface*,4> > firstInterface(nP);
+    std::vector<std::array<bool,4> > isSecond(nP), adaptEdge(nP);
+    for (const auto& interface : initial_mapping.interfaces())
+    {
+        checkInterfaceTrace(B, interface);
+        const patchSide first = interface.first(), second = interface.second();
+        firstInterface[first.patch][first.index()-1] = &interface;
+        isSecond[second.patch][second.index()-1] = true;
+    }
+
     gsInfo<<"<> Multipatch Picard iterations";
 
     gsStopwatch timer;
@@ -1083,15 +1153,6 @@ bool gsAdaptiveMultiPatchBuilder::buildMultiPatchMMPDE(const gsMultiPatch<> &den
         rmax   = std::max<real_t>(rmax, ev.max(abs(r.val())));
         rmin   = std::min<real_t>(rmin, ev.min(abs(r.val())));
     }
-    real_t int_uh_0 = 0., int_uh_1 = 1.;
-    if (rmax - rmin >= 1e-5 && this->m_IntensityMAE > 1.)
-    {
-        int_uh_0 = (this->m_IntensityMAE-1.)/(rmax-rmin);
-        int_uh_1 = (rmax-this->m_IntensityMAE*rmin)/(rmax-rmin);
-    }
-    const real_t CoeffDensity = int_uh_0*rmax + int_uh_1 + 5.;
-
-    const gsBasis<>& B = this->m_basis.basis(0);
     const gsMatrix<> bsup = B.support();
     const gsMatrix<> grid = B.anchors();
     const gsMatrix<> idCoefs = B.interpolateData(grid, grid)->coefs();
@@ -1107,23 +1168,15 @@ bool gsAdaptiveMultiPatchBuilder::buildMultiPatchMMPDE(const gsMultiPatch<> &den
         GISMO_ENSURE(Psi.patch(n).coefsSize() == B.size(),
                      "Previous mapping must use the current moving mesh basis.");
 
-    // Each interface is solved on its first side, then copied to its neighbour.
-    std::vector<std::array<bool,4> > isSecond(nP), isInterface(nP), adaptEdge(nP);
-    for (auto interface : this->initial_mapping.interfaces())
-    {
-        isSecond[interface.second().patch][interface.second().index()-1] = true;
-        isInterface[interface.first().patch][interface.first().index()-1] = true;
-        isInterface[interface.second().patch][interface.second().index()-1] = true;
-    }
-
     std::vector<std::array<gsMatrix<>,4> > edge(nP);
-    std::vector<std::array<real_t,4> > edgeA0(nP), edgeA1(nP), edgeCmax(nP);
+    std::vector<std::array<MMPDEMonitorScale,4> > edgeScale(nP);
     for (index_t n = 0; n < nP; ++n)
         for (index_t s = 1; s <= 4; ++s)
         {
             const index_t dir = (s <= 2) ? 1 : 0;
             const gsMatrix<index_t> bnd = B.boundary(boxSide(s));
-            const bool fixed = this->m_exactGeo && !isInterface[n][s-1];
+            const auto* interface = firstInterface[n][s-1];
+            const bool fixed = m_exactGeo && !interface && !isSecond[n][s-1];
             edge[n][s-1].resize(bnd.size(), 1);
             for (index_t i = 0; i < bnd.size(); ++i)
                 edge[n][s-1](i) = fixed ? idCoefs(bnd(i), dir)
@@ -1133,20 +1186,11 @@ bool gsAdaptiveMultiPatchBuilder::buildMultiPatchMMPDE(const gsMultiPatch<> &den
                 continue;
 
             // Density is fixed during this call, so edge scaling is computed once.
-            EdgeFunction rho(density.patch(n), dir, bsup(1-dir, (s % 2 == 1) ? 0 : 1));
+            const EdgeMonitor rho(density, patchSide(n, boxSide(s)), interface);
             const gsBasis<>& b1 = B.component(dir);
             gsMatrix<> values;
             rho.eval_into(gsPointGrid<real_t>(bsup(dir,0), bsup(dir,1), 20*b1.size()), values);
-            const real_t lo = values.cwiseAbs().minCoeff();
-            const real_t hi = values.cwiseAbs().maxCoeff();
-            edgeA0[n][s-1] = 0.;
-            edgeA1[n][s-1] = 1.;
-            if (hi - lo >= 1e-5 && this->m_IntensityMAE > 1.)
-            {
-                edgeA0[n][s-1] = (this->m_IntensityMAE-1.)/(hi-lo);
-                edgeA1[n][s-1] = (hi-this->m_IntensityMAE*lo)/(hi-lo);
-            }
-            edgeCmax[n][s-1] = edgeA0[n][s-1]*hi + edgeA1[n][s-1] + 5.;
+            edgeScale[n][s-1] = MMPDEMonitorScale(values.minCoeff(), values.maxCoeff(), m_IntensityMAE);
         }
 
     // The two edge stiffness matrices and solvers are reused in every sweep.
@@ -1168,8 +1212,8 @@ bool gsAdaptiveMultiPatchBuilder::buildMultiPatchMMPDE(const gsMultiPatch<> &den
         const gsBasis<>& b1 = B.component(dir);
         const index_t size = b1.size();
         gsMatrix<>& c = edge[n][s-1];
-        const real_t a0 = edgeA0[n][s-1], a1 = edgeA1[n][s-1];
-        EdgeFunction rho(density.patch(n), dir, bsup(1-dir, (s % 2 == 1) ? 0 : 1));
+        const auto& scale = edgeScale[n][s-1];
+        const EdgeMonitor rho(density, patchSide(n, boxSide(s)), firstInterface[n][s-1]);
         gsGeometry<>::uPtr phi = b1.makeGeometry(c);
 
         gsExprAssembler<> A1(1,1);
@@ -1179,9 +1223,8 @@ bool gsAdaptiveMultiPatchBuilder::buildMultiPatchMMPDE(const gsMultiPatch<> &den
         solution u_sol = A1.getSolution(u1, c);
         geometryMap PP = A1.getMap(*phi);
         auto frho = A1.getCoeff(rho, PP);
-        const real_t Cmax = edgeCmax[n][s-1];
         A1.initSystem();
-        A1.assemble(grad(u1) * (1.-(a0*abs(frho.val())+a1)/Cmax) * grad(u_sol).tr());
+        A1.assemble(grad(u1) * (1.-(scale.a*frho.val()+scale.b)/scale.C) * grad(u_sol).tr());
 
         gsMatrix<> rhs(size-2, 1);
         for (index_t i = 1; i < size-1; ++i)
@@ -1200,10 +1243,7 @@ bool gsAdaptiveMultiPatchBuilder::buildMultiPatchMMPDE(const gsMultiPatch<> &den
     // wise residual, while keeping all interior assembly buffers local to a task.
     MMPDEEntitySolver interiorSolver(B, A.options().getReal("quA"), m_dirichletPoisson);
     std::vector<MMPDEEntitySolver::Workspace> interiorWorkspace(interiorWorkers(nP));
-    MMPDEMonitorScale interiorScale(rmin, rmax, m_IntensityMAE);
-    interiorScale.a = int_uh_0;
-    interiorScale.b = int_uh_1;
-    interiorScale.C = CoeffDensity;
+    const MMPDEMonitorScale interiorScale(rmin, rmax, m_IntensityMAE);
 
     real_t res = 0., edgeRes = 0.;
     index_t ip = 0;
@@ -1218,10 +1258,10 @@ bool gsAdaptiveMultiPatchBuilder::buildMultiPatchMMPDE(const gsMultiPatch<> &den
                     edgeRes = std::max(edgeRes, updateEdge(n, s));
 
         // 2. Give both sides of an interface the same edge distribution.
-        for (auto interface : this->initial_mapping.interfaces())
+        for (const auto& interface : initial_mapping.interfaces())
         {
             const patchSide fir = interface.first(), sec = interface.second();
-            const index_t dir = (fir.index() <= 2) ? 1 : 0;
+            const index_t dir = 1-fir.direction();
             const gsMatrix<> & cf = edge[fir.patch][fir.index()-1];
             if (interface.dirOrientation(fir, dir))
                 edge[sec.patch][sec.index()-1] = cf;
@@ -1261,6 +1301,7 @@ bool gsAdaptiveMultiPatchBuilder::buildMultiPatchMMPDE(const gsMultiPatch<> &den
     Psi.interfaces() = this->initial_mapping.interfaces();
     Psi.boundaries() = this->initial_mapping.boundaries();
     this->MAmapping = give(Psi);
+    m_lastConverged = converged;
     gsInfo << ". Niter: " << ip << ". Map accepted (" << picardStopReason(ip, converged) << ")";
     if (ip > 0)
         gsInfo << ". L2_res: " << std::scientific << res << ". edge_res: " << edgeRes;
@@ -1333,26 +1374,10 @@ bool gsAdaptiveMultiPatchBuilder::buildMultiPatchMMPDE3D(const gsMultiPatch<> &d
     std::vector<std::array<bool,6> > interfaceFace(nP), secondFace(nP);
     for (const auto& face : initial_mapping.interfaces())
     {
+        checkInterfaceTrace(B, face);
         interfaceFace[face.first().patch][face.first().index()-1] = true;
         interfaceFace[face.second().patch][face.second().index()-1] = true;
         secondFace[face.second().patch][face.second().index()-1] = true;
-        // Coefficient copying is exact only on matching, oriented trace spaces.
-        for (index_t d = 0; d < 3; ++d)
-        {
-            if (d == face.first().direction())
-                continue;
-            const index_t mapped = face.dirMap(face.first(), d);
-            const auto& from = B.knots(d);
-            const auto& to = B.knots(mapped);
-            GISMO_ENSURE(B.degree(d) == B.degree(mapped) && from.size() == to.size(),
-                         "3D MMPDE requires matching interface trace bases.");
-            for (index_t i = 0; i < static_cast<index_t>(from.size()); ++i)
-            {
-                const real_t value = face.dirOrientation(face.first(), d) ? to[i] : 1.-to[to.size()-1-i];
-                GISMO_ENSURE(math::abs(from[i]-value) < 1e-12,
-                             "3D MMPDE requires matching oriented interface knot vectors.");
-            }
-        }
     }
     std::vector<Edge> edges;
     for (index_t p = 0; p < nP; ++p)
@@ -1389,7 +1414,8 @@ bool gsAdaptiveMultiPatchBuilder::buildMultiPatchMMPDE3D(const gsMultiPatch<> &d
         for (index_t i = 12*first.patch; i < 12*(first.patch+1); ++i)
         {
             const Edge& edge = edges[i];
-            if (edge.direction == first.direction() || edge.fixed[first.direction()] != first.parameter())
+            if (edge.direction == first.direction()
+                || edge.fixed[first.direction()] != static_cast<index_t>(first.parameter()))
                 continue;
             const index_t dir = face.dirMap(first, edge.direction);
             std::array<index_t,3> fixed;
@@ -1424,7 +1450,7 @@ bool gsAdaptiveMultiPatchBuilder::buildMultiPatchMMPDE3D(const gsMultiPatch<> &d
             edgeGroups.back().emplace_back(current, orientation[current] != 0);
             for (const auto& next : neighbors[current])
             {
-                const index_t sign = orientation[current] ^ next.second;
+                const index_t sign = orientation[current] ^ static_cast<index_t>(next.second);
                 if (orientation[next.first] < 0)
                 {
                     orientation[next.first] = sign;
@@ -1589,6 +1615,7 @@ bool gsAdaptiveMultiPatchBuilder::buildMultiPatchMMPDE3D(const gsMultiPatch<> &d
     Psi.interfaces() = initial_mapping.interfaces();
     Psi.boundaries() = initial_mapping.boundaries();
     MAmapping = give(Psi);
+    m_lastConverged = converged;
     gsInfo << "<> 3D MMPDE Niter: " << iteration << ". Map accepted (" << picardStopReason(iteration, converged) << ")";
     if (iteration > 0)
         gsInfo << ". L2_res: " << std::scientific << volumeRes
@@ -1813,3 +1840,5 @@ void gsAdaptiveMultiPatchBuilder::assemble_rhsvector_3d(const gsBasis<>& basis,
 {
     assembleDensityRhs<3>(basis, vector_mp, vector_un, rhs);
 }
+
+} // namespace gismo

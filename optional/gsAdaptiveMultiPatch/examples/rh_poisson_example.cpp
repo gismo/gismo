@@ -16,6 +16,8 @@
 #include <fstream> // For file operations
 #include <gsAdaptiveMultiPatch/gsAdaptiveMultiPatchBuilder.h>  // Include the new class of r_refinement
 
+using namespace gismo;
+
 int main(int argc, char *argv[])
 {
     //! [Parse command line]
