@@ -104,10 +104,8 @@ public:
     /// Same as calling next() \a increment times, except that it stops once
     /// the last boundary element of the side has been passed: the iterator
     /// is then exhausted, and further calls of next(index_t) do nothing
-    /// until reset(). \a increment <= 0 leaves the iterator where it is. The
-    /// running leaf offset is kept up to date, so adjacentVolumeLocalId() is
-    /// right at the element the step lands on; side() and patchIndex() do
-    /// not change.
+    /// until reset(). \a increment <= 0 leaves the iterator where it is.
+    /// side() and patchIndex() do not change.
     ///
     /// The iterator does not report that it is exhausted: a loop
     /// <tt>for (; it < end; it += n)</tt> stops by comparing ids with
@@ -213,7 +211,7 @@ private:
             const gsHTensorBasis<d,T> * hbasis = dynamic_cast<const gsHTensorBasis<d,T> * >(&m_basis);
             if (hbasis->manualLevels() )
             {
-                gsKnotVector<T> kv = hbasis->tensorLevel(m_leaf.level()).knots(dir);
+                const gsKnotVector<T> & kv = hbasis->tensorLevel(m_leaf.level()).knots(dir);
                 index_t start = 0;
                 index_t end  = kv.uSize()-1;
                 hbasis->_knotIndexToDiadicIndex(m_leaf.level(),dir,start);

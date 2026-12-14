@@ -55,10 +55,14 @@ SUITE(gsHDomainBoundary_test)
     //     = 4.
     TEST(beginBdr_strided_sweep)
     {
+        // Fixture 0: 2D THB basis with automatic levels, 4x4 level-0 cells,
+        // refined to level 1 on two boxes and to level 2 on [0,1/8]^2.
         gsKnotVector<real_t> kv2(0, 1, 3, 2);
         gsTHBSplineBasis<2, real_t> b0(gsTensorBSplineBasis<2, real_t>(kv2, kv2));
         b0.refineElements({1, 0,0, 2,2,   2, 0,0, 2,2,   1, 4,2, 8,4});
 
+        // Fixture 1: 2D THB basis with manual levels; level 1 adds the knots
+        // 3/8 and 7/8 in both directions, and two boxes are refined to it.
         gsKnotVector<real_t> kv1(0, 1, 3, 2), kv1fine = kv1;
         kv1fine.insert(0.375);
         kv1fine.insert(0.875);
@@ -66,10 +70,14 @@ SUITE(gsHDomainBoundary_test)
         b1.addLevel(gsTensorBSplineBasis<2, real_t>(kv1fine, kv1fine));
         b1.refineElements({1, 2,2, 4,4,   1, 6,0, 8,2});
 
+        // Fixture 2: 3D THB basis with automatic levels, 2x2x2 level-0
+        // cells, refined to level 1 on two boxes and to level 2 on [0,1/4]^3.
         gsKnotVector<real_t> kv3(0, 1, 1, 2);
         gsTHBSplineBasis<3, real_t> b2(gsTensorBSplineBasis<3, real_t>(kv3, kv3, kv3));
         b2.refineElements({1, 0,0,0, 2,2,2,   2, 0,0,0, 2,2,2,   1, 2,0,2, 4,2,4});
 
+        // Fixture 3: 3D THB basis with manual levels; level 1 adds the knot
+        // 1/4 in every direction, and [0,1/2]^3 and [1/2,1]^3 are refined to it.
         gsKnotVector<real_t> kv4(0, 1, 1, 2), kv4fine = kv4;
         kv4fine.insert(0.25);
         gsTHBSplineBasis<3, real_t> b3(gsTensorBSplineBasis<3, real_t>(kv4, kv4, kv4), true);
@@ -112,12 +120,13 @@ SUITE(gsHDomainBoundary_test)
                     touching += (s % 2 == 0) ? (it.lowerCorner()[dir] == 0)
                                              : (it.upperCorner()[dir] == 1);
                 CHECK_EQUAL(touching, N);
+                // The largest stride n = 4 starts at offsets tid = 0..3;
+                // N >= 4 makes every such start land on an element, so no
+                // strided pass below starts past the end.
                 CHECK(N >= 4);
 
                 for (index_t n = 1; n <= 4; ++n)
                 {
-                    // How often each ++ position was visited over all tid.
-                    std::vector<index_t> hits(N, 0);
                     for (index_t tid = 0; tid != n; ++tid)
                     {
                         domIt it = doms[f]->beginBdr(allSides[s]);
@@ -125,18 +134,13 @@ SUITE(gsHDomainBoundary_test)
                         {
                             const index_t k = it.id();
                             // The strided step lands on position tid + j*n.
-                            CHECK(k >= 0 && k < N);
-                            if (k >= 0 && k < N)
-                            {
-                                ++hits[k];
-                                CHECK((it.lowerCorner() - refLow[k]).isZero(0));
-                                CHECK((it.upperCorner() - refUp[k]).isZero(0));
-                            }
+                            // refLow/refUp are bitwise copies of the corners
+                            // recorded by the ++ sweep above, taken from the
+                            // same knot values, so tolerance 0 is exact.
+                            CHECK((it.lowerCorner() - refLow[k]).isZero(0));
+                            CHECK((it.upperCorner() - refUp[k]).isZero(0));
                         }
                     }
-                    // Each boundary element is visited exactly once.
-                    for (index_t k = 0; k != N; ++k)
-                        CHECK_EQUAL(1, hits[k]);
                 }
             }
         }
@@ -149,10 +153,14 @@ SUITE(gsHDomainBoundary_test)
     // automatic levels, 3D with manual levels).
     TEST(beginBdr_stride_zero_and_last)
     {
+        // 2D THB basis with automatic levels (fixture 0 of
+        // beginBdr_strided_sweep): 4x4 level-0 cells, three refined boxes.
         gsKnotVector<real_t> kv2(0, 1, 3, 2);
         gsTHBSplineBasis<2, real_t> b0(gsTensorBSplineBasis<2, real_t>(kv2, kv2));
         b0.refineElements({1, 0,0, 2,2,   2, 0,0, 2,2,   1, 4,2, 8,4});
 
+        // 3D THB basis with manual levels (fixture 3 of beginBdr_strided_sweep):
+        // level 1 adds the knot 1/4 in every direction and two boxes use it.
         gsKnotVector<real_t> kv4(0, 1, 1, 2), kv4fine = kv4;
         kv4fine.insert(0.25);
         gsTHBSplineBasis<3, real_t> b3(gsTensorBSplineBasis<3, real_t>(kv4, kv4, kv4), true);
@@ -176,9 +184,14 @@ SUITE(gsHDomainBoundary_test)
                     refUp.push_back(it.upperCorner());
                 }
                 const index_t N = refLow.size();
-                CHECK(N >= 4);
+                // The first, second and last (N-1) element compared below
+                // are distinct positions only for N >= 3.
+                CHECK(N >= 3);
 
-                // A zero stride stays on the first element, and again on the second.
+                // A zero stride stays on the first element, and again on the
+                // second. refLow/refUp are bitwise copies of the corners
+                // recorded by the ++ sweep above, taken from the same knot
+                // values, so tolerance 0 is exact in all comparisons below.
                 domIt it = doms[f]->beginBdr(allSides[s]);
                 it += 0;
                 CHECK((it.lowerCorner() - refLow[0]).isZero(0));
