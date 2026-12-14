@@ -84,6 +84,7 @@ SUITE(gsHDomainBoundary_test)
         b3.addLevel(gsTensorBSplineBasis<3, real_t>(kv4fine, kv4fine, kv4fine));
         b3.refineElements({1, 0,0,0, 2,2,2,   1, 2,2,2, 4,4,4});
 
+        // The four fixtures are swept side by side: 4 sides in 2D, 6 in 3D.
         gsDomain<real_t>::Ptr doms[4] = {b0.domain(), b1.domain(),
                                          b2.domain(), b3.domain()};
         const index_t nSides[4] = {4, 4, 6, 6};
@@ -94,6 +95,7 @@ SUITE(gsHDomainBoundary_test)
         const index_t bdrCounts[4][6] = {{6, 5, 6, 4}, {4, 4, 5, 4},
                                          {10, 7, 13, 4, 10, 7}, {7, 4, 7, 4, 7, 4}};
 
+        // Every side f, s of every fixture.
         for (index_t f = 0; f != 4; ++f)
         {
             for (index_t s = 0; s != nSides[f]; ++s)
@@ -167,6 +169,7 @@ SUITE(gsHDomainBoundary_test)
         b3.addLevel(gsTensorBSplineBasis<3, real_t>(kv4fine, kv4fine, kv4fine));
         b3.refineElements({1, 0,0,0, 2,2,2,   1, 2,2,2, 4,4,4});
 
+        // The two fixtures are swept side by side: 4 sides in 2D, 6 in 3D.
         gsDomain<real_t>::Ptr doms[2] = {b0.domain(), b3.domain()};
         const index_t nSides[2] = {4, 6};
         const boxSide allSides[6] = {boundary::west, boundary::east,
@@ -176,6 +179,7 @@ SUITE(gsHDomainBoundary_test)
         for (index_t f = 0; f != 2; ++f)
             for (index_t s = 0; s != nSides[f]; ++s)
             {
+                // Reference: the ++ sweep, with the corners of each element.
                 std::vector<gsVector<real_t> > refLow, refUp;
                 const domIt end = doms[f]->endBdr(allSides[s]);
                 for (domIt it = doms[f]->beginBdr(allSides[s]); it < end; ++it)
@@ -230,6 +234,9 @@ SUITE(gsHDomainBoundary_test)
     // numElementsBdr().
     TEST(numElementsBdr_anisotropic_manual_levels)
     {
+        // Level 0: 4x4 cells; level 1 inserts 3/8 in x and 5/8 in y. The two
+        // refined boxes, in level-1 dyadic indices, are [1/4,1/2]x[0,1/4]
+        // and [0,1/4]x[1/2,3/4].
         gsKnotVector<real_t> kv0(0, 1, 3, 2), kvx = kv0, kvy = kv0;
         kvx.insert(0.375);
         kvy.insert(0.625);
@@ -240,6 +247,8 @@ SUITE(gsHDomainBoundary_test)
 
         const boxSide sides[4] = {boundary::west, boundary::east,
                                   boundary::south, boundary::north};
+        // Derived in the comment above the TEST: four level-0 cells per side,
+        // one of them split in two on west and south.
         const index_t expected[4] = {5, 4, 5, 4};
 
         // Guard: the fixture is the 18-element mesh described above.
