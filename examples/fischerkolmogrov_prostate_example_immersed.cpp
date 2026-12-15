@@ -205,6 +205,7 @@ struct fkParams
     T sigma = 1.0;    // interface width of the IC       [mm]
     T amp   = 0.5;    // peak density of the IC, N0 <= amp <= 1 [-]
     T Nth   = 0.15;   // threshold defining Omega_T      [-]
+    T ax = 0, ay = 0, az = 0; // ellipsoidal seed: semi-axes along x, y, z [mm]; 0: sphere of radius R
     T L     = 1.0;    // length of one box unit [mm] (set from the mesh normalization)
     T ox = 0, oy = 0, oz = 0; // box origin [mm]: x_mm = L x_box + o
     // Centre of the initial tumor [mm]. NaN: the deepest point of the prostate.
@@ -220,6 +221,9 @@ fkParams<T> fkToBox(const fkParams<T> & p)
     fkParams<T> b = p;
     b.D     = p.D / (p.L * p.L);
     b.R     = p.R / p.L;
+    b.ax    = p.ax / p.L;
+    b.ay    = p.ay / p.L;
+    b.az    = p.az / p.L;
     b.sigma = p.sigma / p.L;
     b.xc    = (p.xc - p.ox) / p.L;
     b.yc    = (p.yc - p.oy) / p.L;
@@ -304,8 +308,16 @@ gsFunctionExpr<T> tumorSeed(const fkParams<T> & par)
 {
     std::ostringstream expr;
     expr.precision(16);
-    expr << par.amp << "*0.5*(1-tanh((sqrt((x-(" << par.xc << "))^2+(y-(" << par.yc
-         << "))^2+(z-(" << par.zc << "))^2)-(" << par.R << "))/(" << par.sigma << ")))";
+    if (par.ax > 0) // ellipsoid: normalized radius rho, (rho - 1) * mean semi-axis ~ signed distance
+    {
+        const T am = math::pow(par.ax * par.ay * par.az, (T)1 / 3);
+        expr << par.amp << "*0.5*(1-tanh((sqrt(((x-(" << par.xc << "))/(" << par.ax << "))^2+((y-(" << par.yc
+             << "))/(" << par.ay << "))^2+((z-(" << par.zc << "))/(" << par.az << "))^2)-1)*(" << am << ")/("
+             << par.sigma << ")))";
+    }
+    else
+        expr << par.amp << "*0.5*(1-tanh((sqrt((x-(" << par.xc << "))^2+(y-(" << par.yc
+             << "))^2+(z-(" << par.zc << "))^2)-(" << par.R << "))/(" << par.sigma << ")))";
     gsInfo << "Initial condition: N(x,0) = " << expr.str() << "\n";
     return gsFunctionExpr<T>(expr.str(), dim);
 }
@@ -1242,6 +1254,9 @@ int main(int argc, char *argv[])
     cmd.addReal("D", "diffusivity", "Tumor cell diffusivity D [mm^2/day]", par.D);
     cmd.addReal("p", "rho", "Net proliferation rate rho [1/day]", par.rho);
     cmd.addReal("R", "radius", "Radius R of the initial tumor [mm]", par.R);
+    std::string semiStr;
+    cmd.addString("", "semi", "Ellipsoidal initial tumor: semi-axes ax,ay,az along x,y,z [mm] (overrides -R), "
+                              "e.g. 4,3,3 (Lorenzo et al. 2019)", semiStr);
     cmd.addReal("s", "sigma", "Interface width sigma of the initial tumor [mm]", par.sigma);
     cmd.addReal("a", "amp", "Peak density of the initial tumor (0..1]", par.amp);
     cmd.addReal("", "Nth", "Cell density threshold N_th defining Omega_T", par.Nth);
@@ -1262,6 +1277,16 @@ int main(int argc, char *argv[])
     cmd.addString("", "saveAt", "Write the solution spline at these times [day], e.g. 365,730 (file <out>/N_t<time>.xml)", fcm.saveAt);
 
     try { cmd.getValues(argc, argv); } catch (int rv) { return rv; }
+    if (!semiStr.empty()) // ellipsoidal seed; R := largest semi-axis for the boundary/regime checks
+    {
+        std::replace(semiStr.begin(), semiStr.end(), ',', ' ');
+        std::istringstream ss(semiStr);
+        ss >> par.ax >> par.ay >> par.az;
+        GISMO_ENSURE(!ss.fail() && par.ax > 0 && par.ay > 0 && par.az > 0, "--semi needs three positive values ax,ay,az.");
+        par.R = math::max(par.ax, math::max(par.ay, par.az));
+        gsInfo << "Ellipsoidal seed: semi-axes (" << par.ax << ", " << par.ay << ", " << par.az << ") mm, volume "
+               << 4.0 / 3.0 * EIGEN_PI * par.ax * par.ay * par.az << " mm^3\n";
+    }
     fcm.plotMesh = !noPlotMesh;
 
     // -------------------------------------------------------------------------

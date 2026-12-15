@@ -48,6 +48,10 @@
 
     Best fit: ./build/bin/fischerkolmogrov_prostate_example_bodyfitted -r 1 --geometryOnly -o 00_prostate_ls
 
+    Precomputed geometry (parametric mapping, prostate_torus_harmonic_geometry.cpp):
+      ./build/bin/prostate_torus_harmonic_geometry -o 00_prostate_harmonic
+      ./build/bin/fischerkolmogrov_prostate_example_bodyfitted -g 00_prostate_harmonic/prostate_torus_coarse.xml ...
+
     Full run (256 x 256 x 64, ~4.4M DoFs: run on the server):
       ./build/bin/fischerkolmogrov_prostate_example_bodyfitted \
           -D 1.26e-3 -p 1.86e-3 -t 1 -N 730 -R 2.5 -s 1 -a 0.5 -r 3 \
@@ -1154,30 +1158,56 @@ struct torusPlotGrid
                     conn.insert(conn.end(), h, h + 8); offs.push_back(conn.size()); types.push_back(12);
                 }
             }
-        std::ofstream f((fn + ".vtu").c_str());
-        f << std::setprecision(9)
-          << "<?xml version=\"1.0\"?>\n<VTKFile type=\"UnstructuredGrid\" version=\"0.1\" byte_order=\"LittleEndian\">\n"
-          << "<UnstructuredGrid>\n<Piece NumberOfPoints=\"" << X.cols() << "\" NumberOfCells=\"" << types.size() << "\">\n";
+        // binary (raw appended) VTU: Float32 points/fields, Int32 cells -- ~3x smaller than ASCII
+        std::vector<float> pts(3 * X.cols());
+        for (index_t c = 0; c < X.cols(); ++c)
+            for (int d = 0; d < 3; ++d) pts[3 * c + d] = static_cast<float>(X(d, c));
+        std::vector<std::vector<float> > fv(fields.size());
+        for (size_t q = 0; q < fields.size(); ++q)
+        {
+            fv[q].resize(fields[q].second.cols());
+            for (index_t c = 0; c < fields[q].second.cols(); ++c) fv[q][c] = static_cast<float>(fields[q].second(0, c));
+        }
+        std::vector<int32_t> conn32(conn.begin(), conn.end()), offs32(offs.begin(), offs.end());
+        std::vector<uint8_t> types8(types.begin(), types.end());
+
+        uint64_t offset = 0;
+        std::ostringstream hdr;
+        auto arr = [&](const char *type, const std::string &name, int nc, size_t nbytes)
+        {
+            hdr << "<DataArray type=\"" << type << "\"" << (name.empty() ? "" : " Name=\"" + name + "\"")
+                << " NumberOfComponents=\"" << nc << "\" format=\"appended\" offset=\"" << offset << "\"/>\n";
+            offset += sizeof(uint64_t) + nbytes;
+        };
+        hdr << "<?xml version=\"1.0\"?>\n<VTKFile type=\"UnstructuredGrid\" version=\"1.0\" "
+               "byte_order=\"LittleEndian\" header_type=\"UInt64\">\n<UnstructuredGrid>\n<Piece NumberOfPoints=\""
+            << X.cols() << "\" NumberOfCells=\"" << types.size() << "\">\n";
         if (!fields.empty())
         {
-            f << "<PointData Scalars=\"" << fields[0].first << "\">\n";
-            for (size_t q = 0; q < fields.size(); ++q)
-            {
-                f << "<DataArray type=\"Float64\" Name=\"" << fields[q].first << "\" format=\"ascii\">\n";
-                for (index_t c = 0; c < fields[q].second.cols(); ++c) f << fields[q].second(0, c) << " ";
-                f << "\n</DataArray>\n";
-            }
-            f << "</PointData>\n";
+            hdr << "<PointData Scalars=\"" << fields[0].first << "\">\n";
+            for (size_t q = 0; q < fields.size(); ++q) arr("Float32", fields[q].first, 1, fv[q].size() * sizeof(float));
+            hdr << "</PointData>\n";
         }
-        f << "<Points>\n<DataArray type=\"Float64\" NumberOfComponents=\"3\" format=\"ascii\">\n";
-        for (index_t c = 0; c < X.cols(); ++c) f << X(0, c) << " " << X(1, c) << " " << X(2, c) << "\n";
-        f << "</DataArray>\n</Points>\n<Cells>\n<DataArray type=\"Int64\" Name=\"connectivity\" format=\"ascii\">\n";
-        for (size_t c = 0; c < conn.size(); ++c) f << conn[c] << " ";
-        f << "\n</DataArray>\n<DataArray type=\"Int64\" Name=\"offsets\" format=\"ascii\">\n";
-        for (size_t c = 0; c < offs.size(); ++c) f << offs[c] << " ";
-        f << "\n</DataArray>\n<DataArray type=\"UInt8\" Name=\"types\" format=\"ascii\">\n";
-        for (size_t c = 0; c < types.size(); ++c) f << types[c] << " ";
-        f << "\n</DataArray>\n</Cells>\n</Piece>\n</UnstructuredGrid>\n</VTKFile>\n";
+        hdr << "<Points>\n"; arr("Float32", "", 3, pts.size() * sizeof(float)); hdr << "</Points>\n<Cells>\n";
+        arr("Int32", "connectivity", 1, conn32.size() * sizeof(int32_t));
+        arr("Int32", "offsets", 1, offs32.size() * sizeof(int32_t));
+        arr("UInt8", "types", 1, types8.size());
+        hdr << "</Cells>\n</Piece>\n</UnstructuredGrid>\n<AppendedData encoding=\"raw\">\n_";
+
+        std::ofstream f((fn + ".vtu").c_str(), std::ios::binary);
+        f << hdr.str();
+        auto blk = [&](const void *data, size_t nbytes)
+        {
+            const uint64_t n = nbytes;
+            f.write(reinterpret_cast<const char *>(&n), sizeof(n));
+            if (nbytes) f.write(reinterpret_cast<const char *>(data), nbytes);
+        };
+        for (size_t q = 0; q < fv.size(); ++q) blk(fv[q].data(), fv[q].size() * sizeof(float));
+        blk(pts.data(), pts.size() * sizeof(float));
+        blk(conn32.data(), conn32.size() * sizeof(int32_t));
+        blk(offs32.data(), offs32.size() * sizeof(int32_t));
+        blk(types8.data(), types8.size());
+        f << "\n</AppendedData>\n</VTKFile>\n";
     }
 };
 
@@ -1538,6 +1568,7 @@ struct fkParams
     T sigma = 1.0;     // interface width of the IC      [mm]
     T amp   = 0.5;    // peak density of the IC, N0 <= amp <= 1 [-]
     T Nth   = 0.15;   // threshold defining Omega_T      [-]
+    T ax = 0, ay = 0, az = 0; // ellipsoidal seed: semi-axes along x, y, z [mm]; 0: sphere of radius R
     T xc = std::numeric_limits<T>::quiet_NaN(); // seed centre [mm]; NaN: on the core line
     T yc = std::numeric_limits<T>::quiet_NaN();
     T zc = std::numeric_limits<T>::quiet_NaN();
@@ -1548,8 +1579,16 @@ gsFunctionExpr<T> tumorSeed(const fkParams<T> &par)
 {
     std::ostringstream expr;
     expr.precision(16);
-    expr << par.amp << "*0.5*(1-tanh((sqrt((x-(" << par.xc << "))^2+(y-(" << par.yc
-         << "))^2+(z-(" << par.zc << "))^2)-(" << par.R << "))/(" << par.sigma << ")))";
+    if (par.ax > 0) // ellipsoid: normalized radius rho, (rho - 1) * mean semi-axis ~ signed distance
+    {
+        const T am = math::pow(par.ax * par.ay * par.az, (T)1 / 3);
+        expr << par.amp << "*0.5*(1-tanh((sqrt(((x-(" << par.xc << "))/(" << par.ax << "))^2+((y-(" << par.yc
+             << "))/(" << par.ay << "))^2+((z-(" << par.zc << "))/(" << par.az << "))^2)-1)*(" << am << ")/("
+             << par.sigma << ")))";
+    }
+    else
+        expr << par.amp << "*0.5*(1-tanh((sqrt((x-(" << par.xc << "))^2+(y-(" << par.yc
+             << "))^2+(z-(" << par.zc << "))^2)-(" << par.R << "))/(" << par.sigma << ")))";
     gsInfo << "Initial condition: N(x,0) = " << expr.str() << "\n";
     return gsFunctionExpr<T>(expr.str(), 3);
 }
@@ -1592,7 +1631,8 @@ struct fkSolverSettings
     std::string out   = "output";
     std::string method = "bodyfitted_prostate";
     bool    plot      = false;
-    index_t plotPts   = 50000;
+    index_t plotPts   = 200000;
+    index_t plotEvery = 1;      // write a ParaView frame every plotEvery steps
     bool    polarMatch= true;   // merge the DoFs of the collapsed face w = 0
     std::string linSolver = "cgdiag";
     index_t cgMaxIt   = 20000;
@@ -1742,8 +1782,32 @@ void solveFK(const gsMultiPatch<T> &mp, const gsMultiBasis<T> &dbasis, const gsO
     // 6. ParaView output of N: unstructured grid with merged seams and the
     //    collapsed core (see torusPlotGrid), one .vtu per frame
     const gsMatrix<T> parBox = mp.patch(0).support();
-    const index_t npl = static_cast<index_t>(math::ceil(math::pow((T)st.plotPts, (T)1 / 3)));
-    const torusPlotGrid tg(npl, npl, npl / 2 + 1);
+    // Sample counts per direction proportional to the mean physical lengths of the u-, v- and
+    // w-parameter lines, so that the plot spacing is roughly isotropic (~ (V/plotPts)^(1/3) mm)
+    index_t pnu = 3, pnv = 3, pnw = 2;
+    if (st.plot)
+    {
+        const gsMatrix<T> sp = gsPointGrid<T>(mp.patch(0).support(), 4000);
+        gsMatrix<T> Dg;
+        mp.patch(0).deriv_into(sp, Dg);
+        T Lu = 0, Lv = 0, Lw = 0;
+        for (index_t c = 0; c < sp.cols(); ++c)
+            for (int r = 0; r < 3; ++r)
+            {
+                Lu += Dg(3 * r + 0, c) * Dg(3 * r + 0, c);
+                Lv += Dg(3 * r + 1, c) * Dg(3 * r + 1, c);
+                Lw += Dg(3 * r + 2, c) * Dg(3 * r + 2, c);
+            }
+        Lu = math::sqrt(Lu / sp.cols()); Lv = math::sqrt(Lv / sp.cols()); Lw = math::sqrt(Lw / sp.cols());
+        const T hp = math::pow(Lu * Lv * Lw / st.plotPts, (T)1 / 3);
+        pnu = math::max<index_t>(8, static_cast<index_t>(math::ceil(Lu / hp)));
+        pnv = math::max<index_t>(8, static_cast<index_t>(math::ceil(Lv / hp)));
+        pnw = math::max<index_t>(3, static_cast<index_t>(math::ceil(Lw / hp)) + 1);
+        gsInfo << "ParaView grid of N: " << pnu << " x " << pnv << " x " << pnw << " samples (u x v x w), "
+               << "spacing ~ " << Lu / pnu << " / " << Lv / pnv << " / " << Lw / (pnw - 1) << " mm, every "
+               << st.plotEvery << " step(s)\n";
+    }
+    const torusPlotGrid tg(pnu, pnv, pnw);
     const gsMatrix<T> plotXYZ = st.plot ? mp.patch(0).eval(tg.par) : gsMatrix<T>();
     gsParaviewCollection collection(out + "/N");
     if (st.plot) gsFileManager::mkdir(out + "/N_pvd");
@@ -1851,7 +1915,8 @@ void solveFK(const gsMultiPatch<T> &mp, const gsMultiBasis<T> &dbasis, const gsO
         dnnew_sol.extract(mp_dnold);
         Nold = Nnew;
         dNold = dNnew;
-        if (st.plot) writeFrame((step + 1) * dt);
+        if (st.plot && ((step + 1) % math::max<index_t>(1, st.plotEvery) == 0 || step + 1 == maxSteps))
+            writeFrame((step + 1) * dt);
         writeBio(step + 1, (step + 1) * dt);
         saveN(step + 1);
         itsTotal += its;
@@ -1918,6 +1983,118 @@ inline void prepareSeed(fkParams<real_t> &par, const gsGeometry<> &geo, const Tr
     if (par.D / (par.R * par.R) > par.rho) gsWarn << "D/R^2 > rho: diffusion-dominated, the tumour will be diluted.\n";
 }
 
+// =============================================================================
+// FIELD COMPARISON (--cmpA / --cmpB): DSC, RMSE, e_L2, PCC and CCC
+// =============================================================================
+// Two saved solutions (--saveAt files) are compared over the body-fitted
+// prostate Omega_h (geometry G, quadrature of refinement level numRefine):
+//   type "bf": spline in the parameter space (u,v,w) of G, evaluated at u;
+//   type "im": spline over the immersed background box in box coordinates;
+//              its knots are mapped to mm (x_mm = L x_box + o, the same
+//              normalization as the immersed code: L = max extent / fill,
+//              o = bounding-box centre - L/2) and it is evaluated at x = G(u).
+// Whole prostate (volume averages over Omega):
+//   RMSE = sqrt(int (a-b)^2 / V_P),  e_L2 = ||a-b|| / ||b||  (b = reference)
+//   PCC  = cov(a,b) / (s_a s_b),     CCC = 2 cov(a,b) / (s_a^2 + s_b^2 + (m_a-m_b)^2)
+//   DSC  = 2 int min(H_a,H_b) / (int H_a + int H_b)   (smoothed N >= N_th)
+// Tumour region (weight W = max(H_a, H_b), the union of both tumours):
+//   RMSE_T, PCC_T, CCC_T  with W-weighted averages.
+template <class T>
+void fkCompare(const gsMultiPatch<T> &mp, index_t numRefine, index_t quB,
+               const std::string &fileA, const std::string &typeA,
+               const std::string &fileB, const std::string &typeB,
+               T Nth, const Vec3 &bbMin, const Vec3 &bbMax, T fill, const std::string &csvOut)
+{
+    GISMO_ENSURE((typeA == "bf" || typeA == "im") && (typeB == "bf" || typeB == "im"),
+                 "--cmpAType / --cmpBType must be bf or im.");
+    const T L = (bbMax - bbMin).maxCoeff() / fill;
+    const Vec3 o = 0.5 * (bbMin + bbMax) - Vec3::Constant(0.5 * L);
+    auto load = [&](const std::string &file, const std::string &type)
+    {
+        gsFileData<T> fd(file);
+        typename gsTensorBSpline<3, T>::uPtr g = fd.template getFirst< gsTensorBSpline<3, T> >();
+        GISMO_ENSURE(g, "Could not read a 3D tensor B-spline from " << file);
+        if (type == "im")
+            for (short_t d = 0; d != 3; ++d)
+                g->basis().component(d).knots().affineTransformTo(o[d], o[d] + L);
+        return g;
+    };
+    typename gsTensorBSpline<3, T>::uPtr ga = load(fileA, typeA), gb = load(fileB, typeB);
+
+    gsMultiBasis<T> qb(mp, true);
+    for (index_t r = 0; r != numRefine; ++r) qb.basis(0).uniformRefine();
+    gsExprAssembler<T> A(1, 1);
+    A.setIntegrationElements(qb);
+    A.options().setInt("quB", quB);
+    typename gsExprAssembler<T>::geometryMap G = A.getMap(mp);
+    gsExprEvaluator<T> ev(A);
+    ev.options().update(A.options(), gsOptionList::addIfUnknown);
+    ev.options().setSwitch("SameElement", false); // fields on other meshes
+
+    gsInfo << "Comparing A = " << fileA << " (" << typeA << ") with B = " << fileB << " (" << typeB
+           << "), quadrature on " << qb.basis(0).numElements() << " elements, quB = " << quB
+           << "; immersed box: L = " << L << " mm, origin (" << o.transpose() << ") mm\n";
+    gsStopwatch sw;
+    const T k = 200.0; // same steepness as the biomarkers
+    T I[17];
+    auto integrals = [&](const auto &a, const auto &b)
+    {
+        auto Ha = 1.0 / (1.0 + (-k * (a.val() - Nth)).exp());
+        auto Hb = 1.0 / (1.0 + (-k * (b.val() - Nth)).exp());
+        auto dH = Ha - Hb;
+        expr::abs_expr<decltype(dH)> adH(dH);
+        auto W = 0.5 * (Ha + Hb + adH);           // max(H_a, H_b)
+        I[0]  = ev.integral(meas(G));
+        I[1]  = ev.integral(a.val() * meas(G));
+        I[2]  = ev.integral(b.val() * meas(G));
+        I[3]  = ev.integral(a.val() * a.val() * meas(G));
+        I[4]  = ev.integral(b.val() * b.val() * meas(G));
+        I[5]  = ev.integral(a.val() * b.val() * meas(G));
+        I[6]  = ev.integral(0.5 * (Ha + Hb - adH) * meas(G)); // int min(H_a, H_b)
+        I[7]  = ev.integral(Ha * meas(G));
+        I[8]  = ev.integral(Hb * meas(G));
+        I[9]  = ev.integral(W * meas(G));
+        I[10] = ev.integral(W * a.val() * meas(G));
+        I[11] = ev.integral(W * b.val() * meas(G));
+        I[12] = ev.integral(W * a.val() * a.val() * meas(G));
+        I[13] = ev.integral(W * b.val() * b.val() * meas(G));
+        I[14] = ev.integral(W * a.val() * b.val() * meas(G));
+    };
+    if (typeA == "bf" && typeB == "bf")      integrals(A.getCoeff(*ga),    A.getCoeff(*gb));
+    else if (typeA == "bf")                  integrals(A.getCoeff(*ga),    A.getCoeff(*gb, G));
+    else if (typeB == "bf")                  integrals(A.getCoeff(*ga, G), A.getCoeff(*gb));
+    else                                     integrals(A.getCoeff(*ga, G), A.getCoeff(*gb, G));
+
+    auto stats = [](T w, T sa, T sb, T saa, T sbb, T sab, T &rmse, T &pcc, T &ccc)
+    {
+        const T ma = sa / w, mb = sb / w;
+        const T va = saa / w - ma * ma, vb = sbb / w - mb * mb, cv = sab / w - ma * mb;
+        rmse = math::sqrt(math::max((T)0, (saa + sbb - 2 * sab) / w));
+        pcc  = cv / math::sqrt(math::max(va * vb, (T)1e-300));
+        ccc  = 2 * cv / (va + vb + (ma - mb) * (ma - mb));
+    };
+    T RMSE, PCC, CCC, RMSE_T, PCC_T, CCC_T;
+    stats(I[0], I[1], I[2], I[3], I[4], I[5], RMSE, PCC, CCC);
+    stats(I[9], I[10], I[11], I[12], I[13], I[14], RMSE_T, PCC_T, CCC_T);
+    const T DSC = 2 * I[6] / (I[7] + I[8]);
+    const T eL2 = math::sqrt(math::max((T)0, I[3] + I[4] - 2 * I[5]) / I[4]);
+    gsInfo << "  DSC = " << DSC << ", RMSE = " << RMSE << ", PCC = " << PCC << ", CCC = " << CCC
+           << ", e_L2 = " << eL2 << "\n  tumour region: RMSE_T = " << RMSE_T << ", PCC_T = " << PCC_T
+           << ", CCC_T = " << CCC_T << "\n  V_T(A) = " << I[7] << " mm^3, V_T(B) = " << I[8]
+           << " mm^3, V_P = " << I[0] << " mm^3 (" << sw.stop() << " s)\n";
+
+    const bool isNew = !gsFileManager::fileExists(csvOut);
+    std::ofstream f(csvOut.c_str(), std::ios::app);
+    f << std::setprecision(12);
+    if (isNew)
+        f << "fileA,typeA,fileB,typeB,numRefine,quB,DSC,RMSE,PCC,CCC,e_L2,RMSE_T,PCC_T,CCC_T,"
+             "V_T_A,V_T_B,V_P,V_union\n";
+    f << fileA << "," << typeA << "," << fileB << "," << typeB << "," << numRefine << "," << quB << ","
+      << DSC << "," << RMSE << "," << PCC << "," << CCC << "," << eL2 << "," << RMSE_T << "," << PCC_T
+      << "," << CCC_T << "," << I[7] << "," << I[8] << "," << I[0] << "," << I[9] << "\n";
+    gsInfo << "  Row appended to " << csvOut << "\n";
+}
+
 } // namespace fkp
 } // namespace gismo
 
@@ -1944,6 +2121,7 @@ int main(int argc, char *argv[])
     correctionOptions  co;
     std::string meshFile = "optional/gsGmsh/filedata/prostata_lorenzo.obj";
     std::string fitMode  = "ls";
+    std::string geoFile;
     index_t degree = 2, nCirc = 32, nRad = 8, clDegree = 3, numRefine = 3, geoPlotPts = 20000;
     real_t  lumenMax = 0, seedU = 0, minSJ = 0.01;
     bool geometryOnly = false, noGeoPlot = false, noPolarMatch = false, C0fit = false;
@@ -1960,6 +2138,8 @@ int main(int argc, char *argv[])
     cmd.addInt   ("r", "refine", "Uniform knot-insertion steps (3: 32x32x8 -> 256x256x64)", numRefine);
     cmd.addInt   ("", "clDegree", "Polynomial degree of the urethra centreline fit", clDegree);
     cmd.addReal  ("", "lumenMax", "Max. lumen diameter used to detect urethra triangles [mm] (0: auto)", lumenMax);
+    cmd.addString("g", "geometry", "Read the coarse volume from this XML (e.g. from prostate_torus_harmonic_geometry) "
+                                   "instead of fitting it; --mesh is still used for the checks", geoFile);
     cmd.addString("", "fit", "Volume construction: ls (least squares, default) | interp (legacy)", fitMode);
     cmd.addInt   ("", "fitSamples", "ls: samples per element in each direction", lso.samples);
     cmd.addInt   ("", "centreModes", "ls: Fourier modes of the section centre c(phi) (0: raw)", lso.centreModes);
@@ -1976,13 +2156,27 @@ int main(int argc, char *argv[])
     cmd.addInt("N", "Nsteps", "Number of time steps", st.maxSteps);
     cmd.addSwitch("plot", "Write ParaView files of N for every time step", st.plot);
     cmd.addInt("", "plotPts", "ParaView sample points per frame of N", st.plotPts);
+    cmd.addInt("", "plotEvery", "Write a ParaView frame of N every k time steps (and at the last step)", st.plotEvery);
     cmd.addString("", "solver", "Linear solver: cgdiag (default) | cgic | direct", st.linSolver);
     cmd.addInt   ("", "cgMaxIt", "Max CG iterations per linear solve", st.cgMaxIt);
     cmd.addReal  ("", "cgTol", "CG tolerance, relative to ||rhs||", st.cgTol);
     cmd.addString("", "saveAt", "Write the solution spline at these times [day], e.g. 365,730", st.saveAt);
+    std::string cmpA, cmpB, cmpAType = "bf", cmpBType = "bf", cmpOut = "comparison.csv";
+    index_t cmpQuB = 2;
+    real_t cmpFill = 0.9;
+    cmd.addString("", "cmpA", "Comparison mode (no time stepping): saved solution A", cmpA);
+    cmd.addString("", "cmpB", "Comparison mode: saved solution B (the reference for e_L2)", cmpB);
+    cmd.addString("", "cmpAType", "Type of file A: bf (body-fitted) | im (immersed)", cmpAType);
+    cmd.addString("", "cmpBType", "Type of file B: bf (body-fitted) | im (immersed)", cmpBType);
+    cmd.addString("", "cmpOut", "Comparison csv (one row appended per call)", cmpOut);
+    cmd.addInt   ("", "cmpQuB", "Comparison quadrature: p + quB Gauss points per direction", cmpQuB);
+    cmd.addReal  ("", "cmpFill", "Fill fraction used by the immersed run (its --fill)", cmpFill);
     cmd.addReal("D", "diffusivity", "Tumor cell diffusivity D [mm^2/day]", par.D);
     cmd.addReal("p", "rho", "Net proliferation rate rho [1/day]", par.rho);
     cmd.addReal("R", "radius", "Radius R of the initial tumor [mm]", par.R);
+    std::string semiStr;
+    cmd.addString("", "semi", "Ellipsoidal initial tumor: semi-axes ax,ay,az along x,y,z [mm] (overrides -R), "
+                              "e.g. 4,3,3 (Lorenzo et al. 2019)", semiStr);
     cmd.addReal("s", "sigma", "Interface width sigma of the initial tumor [mm]", par.sigma);
     cmd.addReal("a", "amp", "Peak density of the initial tumor (0..1]", par.amp);
     cmd.addReal("", "Nth", "Cell density threshold N_th defining Omega_T", par.Nth);
@@ -1991,6 +2185,16 @@ int main(int argc, char *argv[])
     cmd.addReal("", "zc", "z-coordinate of the tumor centre [mm] (default: on the core line)", par.zc);
     cmd.addReal("", "seedU", "Toroidal parameter u in [0,1) of the default seed centre G(u,0,0)", seedU);
     try { cmd.getValues(argc, argv); } catch (int rv) { return rv; }
+    if (!semiStr.empty()) // ellipsoidal seed; R := largest semi-axis for the boundary/regime checks
+    {
+        std::replace(semiStr.begin(), semiStr.end(), ',', ' ');
+        std::istringstream ss(semiStr);
+        ss >> par.ax >> par.ay >> par.az;
+        GISMO_ENSURE(!ss.fail() && par.ax > 0 && par.ay > 0 && par.az > 0, "--semi needs three positive values ax,ay,az.");
+        par.R = math::max(par.ax, math::max(par.ay, par.az));
+        gsInfo << "Ellipsoidal seed: semi-axes (" << par.ax << ", " << par.ay << ", " << par.az << ") mm, volume "
+               << 4.0 / 3.0 * EIGEN_PI * par.ax * par.ay * par.az << " mm^3\n";
+    }
 
     GISMO_ENSURE(degree >= 1 && nCirc >= 3 && nRad >= 1 && numRefine >= 0, "Invalid discretization.");
     GISMO_ENSURE(fitMode == "ls" || fitMode == "interp", "--fit must be ls or interp.");
@@ -2013,8 +2217,29 @@ int main(int argc, char *argv[])
 
     index_t nonStar = 0;
     gsMultiPatch<> mp;
-    mp.addPatch(fitMode == "ls" ? buildTensorLS(S, degree, nCirc, nRad, lso, nonStar)
-                                : buildTensorInterp(S, degree, nCirc, nRad, nonStar));
+    if (!geoFile.empty()) // precomputed volume: no fit, no correction
+    {
+        gsMultiPatch<> loaded;
+        gsReadFile<>(geoFile, loaded);
+        GISMO_ENSURE(loaded.nPatches() == 1, "Expected a single-patch torus volume in " << geoFile);
+        mp.addPatch(loaded.patch(0));
+        fitMode = "file";
+        co.its = 0;
+        gsInfo << "Geometry read from " << geoFile << "\n";
+    }
+    else
+        mp.addPatch(fitMode == "ls" ? buildTensorLS(S, degree, nCirc, nRad, lso, nonStar)
+                                    : buildTensorInterp(S, degree, nCirc, nRad, nonStar));
+
+    // Comparison mode: compare two --saveAt files on the body-fitted prostate and exit
+    if (!cmpA.empty() || !cmpB.empty())
+    {
+        GISMO_ENSURE(!cmpA.empty() && !cmpB.empty(), "Comparison mode needs both --cmpA and --cmpB.");
+        GISMO_ENSURE(!geoFile.empty(), "Comparison mode needs the geometry of the body-fitted runs (-g).");
+        fkCompare<real_t>(mp, numRefine, cmpQuB, cmpA, cmpAType, cmpB, cmpBType, par.Nth,
+                          S.m.bbMin, S.m.bbMax, cmpFill, cmpOut);
+        return EXIT_SUCCESS;
+    }
     setTorusTopology(mp);
     if (nonStar > 0)
         gsWarn << nonStar << " polar rays cross the prostate boundary more than once (section not "
