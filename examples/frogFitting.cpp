@@ -31,6 +31,8 @@
     Output layout: <output>/<frogDirName>/fit-<base>.pvd (one timestep, plus
     one .vts per patch), where <base> is full-v<valence>p<degree> for the
     synthetic mesh and mesh-<meshFileBasename>-p<degree> for a mesh file.
+    The surface is always exported with four dimensions (missing dims are
+    filled with the fit), so it can also be viewed as a heatmap.
     With --controlNet, a second collection fit-<base>_cnet.pvd with the
     control nets is written. With --error, a third collection
     fit-<base>_err.pvd with the original mesh (without the appended fit
@@ -207,6 +209,19 @@ int main(int argc, char* argv[])
             new gsParaviewCollection<real_t>(outDir + "/" + netBase + ".pvd"));
     }
 
+    // export the surface with four dimensions: fill up missing dims with
+    // the fit (the last dim), so the surface can also be viewed as a
+    // heatmap (scalar field "dim3") in ParaView
+    const index_t gFit = mesh->geoDim(); // includes the fit dim
+    const index_t nPad = std::max<index_t>(4 - gFit, 0);
+    if (nPad > 0)
+    {
+        std::vector<gsMatrix<real_t>> pad(mesh->nFaces());
+        for (index_t f = 0; f < mesh->nFaces(); ++f)
+            pad[f] = mesh->coefs(f).col(gFit - 1).replicate(1, nPad);
+        mesh->addDims(pad);
+    }
+
     // one timestep (the fit is the last geometry dim -> scalar field)
     mesh->addParaviewTimeStep(pc, 0, pcNet.get(), netDir, netBase);
 
@@ -216,10 +231,14 @@ int main(int argc, char* argv[])
         // collection: row j = the coefficient vector of dof j over all
         // geometry dims (existing dims projected to global coefs, the fit
         // dim from the fit itself); first min(geoDim,3) dims are the point
-        // coordinates, further dims scalar point-data fields
+        // coordinates, further dims scalar point-data fields. The cloud
+        // always has four dimensions: if the mesh is 2D (geoDim 3 incl.
+        // the fit), the fit is used for both the third coordinate and the
+        // fourth (scalar field) dimension.
         const index_t nD = basis.size();
-        const index_t g = mesh->geoDim(); // includes the fit dim
-        gsMatrix<real_t> dofCoefs(nD, g);
+        const index_t g = gFit; // includes the fit dim, before surface padding
+        const index_t g4 = std::max<index_t>(g, 4);
+        gsMatrix<real_t> dofCoefs(nD, g4);
         for (index_t d = 0; d + 1 < g; ++d)
         {
             std::vector<gsMatrix<real_t>> c1(mesh->nFaces());
@@ -229,6 +248,8 @@ int main(int argc, char* argv[])
                 basis.projectToGlobal(gsFrogSpline<real_t>(mesh, c1));
         }
         dofCoefs.col(g - 1) = fit.coefs;
+        for (index_t d = g; d < g4; ++d)
+            dofCoefs.col(d) = fit.coefs; // fill up to four dims with the fit
         gsFrogMesh<real_t>::writeDofCloudParaview(
             dofCoefs, netDir + "/" + netBase + "_dofs");
         pcNet->addPart("./" + gsFileManager::getFilename(netDir) + "/" +
@@ -249,7 +270,7 @@ int main(int argc, char* argv[])
         // original mesh (without the appended fit dim) + exact |f - fit|
         // scalar field on it
         const std::string errFn = outDir + "/fit-" + base + "_err.pvd";
-        mesh->dropDims(1);
+        mesh->dropDims(nPad + 1); // undo surface padding + appended fit dim
         mesh->writeParaviewError(errFn, func, basis.makeSpline(fit.coefs));
         gsInfo << "Wrote " << errFn << " (original mesh + error field)\n";
     }
