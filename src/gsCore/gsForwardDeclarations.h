@@ -135,6 +135,11 @@ template <class T, int D=-1, class uiter=typename std::vector<T>::const_iterator
                                          class gsTensorDomainBoundaryIterator;
 template <class T = real_t, short_t d=-1, class Z=index_t>    class gsHDomainBoundaryIterator;
 
+struct AllFaces;
+template <class T=real_t>                class gsDomainFaceIterator;
+template <class T = real_t, int D=-1, class FaceOp = AllFaces>
+                                         class gsTensorDomainFaceIterator;
+
 template <class T=real_t>                class gsDomain;
 template <class T=real_t>                class gsFunctionSet;
 template <class T=real_t>                class gsFunction;
