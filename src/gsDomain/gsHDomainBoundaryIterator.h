@@ -58,7 +58,7 @@ public:
                               const gsHTensorBasis<d,T> & basis,
                               const boxSide & s)
     :
-    gsDomainIterator<T>(),
+    gsDomainIterator<T>(0, s),
     m_tree(tree),
     m_basis(basis)
     {
@@ -71,7 +71,40 @@ public:
     :
     gsHDomainBoundaryIterator(domain.tree(),basis,s)
     {
+        this->setPatchIndex(domain.patchIndex());
     }
+
+    /// Copies the iterator; the mesh-line iterators are moved to the copy's
+    /// own breaks, so the copy stays valid when \a other advances or is destroyed.
+    gsHDomainBoundaryIterator(const gsHDomainBoundaryIterator & other)
+    :
+    gsDomainIterator<T>(other),
+    m_tree(other.m_tree),
+    m_basis(other.m_basis),
+    dir(other.dir),
+    par(other.par),
+    m_leaf(other.m_leaf),
+    m_breaks(other.m_breaks),
+    m_meshStart(other.m_meshStart),
+    m_meshEnd(other.m_meshEnd),
+    m_curElement(other.m_curElement)
+    {
+        for (size_t i = 0; i != m_breaks.size(); ++i)
+        {
+            const uiter src = other.m_breaks[i].begin();
+            const uiter dst = m_breaks[i].cbegin();
+            m_meshStart[i]  = dst + (other.m_meshStart[i]  - src);
+            m_meshEnd[i]    = dst + (other.m_meshEnd[i]    - src);
+            m_curElement[i] = dst + (other.m_curElement[i] - src);
+        }
+    }
+
+    /// @brief Returns an independent copy that continues from the current element.
+    ///
+    /// The copy refers to the same hierarchical basis as the original and is
+    /// valid only while that basis (its THB tree) is alive.
+    typename gsDomainIterator<T>::uPtr clone() const override
+    { return typename gsDomainIterator<T>::uPtr(new gsHDomainBoundaryIterator(*this)); }
 
     void init(const gsHTree<d,Z> & tree, const boxSide & s)
     {
