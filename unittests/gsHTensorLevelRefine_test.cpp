@@ -155,4 +155,81 @@ SUITE(gsHTensorLevelRefine_test)
         geom.eval_into(pts, vals1);
         CHECK((vals0 - vals1).array().abs().maxCoeff() < 1e-10);
     }
+
+    // Part A: unrefineToLevel(0) over two levels. The level-2 region
+    // {2,0,0,6,6} has upper corner 6 in 16 x 16 level-2 elements: even but not
+    // a multiple of 2^2 = 4. The covering level-0 box reaches
+    // ceil(6/4) = 2, i.e. [0,0.5]^2, which contains the whole region. The reference is
+    // the plain level-0 tensor basis: 4 x 4 elements, (4+2)^2 = 36 functions.
+    // Part B: after uniformRefine_withCoefs the geometry lies in the coarsened
+    // space, so uniformCoarsen_withCoefs must give back the original basis,
+    // coefficients and geometry up to round-off. Level-0 leaves are present
+    // (outside [0,0.5]^2) and all corners are even, so the hierarchy is
+    // reproducible after coarsening.
+    TEST(unrefineToLevel_twoLevels_and_uniformCoarsen_withCoefs)
+    {
+        // Part A
+        gsTHBSplineBasis<2> basis = makeBasis();
+        basis.refineElements({2, 0, 0, 6, 6});
+        CHECK_EQUAL(2, maxLeafLevel(basis));
+        CHECK(basis.size() > 36);
+
+        // The case under test must survive in the tree: a level-2 leaf whose
+        // upper corner is even but not divisible by 4.
+        bool evenNotMult4 = false;
+        for (auto it = basis.tree().beginLeafIterator(); it.good(); it.next())
+            if (it.level() == 2)
+                for (index_t j = 0; j < 2; ++j)
+                {
+                    const index_t u = it.upperCorner()[j];
+                    if (u % 2 == 0 && u % 4 != 0)
+                        evenNotMult4 = true;
+                }
+        CHECK(evenNotMult4);
+
+        basis.unrefineToLevel(0);
+        CHECK_EQUAL(0, maxLeafLevel(basis));
+        CHECK_EQUAL(36, basis.size());
+        CHECK_EQUAL(16, basis.numElements());
+
+        // Part B
+        gsTHBSplineBasis<2> hb = makeBasis();
+        hb.refineElements({1, 0, 0, 4, 4});
+        const index_t n0 = hb.size();
+        const size_t nel0 = hb.numElements();
+
+        // Deterministic, non-constant coefficients.
+        gsMatrix<real_t> coefs0(n0, 2);
+        for (index_t i = 0; i < n0; ++i)
+        {
+            coefs0(i, 0) = std::sin(0.7 * i) + 0.01 * i;
+            coefs0(i, 1) = std::cos(1.3 * i);
+        }
+
+        gsMatrix<> pts(2, 5);
+        pts << 0.1, 0.3, 0.5, 0.7, 0.9,
+               0.2, 0.4, 0.6, 0.8, 0.1;
+        gsMatrix<> vals0;
+        gsTHBSpline<2>(hb, coefs0).eval_into(pts, vals0);
+
+        gsTHBSplineBasis<2> rb = hb;
+        gsMatrix<real_t> c = coefs0;
+        rb.uniformRefine_withCoefs(c);
+        CHECK(rb.size() > n0);
+        CHECK_EQUAL(rb.size(), c.rows());
+
+        rb.uniformCoarsen_withCoefs(c);
+        CHECK_EQUAL(n0, rb.size());
+        CHECK_EQUAL(nel0, rb.numElements());
+        CHECK_EQUAL(1, maxLeafLevel(rb));
+        CHECK_EQUAL(0, minLeafLevel(rb));
+
+        // 1e-10: round-off of a sparse QR solve on O(1) coefficients, as in
+        // the geometry-preservation tests above. Same basis, same ordering.
+        CHECK((c - coefs0).cwiseAbs().maxCoeff() < 1e-10);
+
+        gsMatrix<> vals1;
+        gsTHBSpline<2>(rb, c).eval_into(pts, vals1);
+        CHECK((vals0 - vals1).array().abs().maxCoeff() < 1e-10);
+    }
 }

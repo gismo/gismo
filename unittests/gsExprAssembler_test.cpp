@@ -276,6 +276,37 @@ SUITE(gsExprAssembler_test)
         CHECK( w*w < 1e-10 );
     }
 
+    // A vector-valued expression equal to the geometry map must reproduce the
+    // stored physical points node by node
+    TEST(EvaluatorEvalAtInterface)
+    {
+        gsMultiPatch<> mp = gsNurbsCreator<>::BSplineSquareGrid(1,2,1);
+        gsMultiBasis<> mb(mp);
+        mb.uniformRefine();
+        mb.uniformRefine();
+
+        gsExprEvaluator<> ev;
+        ev.setIntegrationDomain(mb.domain());
+        gsExprEvaluator<>::geometryMap G = ev.getMap(mp);
+
+        CHECK(1==mp.interfaces().size());
+        ev.evalAtInterface(G, G, mp.interfaces());
+
+        // 2 refinements: 4 elements along the interface, 2 Gauss nodes per
+        // direction for degree 1
+        const index_t nElem = 4;
+        const index_t nNodes = 2;
+        const gsMatrix<> pts = ev.allPoints();
+        CHECK_EQUAL(2, pts.rows());
+        CHECK_EQUAL(nElem * nNodes, pts.cols());
+        CHECK_EQUAL((size_t)(2 * nElem * nNodes), ev.nValues());
+        if (2 != pts.rows() || (size_t)pts.size() != ev.nValues())
+            return;
+
+        const gsMatrix<> vals = ev.allValues(2, pts.cols());
+        CHECK_ARRAY_CLOSE(pts.data(), vals.data(), pts.size(), 1e-12);
+    }
+
     // A solution taken with right() must be evaluated on the second patch of
     // the interface, and left() on the first one
     TEST(InterfaceSolution)
@@ -515,5 +546,46 @@ SUITE(gsExprAssembler_test)
         UnitTest::deactivate_output();
         CHECK(!t2.check());
         UnitTest::reactivate_output();
+    }
+
+    // assembleJacobian under default options must evaluate each element on
+    // its own patch; the residual is linear in the solution, so its Jacobian
+    // is the stiffness matrix.
+    TEST(JacobianDefaultOptionsMultipatch)
+    {
+        gsMultiPatch<> mp;
+        mp.addPatch(gsNurbsCreator<>::BSplineSquare(1.0, 0.0, 0.0));
+        mp.addPatch(gsNurbsCreator<>::BSplineQuarterAnnulus());
+        gsMultiBasis<> mb(mp);
+        mb.uniformRefine();
+
+        gsExprAssembler<> A(1,1);
+        A.setIntegrationElements(mb);
+        auto G = A.getMap(mp);
+        auto v = A.getSpace(mb);
+        gsBoundaryConditions<> bc;
+        v.setup(bc, dirichlet::interpolation, 0);
+        A.initSystem();
+
+        A.assemble(igrad(v,G)*igrad(v,G).tr()*meas(G));
+        const gsMatrix<> K = A.matrix().toDense();
+        CHECK(K.norm() > 0);
+
+        gsMatrix<> coefs(A.numDofs(), 1);
+        for (index_t i = 0; i != A.numDofs(); ++i)
+            coefs(i,0) = math::sin(1.7*(real_t)i + 0.3);
+        auto s = A.getSolution(v, coefs);
+
+        A.initSystem();
+        A.assembleJacobian(igrad(v,G)*igrad(s,G).tr()*meas(G), s);
+        gsMatrix<> J = A.matrix().toDense();
+        CHECK(K.rows() == J.rows() && K.cols() == J.cols());
+        CHECK((J - K).norm() <= 1e-8 * K.norm());
+
+        A.options().addSwitch("SameQuadrature", "", false);
+        A.initSystem();
+        A.assembleJacobian(igrad(v,G)*igrad(s,G).tr()*meas(G), s);
+        J = A.matrix().toDense();
+        CHECK((J - K).norm() <= 1e-8 * K.norm());
     }
 }
