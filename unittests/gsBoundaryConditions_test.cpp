@@ -332,4 +332,42 @@ SUITE(gsBoundaryConditions_test)
         checkGsBoundaryCondition(sut2);
     }
 
+    TEST(get_conditions_for_patch_preserves_fields)
+    {
+        gsConstantFunction<real_t> zero(0.0, 2);
+        gsBoundaryConditions<real_t> mp_bc;
+        mp_bc.addCondition(0, boundary::west, condition_type::dirichlet, &zero, 0, false, -1);
+        mp_bc.addCondition(1, boundary::south, condition_type::dirichlet, &zero, 0, true, 1);
+        mp_bc.addCondition(1, boundary::east, condition_type::neumann, &zero, 2, false, 0);
+        mp_bc.addCornerValue(boundary::southwest, 3.5, 1, 1, 2);
+        mp_bc.addCornerValue(boundary::northeast, 1.0, 0, 0, 0);
+
+        gsBoundaryConditions<real_t> p1;
+        mp_bc.getConditionsForPatch(1, p1);
+
+        CHECK_EQUAL(1u, p1.dirichletSides().size());
+        const boundary_condition<real_t>& d = p1.dirichletSides().front();
+        CHECK_EQUAL(0, d.patch());
+        CHECK_EQUAL(boxSide(boundary::south), d.side());
+        CHECK_EQUAL(0, d.unknown());
+        CHECK_EQUAL(1, d.unkComponent());
+        CHECK_EQUAL(true, d.parametric());
+
+        CHECK_EQUAL(1u, p1.neumannSides().size());
+        const boundary_condition<real_t>& n = p1.neumannSides().front();
+        CHECK_EQUAL(0, n.patch());
+        CHECK_EQUAL(boxSide(boundary::east), n.side());
+        CHECK_EQUAL(2, n.unknown());
+        CHECK_EQUAL(0, n.unkComponent());
+        CHECK_EQUAL(false, n.parametric());
+
+        CHECK_EQUAL(1u, p1.cornerValues().size());
+        const corner_value<real_t>& c = p1.cornerValues().front();
+        CHECK_EQUAL(0, c.patch);
+        CHECK_EQUAL(boxCorner(boundary::southwest), c.corner);
+        CHECK_CLOSE(3.5, c.value, 1e-12);
+        CHECK_EQUAL(1, c.unknown);
+        CHECK_EQUAL(2, c.component);
+    }
+
 }
