@@ -92,6 +92,14 @@ public:
         return *this;
     }
 
+    /// @brief True if the box is empty, i.e. first[i] >= second[i] in some direction i.
+    bool isDegenerate() const
+    { return (first.array() >= second.array()).any(); }
+
+    /// @brief True if the box with lower corner \a k1 and upper corner \a k2 is empty, i.e. k1[i] >= k2[i] for some i.
+    static bool isDegenerate(point const & k1, point const & k2)
+    { return (k1.array() >= k2.array()).any(); }
+
 public:
 
     point first;

@@ -1065,7 +1065,7 @@ public:
     /// @return bounding boxes of the polylines in the form
     /// < levels < polylines_in_one_level < x_ll, y_ll, x_ur, y_ur > > >, where "ur" stands for "upper right" and "ll" for "lower left".
     std::vector< std::vector< std::vector<index_t > > > domainBoundariesIndices( std::vector< std::vector< std::vector< std::vector<index_t > > > >& result) const;
-    // TO DO: use gsHDomainLeafIterator for a better implementation
+    // TO DO: use gsHTreeLeafIter for a better implementation
     size_t numElements(boxSide const & s = 0) const
     {
         if (0==s)
