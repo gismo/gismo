@@ -62,6 +62,31 @@ public:
 
     typedef typename gsFunction<T>::uPtr ifacemap;
 
+    typedef typename gsQuadRule<T>::uPtr QuadratureRulePtr;
+
+    /**
+     * @brief Factory for an opt-in custom quadrature rule.
+     *
+     * Called with the subdomain of patch @a patch of the integration domain,
+     * the evaluator options, the patch index, and @a fixedDirection: -1 for
+     * volume integration, the fixed parametric direction for boundary and
+     * interface integration. It is called once per patch (volume) -- once per
+     * element if the switch SameQuadrature is set to false --, per
+     * boundary side or per interface, and in compute_impl() once per OpenMP
+     * thread, so it must return a fresh, non-null rule and, when OpenMP is
+     * enabled, be safe to call concurrently. A rule whose mapTo() yields zero
+     * nodes on an element makes the evaluator skip that element; overriding
+     * gsQuadRule::mapTo() permits element-dependent rules.
+     */
+    typedef std::function<QuadratureRulePtr(const gsDomain<T>  & domain,
+                                             const gsOptionList & options,
+                                             index_t              patch,
+                                             short_t              fixedDirection)>
+        QuadratureFactory;
+
+private:
+    QuadratureFactory m_quadratureFactory;
+
 public:
 
     gsExprEvaluator() : m_exprdata(gsExprHelper<T>::make()),
@@ -90,6 +115,22 @@ public:
     }
 
     gsOptionList & options() {return m_options;}
+
+    /// @brief Installs a custom quadrature-rule factory.
+    ///
+    /// Passing an empty factory restores the standard option-driven
+    /// quadrature. The factory is invoked only when a new rule is needed, never
+    /// in a quadrature-point loop.
+    void setQuadratureFactory(QuadratureFactory factory)
+    { m_quadratureFactory = give(factory); }
+
+    /// @brief Restores the standard gsQuadrature/options-based rules.
+    void clearQuadratureFactory()
+    { m_quadratureFactory = QuadratureFactory(); }
+
+    /// @brief Returns whether a custom quadrature factory is installed.
+    bool hasCustomQuadrature() const
+    { return static_cast<bool>(m_quadratureFactory); }
 
 public:
 
@@ -411,7 +452,24 @@ public:
 
 private:
 
-
+    /// Returns the quadrature rule for \a patch: the installed factory's rule
+    /// if there is one, otherwise the option-driven gsQuadrature rule.
+    /// \a fixedDirection is -1 for volume integration.
+    QuadratureRulePtr makeQuadratureRule(index_t patch,
+                                         short_t fixedDirection = -1) const
+    {
+        const typename gsDomain<T>::Ptr dom = m_exprdata->domain().subdomain(patch);
+        if (m_quadratureFactory)
+        {
+            QuadratureRulePtr rule =
+                m_quadratureFactory(*dom, m_options, patch, fixedDirection);
+            GISMO_ENSURE(rule,
+                         "Custom quadrature factory returned a null rule for patch "
+                         << patch << ".");
+            return rule;
+        }
+        return gsQuadrature::getPtr(*dom, m_options, fixedDirection);
+    }
 
     template<class E, bool storeElWise, class _op>
     T compute_impl(const expr::_expr<E> & expr);
@@ -549,13 +607,15 @@ T gsExprEvaluator<T>::compute_impl(const expr::_expr<E> & expr)
             if (changeQuadrature || QuPatch!=elem.patchIndex())
             {
                 QuPatch = elem.patchIndex();
-                // get Degree of the domain
-                QuRule = gsQuadrature::getPtr(*m_exprdata->domain().subdomain(QuPatch), m_options);
+                QuRule = makeQuadratureRule(QuPatch);
             }
 
             // Map the Quadrature rule to the element
             QuRule->mapTo( elem.lowerCorner(), elem.upperCorner(),
                         m_exprdata->points(), m_exprdata->weights());
+
+            if (m_exprdata->points().cols()==0)
+                continue;
 
             m_exprdata->precompute(QuPatch);
 
@@ -592,7 +652,7 @@ T gsExprEvaluator<T>::computeBdr_impl(const expr::_expr<E> & expr,
 
     //expr.print(gsInfo);
 
-    gsQuadRule<T> QuRule;  // Quadrature rule
+    typename gsQuadRule<T>::uPtr QuRule;  // Quadrature rule
     auto _arg = expr.val();
     m_exprdata->parse(_arg);
     if (m_options.askSwitch("SameElement",true)) m_exprdata->activateFlags(SAME_ELEMENT);
@@ -605,7 +665,7 @@ T gsExprEvaluator<T>::computeBdr_impl(const expr::_expr<E> & expr,
              bdrlist.begin(); bit != bdrlist.end(); ++bit)
     {
         // Quadrature rule
-        QuRule = gsQuadrature::get(*m_exprdata->domain().subdomain(bit->patch), m_options,bit->direction());
+        QuRule = makeQuadratureRule(bit->patch, bit->direction());
 
         // Initialize domain element iterator for current patch
         typename gsBasis<T>::domainIter domIt =  // add patchInd to domainiter ?
@@ -617,8 +677,11 @@ T gsExprEvaluator<T>::computeBdr_impl(const expr::_expr<E> & expr,
         for (; domIt<domItEnd; ++domIt )
         {
             // Map the Quadrature rule to the element
-            QuRule.mapTo( domIt.lowerCorner(), domIt.upperCorner(),
-                          m_exprdata->points(), m_exprdata->weights());
+            QuRule->mapTo( domIt.lowerCorner(), domIt.upperCorner(),
+                           m_exprdata->points(), m_exprdata->weights());
+
+            if (m_exprdata->points().cols()==0)
+                continue;
 
             // Perform required pre-computations on the quadrature nodes
             m_exprdata->precompute(bit->patch, bit->side() );
@@ -665,7 +728,7 @@ T gsExprEvaluator<T>::computeBdrBc_impl(const bcRefList & BCs,
         const boundary_condition<T> * it = &iit->get();
 
         // Quadrature rule
-        QuRule = gsQuadrature::getPtr(*m_exprdata->domain().subdomain(it->patch()), m_options, it->side().direction());
+        QuRule = makeQuadratureRule(it->patch(), it->side().direction());
 
         // Update boundary function source
         m_exprdata->setMutSource(*it->function());
@@ -737,7 +800,7 @@ T gsExprEvaluator<T>::computeInterface_impl(const expr::_expr<E> & expr, const i
         //                                 *iit);//,opt
 
         // Quadrature rule
-        QuRule = gsQuadrature::getPtr(*m_exprdata->domain().subdomain(patch1),m_options, iFace.first().side().direction());
+        QuRule = makeQuadratureRule(patch1, iFace.first().side().direction());
 
         // Initialize domain element iterator
         typename gsBasis<T>::domainIter domIt =
@@ -752,6 +815,10 @@ T gsExprEvaluator<T>::computeInterface_impl(const expr::_expr<E> & expr, const i
             // Map the Quadrature rule to the element
             QuRule->mapTo( domIt.lowerCorner(), domIt.upperCorner(),
                            m_exprdata->points(), m_exprdata->weights());
+
+            if (m_exprdata->points().cols()==0)
+                continue;
+
             interfaceMap->eval_into(m_exprdata->points(), m_exprdata->pointsIfc());
 
             // Perform required pre-computations on the quadrature nodes
@@ -859,7 +926,7 @@ gsExprEvaluator<T>::evalAtInterface(const expr::_expr<E> & expr, geometryMap G, 
             interfaceMap = gsCPPInterface<T>::make(m_exprdata->multiPatch(), iFace);
 
         // Quadrature rule
-        QuRule = gsQuadrature::getPtr(*m_exprdata->domain().subdomain(patch1),m_options, iFace.first().side().direction());
+        QuRule = makeQuadratureRule(patch1, iFace.first().side().direction());
 
         // Initialize domain element iterator
         typename gsBasis<T>::domainIter domIt =
@@ -873,6 +940,10 @@ gsExprEvaluator<T>::evalAtInterface(const expr::_expr<E> & expr, geometryMap G, 
             // Map the Quadrature rule to the element
             QuRule->mapTo( domIt.lowerCorner(), domIt.upperCorner(),
                            m_exprdata->points(), m_exprdata->weights());
+
+            if (m_exprdata->points().cols()==0)
+                continue;
+
             interfaceMap->eval_into(m_exprdata->points(), m_exprdata->pointsIfc());
 
             gg = G.source().piece(patch1).eval(m_exprdata->points() );
