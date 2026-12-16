@@ -588,4 +588,441 @@ SUITE(gsExprAssembler_test)
         J = A.matrix().toDense();
         CHECK((J - K).norm() <= 1e-8 * K.norm());
     }
+
+    // An element whose custom quadrature rule has no nodes contributes
+    // nothing and must not be precomputed: compute_impl, reached through
+    // integral()/integralElWise()/min(), is the volume loop that must skip it.
+    TEST(EvaluatorEmptyRuleVolume)
+    {
+        // Maps an element to zero nodes when the midpoint of its parametric
+        // box lies below cut in direction dir, and to a tensor Gauss rule
+        // otherwise -- models an immersed rule on a fully exterior cell. The
+        // class is repeated locally in each TEST of this group so that every
+        // TEST stays self-contained.
+        class EmptyBelowRule : public gismo::gsQuadRule<real_t>
+        {
+        public:
+            EmptyBelowRule(const gsVector<index_t> & numNodes, short_t dir, real_t cut)
+            : m_gauss(numNodes), m_dir(dir), m_cut(cut) { }
+
+            using gismo::gsQuadRule<real_t>::mapTo;
+
+            void mapTo(const gsVector<real_t> & lower, const gsVector<real_t> & upper,
+                       gsMatrix<real_t> & nodes, gsVector<real_t> & weights) const override
+            {
+                if (0.5*(lower[m_dir] + upper[m_dir]) < m_cut)
+                {
+                    nodes.resize(lower.size(), 0);
+                    weights.resize(0);
+                    return;
+                }
+                m_gauss.mapTo(lower, upper, nodes, weights);
+            }
+        private:
+            gsGaussRule<real_t> m_gauss;
+            short_t m_dir;
+            real_t  m_cut;
+        };
+
+        gsMultiPatch<> mp(*gsNurbsCreator<>::BSplineSquare()); // identity map on [0,1]^2
+        gsMultiBasis<> mb(mp);
+        mb.uniformRefine();
+        mb.uniformRefine();
+        CHECK_EQUAL((size_t)16, mb.basis(0).numElements());
+
+        gsExprEvaluator<> ev;
+        ev.setIntegrationElements(mb);
+        gsExprEvaluator<>::geometryMap G = ev.getMap(mp);
+
+        gsFunctionExpr<> fexpr("x^2*y", 2);
+        gsFunctionExpr<> fxexpr("x", 2);
+        auto f  = ev.getVariable(fexpr,  G);
+        auto fx = ev.getVariable(fxexpr, G);
+
+        // Control arm: standard quadrature, no empty elements. The map is the
+        // identity, so int meas(G) = |[0,1]^2| = 1. Tolerance 1e-13 (all
+        // sites below): every integrand has degree <= 2 per direction; the
+        // control arm's default rule (deg+1 = 2 Gauss points per direction on
+        // this bilinear basis, exact to degree 3) and the custom arm's 3-point
+        // rule (exact to degree 5) both integrate it exactly, so only
+        // round-off from at most 16 elements x 9 nodes = 144 weighted terms of
+        // size <= 1 remains, about 144*eps ~ 3e-14 < 1e-13.
+        CHECK_CLOSE(1.0, ev.integral(meas(G)), 1e-13);
+        CHECK(ev.min(fx) < 0.5);
+
+        std::atomic<index_t> calls(0);
+        std::atomic<bool> contextIsCorrect(true);
+        ev.setQuadratureFactory(
+            [&calls, &contextIsCorrect](const gsDomain<real_t> & domain,
+                                        const gsOptionList &,
+                                        index_t patch,
+                                        short_t fixedDirection)
+                -> gsExprEvaluator<real_t>::QuadratureRulePtr
+            {
+                ++calls;
+                if (domain.numElements() != (size_t)16 ||
+                    fixedDirection != -1 || patch != 0)
+                    contextIsCorrect = false;
+                gsVector<index_t> nn;
+                nn.setConstant(domain.dim(), 3);
+                if (fixedDirection >= 0) nn[fixedDirection] = 1;
+                return gsExprEvaluator<real_t>::QuadratureRulePtr(
+                    new EmptyBelowRule(nn, 0, 0.5));
+            });
+        CHECK(ev.hasCustomQuadrature());
+
+        // Custom arm: elements with midpoint x in {0.125, 0.375} are empty
+        // (8 of the 16 elements); the rest is a plain 3x3 Gauss rule. The
+        // integration region is [0.5,1]x[0,1], so int meas(G) = 0.5 and
+        // int x^2*y = int_{0.5}^1 x^2 dx * int_0^1 y dy = (7/24)(1/2) = 7/48.
+        CHECK_CLOSE(0.5, ev.integral(meas(G)), 1e-13);
+        CHECK_CLOSE(7.0/48.0, ev.integral(f*meas(G)), 1e-13);
+
+        ev.integralElWise(f*meas(G));
+        CHECK_EQUAL((size_t)16, ev.elementwise().size());
+        index_t zeroCount = 0, positiveCount = 0;
+        real_t sum = 0;
+        for (const real_t & v : ev.elementwise())
+        {
+            // The compare is exact: a skipped element's entry is
+            // plus_op's seed 0, assigned and never accumulated, and a kept
+            // element's entry is strictly positive (x^2*y > 0 at interior
+            // Gauss nodes with positive weights), so it cannot be 0.
+            if (v == 0.0) ++zeroCount;
+            else if (v > 0.0) ++positiveCount;
+            sum += v;
+        }
+        CHECK_EQUAL(8, zeroCount);
+        CHECK_EQUAL(8, positiveCount);
+        CHECK_CLOSE(7.0/48.0, sum, 1e-13);
+        CHECK_CLOSE(7.0/48.0, ev.value(), 1e-13);
+
+        // Every surviving node has x > 0.5, unlike the control arm's minimum.
+        CHECK(ev.min(fx) > 0.5);
+
+        // One factory call per thread per computation: integral, integral,
+        // integralElWise and min.
+#ifdef _OPENMP
+        CHECK(calls.load() >= 4);
+#else
+        CHECK_EQUAL(4, calls.load());
+#endif
+        CHECK(contextIsCorrect.load());
+    }
+
+    // computeBdr_impl, reached through integralBdr(expr, bdrlist), is the
+    // boundary loop that must skip an element whose rule has no nodes.
+    TEST(EvaluatorEmptyRuleBoundary)
+    {
+        // EmptyBelowRule: see EvaluatorEmptyRuleVolume.
+        class EmptyBelowRule : public gismo::gsQuadRule<real_t>
+        {
+        public:
+            EmptyBelowRule(const gsVector<index_t> & numNodes, short_t dir, real_t cut)
+            : m_gauss(numNodes), m_dir(dir), m_cut(cut) { }
+
+            using gismo::gsQuadRule<real_t>::mapTo;
+
+            void mapTo(const gsVector<real_t> & lower, const gsVector<real_t> & upper,
+                       gsMatrix<real_t> & nodes, gsVector<real_t> & weights) const override
+            {
+                if (0.5*(lower[m_dir] + upper[m_dir]) < m_cut)
+                {
+                    nodes.resize(lower.size(), 0);
+                    weights.resize(0);
+                    return;
+                }
+                m_gauss.mapTo(lower, upper, nodes, weights);
+            }
+        private:
+            gsGaussRule<real_t> m_gauss;
+            short_t m_dir;
+            real_t  m_cut;
+        };
+
+        gsMultiPatch<> mp(*gsNurbsCreator<>::BSplineSquare()); // identity map on [0,1]^2
+        gsMultiBasis<> mb(mp);
+        mb.uniformRefine();
+        mb.uniformRefine();
+        CHECK_EQUAL((size_t)16, mb.basis(0).numElements());
+
+        gsExprEvaluator<> ev;
+        ev.setIntegrationElements(mb);
+        gsExprEvaluator<>::geometryMap G = ev.getMap(mp);
+
+        gsFunctionExpr<> fexpr("x^2*y", 2);
+        auto f = ev.getVariable(fexpr, G);
+
+        gsExprEvaluator<>::bContainer sides;
+        sides.push_back(patchSide(0, boundary::west));
+        sides.push_back(patchSide(0, boundary::east));
+        sides.push_back(patchSide(0, boundary::south));
+        sides.push_back(patchSide(0, boundary::north));
+
+        // Control arm: standard quadrature over all four sides. meas(G) on a
+        // boundary is the arc-length element of the identity map, so the
+        // integral is the perimeter 4. Tolerance 1e-13: integrands have degree
+        // <= 2 along the side; the default 2-point rule here (exact to degree
+        // 3) and the custom 3-point rule below (exact to degree 5) are both
+        // exact, and only round-off of at most 144 terms of size <= 1
+        // (~3e-14) remains.
+        CHECK_CLOSE(4.0, ev.integralBdr(meas(G), sides), 1e-13);
+
+        std::atomic<index_t> calls(0);
+        std::atomic<bool> contextIsCorrect(true);
+        ev.setQuadratureFactory(
+            [&calls, &contextIsCorrect](const gsDomain<real_t> & domain,
+                                        const gsOptionList &,
+                                        index_t patch,
+                                        short_t fixedDirection)
+                -> gsExprEvaluator<real_t>::QuadratureRulePtr
+            {
+                ++calls;
+                if (domain.numElements() != (size_t)16 || patch != 0 ||
+                    (fixedDirection != 0 && fixedDirection != 1))
+                    contextIsCorrect = false;
+                gsVector<index_t> nn;
+                nn.setConstant(domain.dim(), 3);
+                if (fixedDirection >= 0) nn[fixedDirection] = 1;
+                return gsExprEvaluator<real_t>::QuadratureRulePtr(
+                    new EmptyBelowRule(nn, 0, 0.5));
+            });
+        CHECK(ev.hasCustomQuadrature());
+
+        // West (u=0) is empty on every element, east (u=1) is kept in full,
+        // south/north keep only x in [0.5,1]. Arc length: 0 + 1 + 0.5 + 0.5
+        // = 2.
+        CHECK_CLOSE(2.0, ev.integralBdr(meas(G), sides), 1e-13);
+        CHECK_EQUAL(4, calls.load());
+
+        // 19/24 = east int_0^1 y dy (x=1, = 1/2) + north int_{0.5}^1 x^2 dx
+        // (y=1, = 7/24); west is empty and south has y = 0.
+        CHECK_CLOSE(19.0/24.0, ev.integralBdr(f*meas(G), sides), 1e-13);
+        CHECK_EQUAL(8, calls.load());
+
+        CHECK(contextIsCorrect.load());
+    }
+
+    // computeInterface_impl, reached through integralInterface(expr, iFaces),
+    // is the interface loop that must skip an element whose rule has no
+    // nodes.
+    TEST(EvaluatorEmptyRuleInterface)
+    {
+        // EmptyBelowRule: see EvaluatorEmptyRuleVolume.
+        class EmptyBelowRule : public gismo::gsQuadRule<real_t>
+        {
+        public:
+            EmptyBelowRule(const gsVector<index_t> & numNodes, short_t dir, real_t cut)
+            : m_gauss(numNodes), m_dir(dir), m_cut(cut) { }
+
+            using gismo::gsQuadRule<real_t>::mapTo;
+
+            void mapTo(const gsVector<real_t> & lower, const gsVector<real_t> & upper,
+                       gsMatrix<real_t> & nodes, gsVector<real_t> & weights) const override
+            {
+                if (0.5*(lower[m_dir] + upper[m_dir]) < m_cut)
+                {
+                    nodes.resize(lower.size(), 0);
+                    weights.resize(0);
+                    return;
+                }
+                m_gauss.mapTo(lower, upper, nodes, weights);
+            }
+        private:
+            gsGaussRule<real_t> m_gauss;
+            short_t m_dir;
+            real_t  m_cut;
+        };
+
+        // Patches [0,0.5]x[0,0.5] and [0.5,1]x[0,0.5]; the interface is
+        // x = 0.5, y in [0,0.5].
+        gsMultiPatch<> mp = gsNurbsCreator<>::BSplineSquareGrid(2,1,0.5);
+        CHECK(1==mp.interfaces().size());
+
+        gsMultiBasis<> mb(mp);
+        mb.uniformRefine();
+        mb.uniformRefine();
+        CHECK_EQUAL((size_t)16, mb.basis(0).numElements());
+
+        gsExprEvaluator<> ev;
+        ev.setIntegrationElements(mb);
+        gsExprEvaluator<>::geometryMap G = ev.getMap(mp);
+
+        gsFunctionExpr<> oneExpr("1", 2);
+        gsFunctionExpr<> fyExpr ("y", 2);
+        auto one = ev.getVariable(oneExpr, G);
+        auto fy  = ev.getVariable(fyExpr,  G);
+
+        // Control arm: standard quadrature on the single interface. The
+        // integrands one.left() and fy.left() carry no meas(G), so the
+        // integral runs over the interface parameter v in [0,1], where
+        // y = v/2 on patch 0's east side: int_0^1 1 dv = 1 and
+        // int_0^1 v/2 dv = 1/4. Tolerance 1e-13: integrands have degree <= 1
+        // in v; the default 2-point rule here and the custom 3-point rule
+        // below are both exact, and only round-off of a few terms (<< 1e-13)
+        // remains.
+        CHECK_CLOSE(1.0,  ev.integralInterface(one.left(), mp.interfaces()), 1e-13);
+        CHECK_CLOSE(0.25, ev.integralInterface(fy.left(),  mp.interfaces()), 1e-13);
+
+        std::atomic<index_t> calls(0);
+        std::atomic<bool> contextIsCorrect(true);
+        ev.setQuadratureFactory(
+            [&calls, &contextIsCorrect](const gsDomain<real_t> & domain,
+                                        const gsOptionList &,
+                                        index_t patch,
+                                        short_t fixedDirection)
+                -> gsExprEvaluator<real_t>::QuadratureRulePtr
+            {
+                ++calls;
+                if (domain.numElements() != (size_t)16 || fixedDirection != 0 ||
+                    (patch != 0 && patch != 1))
+                    contextIsCorrect = false;
+                gsVector<index_t> nn;
+                nn.setConstant(domain.dim(), 3);
+                if (fixedDirection >= 0) nn[fixedDirection] = 1;
+                return gsExprEvaluator<real_t>::QuadratureRulePtr(
+                    new EmptyBelowRule(nn, 1, 0.5));
+            });
+        CHECK(ev.hasCustomQuadrature());
+
+        // Interface elements with v-midpoint in {0.125, 0.375} are empty, so
+        // the integral runs over v in [0.5,1]: int_{0.5}^1 1 dv = 0.5 and
+        // int_{0.5}^1 v/2 dv = (1 - 0.25)/4 = 3/16 = 0.1875.
+        CHECK_CLOSE(0.5,    ev.integralInterface(one.left(), mp.interfaces()), 1e-13);
+        CHECK_CLOSE(0.1875, ev.integralInterface(fy.left(),  mp.interfaces()), 1e-13);
+
+        // One factory call per interface per computation (first side only):
+        // two integralInterface calls on the single interface.
+        CHECK_EQUAL(2, calls.load());
+        CHECK(contextIsCorrect.load());
+    }
+
+    // The elementwise vector of an evaluator with an empty-rule factory is
+    // indexed by the element id of the integration domain: skipped elements
+    // hold the identity of the reduction (sum: 0, min: the largest
+    // representable value, max: the lowest representable value) and the
+    // global value excludes them.
+    TEST(EvaluatorEmptyRuleElementwiseAlignment)
+    {
+        // EmptyBelowRule: see EvaluatorEmptyRuleVolume.
+        class EmptyBelowRule : public gismo::gsQuadRule<real_t>
+        {
+        public:
+            EmptyBelowRule(const gsVector<index_t> & numNodes, short_t dir, real_t cut)
+            : m_gauss(numNodes), m_dir(dir), m_cut(cut) { }
+
+            using gismo::gsQuadRule<real_t>::mapTo;
+
+            void mapTo(const gsVector<real_t> & lower, const gsVector<real_t> & upper,
+                       gsMatrix<real_t> & nodes, gsVector<real_t> & weights) const override
+            {
+                if (0.5*(lower[m_dir] + upper[m_dir]) < m_cut)
+                {
+                    nodes.resize(lower.size(), 0);
+                    weights.resize(0);
+                    return;
+                }
+                m_gauss.mapTo(lower, upper, nodes, weights);
+            }
+        private:
+            gsGaussRule<real_t> m_gauss;
+            short_t m_dir;
+            real_t  m_cut;
+        };
+
+        gsMultiPatch<> mp(*gsNurbsCreator<>::BSplineSquare()); // identity map on [0,1]^2
+        gsMultiBasis<> mb(mp);
+        mb.uniformRefine();
+        mb.uniformRefine();
+
+        gsDomain<real_t>::Ptr dom = mb.domain();
+        CHECK_EQUAL((size_t)16, dom->numElements());
+
+        gsExprEvaluator<> ev;
+        ev.setIntegrationDomain(dom);
+        gsExprEvaluator<>::geometryMap G = ev.getMap(mp);
+
+        gsFunctionExpr<> fexpr("x^2*y", 2);
+        gsFunctionExpr<> fxexpr("x", 2);
+        auto f  = ev.getVariable(fexpr,  G);
+        auto fx = ev.getVariable(fxexpr, G);
+
+        std::atomic<bool> contextIsCorrect(true);
+        ev.setQuadratureFactory(
+            [&contextIsCorrect](const gsDomain<real_t> & domain,
+               const gsOptionList &,
+               index_t patch,
+               short_t fixedDirection)
+                -> gsExprEvaluator<real_t>::QuadratureRulePtr
+            {
+                if (domain.numElements() != (size_t)16 ||
+                    fixedDirection != -1 || patch != 0)
+                    contextIsCorrect = false;
+                gsVector<index_t> nn;
+                nn.setConstant(domain.dim(), 3);
+                if (fixedDirection >= 0) nn[fixedDirection] = 1;
+                return gsExprEvaluator<real_t>::QuadratureRulePtr(
+                    new EmptyBelowRule(nn, 0, 0.5));
+            });
+
+        const real_t I = ev.integralElWise(f*meas(G));
+        const std::vector<real_t> eInt = ev.elementwise();
+        CHECK_EQUAL((size_t)16, ev.nValues());
+
+        ev.minElWise(fx);
+        const real_t mn = ev.value();
+        const std::vector<real_t> eMin = ev.elementwise();
+        CHECK_EQUAL((size_t)16, ev.nValues());
+
+        ev.maxElWise(fx);
+        const real_t mx = ev.value();
+        const std::vector<real_t> eMax = ev.elementwise();
+        CHECK_EQUAL((size_t)16, ev.nValues());
+
+        CHECK_EQUAL((size_t)16, eInt.size());
+        CHECK_EQUAL((size_t)16, eMin.size());
+        CHECK_EQUAL((size_t)16, eMax.size());
+
+        index_t skipped = 0;
+        real_t sum = 0;
+        for (auto & el : dom->allElements())
+        {
+            const index_t id = el.id();
+            const real_t a = el.lowerCorner()[0], b = el.upperCorner()[0];
+            const real_t c = el.lowerCorner()[1], d = el.upperCorner()[1];
+            if (0.5*(a + b) < 0.5)
+            {
+                ++skipped;
+                // Exact compares: a skipped element's entry is the seed of
+                // its reduction, assigned and never accumulated, so it is
+                // bitwise equal to 0 / the numeric maximum / the numeric
+                // lowest value.
+                CHECK_EQUAL((real_t)0, eInt[id]);
+                CHECK_EQUAL(math::numeric_limits<real_t>::max(), eMin[id]);
+                CHECK_EQUAL(math::numeric_limits<real_t>::lowest(), eMax[id]);
+            }
+            else
+            {
+                // Exact element integral of x^2*y over [a,b]x[c,d]. Tolerance:
+                // the 3x3 Gauss rule is exact for this degree-2-per-direction
+                // integrand, so only round-off remains, about 16*eps*0.15
+                // (values are at most 7/48) ~ 5e-16, well below 1e-14.
+                CHECK_CLOSE((b*b*b - a*a*a)/3 * (d*d - c*c)/2, eInt[id], 1e-14);
+                // Gauss nodes are interior to the element.
+                CHECK(a < eMin[id] && eMin[id] < b);
+                CHECK(a < eMax[id] && eMax[id] < b);
+            }
+            sum += eInt[id];
+        }
+        CHECK_EQUAL(8, skipped);
+        // 7/48 = int_{0.5}^1 x^2 dx * int_0^1 y dy = (7/24)(1/2); tolerance
+        // as in EvaluatorEmptyRuleVolume (exact quadrature, round-off only).
+        CHECK_CLOSE(7.0/48.0, I, 1e-13);
+        // The 16-entry sum differs from I by round-off only, ~5e-16 < 1e-14.
+        CHECK_CLOSE(I, sum, 1e-14);
+        // The global extrema exclude the skipped elements.
+        CHECK(mn > 0.5);
+        CHECK(mx < 1.0);
+        CHECK(contextIsCorrect.load());
+    }
 }
