@@ -21,6 +21,8 @@ SUITE(gsDomainLookup_test)
 {
     typedef gsDomain<real_t>::Ptr domPtr;
 
+    namespace
+    {
     /// A domain that overrides none of the lookups, so that the defaults of
     /// gsDomain are in effect.
     class gsNoLookupDomain : public gsDomain<real_t>
@@ -60,6 +62,7 @@ SUITE(gsDomainLookup_test)
     {
         return gsKnotVector<real_t>(0, 1, n - 1, 2);
     }
+    } // namespace
 
     // Test 1: gsKnotVector::elementIndex is uFind(u).uIndex(). Knots
     // {0,0,0,1/4,1/2,1/2,1,1,1} have the three elements [0,1/4), [1/4,1/2),
@@ -214,6 +217,8 @@ SUITE(gsDomainLookup_test)
         }
     }
 
+    namespace
+    {
     /// Two tensor pieces on [0,1]^2 (2x1 and 4x2 elements) tagged 0 and 1.
     struct TwoPieces
     {
@@ -244,6 +249,7 @@ SUITE(gsDomainLookup_test)
         }
         return count;
     }
+    } // namespace
 
     // Test 6: gsCompositeDomain::globalElementId and elementIndex. The global
     // id is the number of elements on the preceding pieces plus the local id.

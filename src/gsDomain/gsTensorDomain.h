@@ -96,22 +96,21 @@ public: // more members
     ///
     /// The id combines the per-direction knot interval indices of the component
     /// domains; \a patch is ignored. Cells are half-open and the upper end of the
-    /// domain maps to the last cell, as in gsKnotVector::elementIndex. Returns -1
-    /// if a component domain provides no lookup. Cost O(sum_i log n_i), n_i being
-    /// the number of unique knots in direction i.
+    /// domain maps to the last cell, as in gsKnotVector::elementIndex. The
+    /// component domains must be knot vectors (asserted in debug builds). Cost
+    /// O(sum_i log n_i), n_i being the number of unique knots in direction i.
     index_t elementIndex(index_t patch, const gsVector<T>& u) const override
     {
         GISMO_UNUSED(patch);
         GISMO_ASSERT(u.size()==D, "gsTensorDomain::elementIndex: point dimension mismatch.");
-        gsVector<T> ui(1);
         index_t result = 0, stride = 1;
         for (short_t i = 0; i < D; ++i)
         {
-            ui[0] = u[i];
-            const index_t idx_i = m_knotVectors[i]->elementIndex(0, ui);
-            if (idx_i < 0) return -1;
-            result += stride * idx_i;
-            stride *= static_cast<index_t>(m_knotVectors[i]->numElements());
+            GISMO_ASSERT(nullptr != dynamic_cast<const gsKnotVector<T>*>(m_knotVectors[i].get()),
+                         "gsTensorDomain::elementIndex: component "<<i<<" is not a knot vector.");
+            const gsKnotVector<T> & kv = static_cast<const gsKnotVector<T>&>(*m_knotVectors[i]);
+            result += stride * static_cast<index_t>(kv.uFind(u[i]).uIndex());
+            stride *= static_cast<index_t>(kv.numElements());
         }
         return result;
     }

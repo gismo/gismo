@@ -104,8 +104,9 @@ public:
     /// @brief Returns an independent copy that continues from the current element.
     ///
     /// The copy refers to the same knot vectors as the original and is valid only
-    /// while the domain is alive. Cloning is not supported after setBreaks(): the
-    /// break iterators installed there cannot be cloned and clone() throws.
+    /// while the basis (its knot vectors) is alive. Cloning is not supported
+    /// after setBreaks(): the break iterators installed there cannot be cloned
+    /// and clone() throws.
     uPtr clone() const override { return uPtr(new gsTensorDomainBoundaryIterator(*this)); }
 
     // ---> Documentation in gsDomainIterator.h

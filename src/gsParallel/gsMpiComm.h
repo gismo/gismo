@@ -1125,7 +1125,9 @@ public:
         }
     }
 
-    gsMpiComm(const gsSerialComm &) : rank_(0), size_(1), m_comm(MPI_COMM_SELF) { }
+    gsMpiComm(const gsSerialComm &) : rank_(0), size_(1), m_comm(MPI_COMM_SELF)
+    {
+    }
 
     /**
      * @brief The type of the mpi communicator.

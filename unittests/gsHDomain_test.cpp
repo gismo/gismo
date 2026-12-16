@@ -1,7 +1,10 @@
 /** @file gsHDomain_test.cpp
 
     @brief Tests the patch index and the side reported by the element
-    iterators of THB-spline domains in a multi-basis.
+    iterators of THB-spline domains in a multi-basis, and the element
+    lookups of these domains: elementIndex (leaf order, points on
+    refinement edges, the upper end of the patch) and
+    adjacentVolumeLocalId.
 
     This file is part of the G+Smo library.
 
@@ -18,6 +21,8 @@ SUITE(gsHDomain_test)
 {
     typedef gsDomain<real_t>::iterator domIt;
 
+    namespace
+    {
     /// Two unrefined THB patches, degree 1, one element each, both
     /// parameterised on [0,1]^2: patch 0 is the unit square, patch 1 is
     /// [1,3]x[0,1].
@@ -52,6 +57,7 @@ SUITE(gsHDomain_test)
     /// (west = 1, east = 2, south = 3, north = 4, see gsBoundary.h).
     const boxSide sides[4] = {boundary::west, boundary::east,
                               boundary::south, boundary::north};
+    } // namespace
 
     // Volume iteration of a THB domain reports the index of the patch it
     // belongs to, per patch and through the composite domain of the
@@ -127,6 +133,8 @@ SUITE(gsHDomain_test)
         }
     }
 
+    namespace
+    {
     /// 2D THB patch, degree 1, 4x4 level-0 elements (knots 0, 1/4, .., 1),
     /// automatic levels. Refined on [0,1/4]^2 to level 1, on [0,1/8]^2 to
     /// level 2 and on [1/2,1]x[1/4,1/2] to level 1. All coordinates are
@@ -207,6 +215,7 @@ SUITE(gsHDomain_test)
                 result.push_back(it.id());
         return result;
     }
+    } // namespace
 
     // elementIndex(0, centre of element k) must return k for every element
     // k of beginAll(), i.e. the leaf order of the lookup equals the

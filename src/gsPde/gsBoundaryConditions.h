@@ -47,6 +47,11 @@ struct condition_type
 ///
 /// The trace selector is orthogonal to condition_type::type.
 ///
+/// Only spaces that read boundary_condition::trace() honour the selector. The
+/// core consumers (createMapper in gsDofMapperCreator.h, the gsExprAssembler
+/// space setup and gsPoissonAssembler) apply a Dirichlet condition to every
+/// component, whatever its trace.
+///
 /// @ingroup Pde
 struct trace_type
 {
@@ -296,7 +301,10 @@ struct boundary_condition
     bool    parametric()  const { return m_parametric; }
 
     /// Returns the part of the field (trace selector) this boundary condition applies to
-    trace_type::type trace() const { return m_trace; }
+    trace_type::type trace() const
+    {
+        return m_trace;
+    }
 
     /// Checks if \a this is the same as \other apart from the function data.
     /// The patch side, unknown, component and trace are compared.
@@ -734,7 +742,13 @@ public:
         if (it==c.end())
             m_bc[bc.ctype()].push_back(bc);
         else // bc of this type and trace is already defined on patch p and side s
-            gsWarn<<"Condition of type "<<bc.ctype()<<" on patch "<<bc.patch()<<" side "<<bc.side()<<" of unknown "<<bc.unknown()<<" with trace "<<bc.trace()<<" ignored, because it has already been defined\n";
+        {
+            static const char * const traceNames[] = {"essential", "all", "normal", "tangential"};
+            const unsigned traceId = static_cast<unsigned>(bc.trace());
+            gsWarn<<"Condition of type "<<bc.ctype()<<" on patch "<<bc.patch()<<" side "<<bc.side()<<" of unknown "<<bc.unknown()
+                  <<" with component "<<bc.unkComponent()<<" and trace "<<(traceId < 4 ? traceNames[traceId] : "unknown")
+                  <<" ignored, because it has already been defined\n";
+        }
     }
 
     void addCondition(int p, boxSide s, condition_type::type t,

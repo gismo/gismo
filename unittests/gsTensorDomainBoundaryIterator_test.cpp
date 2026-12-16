@@ -20,6 +20,8 @@ SUITE(gsTensorDomainBoundaryIterator_test)
     typedef gsDomain<real_t>::Ptr domPtr;
     typedef gsDomainIteratorWrapper<real_t> iter;
 
+    namespace
+    {
     /// Degree-1 knot vector on [0,1] with \a n uniform elements.
     gsKnotVector<real_t> unitKnots(index_t n)
     {
@@ -102,6 +104,7 @@ SUITE(gsTensorDomainBoundaryIterator_test)
             CHECK(ref[e] == got[e]);
         }
     }
+    } // namespace
 
     // Test 1: a copy of a tensor boundary iterator made after one increment
     // visits the same remaining elements as a fresh sweep advanced once.
@@ -179,6 +182,9 @@ SUITE(gsTensorDomainBoundaryIterator_test)
             ++(*orig);
 
         CHECK_EQUAL(id, c.id());
+        // Exact by construction: lo and up were read from this same copy
+        // before the original advanced, so a copy that does not share state
+        // with the original recomputes the same values from the same knots.
         CHECK(lo == c.lowerCorner());
         CHECK(up == c.upperCorner());
 
@@ -187,6 +193,8 @@ SUITE(gsTensorDomainBoundaryIterator_test)
 
         const std::vector<std::vector<real_t> > got = walk(c, dom, side, qr);
         CHECK(ref.size() >= 3);
+        // Exact by construction: the reference sweep and the copy's walk do
+        // identical arithmetic on the same knots: bitwise equality.
         CHECK(ref == got);
     }
 }

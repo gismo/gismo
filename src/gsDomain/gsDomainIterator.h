@@ -231,7 +231,10 @@ public:
     inline index_t localId() const {return m_domainIter->localId();}
 
     /// Forwards to gsDomainIterator::adjacentVolumeLocalId()
-    inline index_t adjacentVolumeLocalId() const {return m_domainIter->adjacentVolumeLocalId();}
+    inline index_t adjacentVolumeLocalId() const
+    {
+        return m_domainIter->adjacentVolumeLocalId();
+    }
 
     /// Fetches data of integer type based on string label
     const index_t & label(const std::string & _label)
@@ -321,7 +324,10 @@ public:
     ///
     /// @returns -1 if this iterator type cannot provide it (the default, also for
     /// volume iterators).
-    virtual index_t adjacentVolumeLocalId() const { return -1; }
+    virtual index_t adjacentVolumeLocalId() const
+    {
+        return -1;
+    }
 
     /// Return dimension of the elements
     short_t dim() const   { return centerPoint().size(); }

@@ -212,66 +212,69 @@ void checkGsBoundaryCondition(const gsBoundaryConditions<real_t> & sut)
     CHECK_EQUAL(3, c);
 }
 
-// Two unit-square patches with a degree-2 basis, 2 knots inserted per span
-// (3x3 elements, 5x5 functions per patch): small, with boundary dofs on every side.
-gsMultiBasis<real_t> traceTestPatches(gsMultiPatch<real_t> & mp)
-{
-    mp = gsNurbsCreator<real_t>::BSplineSquareGrid(2, 1, 1.0);
-    gsMultiBasis<real_t> mb(mp);
-    mb.degreeElevate(1);
-    mb.uniformRefine(2);
-    return mb;
-}
-
-// Condition set with Dirichlet data g on (patch 0, west) and (patch 1, east).
-// With traced == false the conditions use the overload without trace
-// selector; with traced == true the same sides, function and unknown are
-// added with trace_type::normal and trace_type::tangential.
-gsBoundaryConditions<real_t> traceTestConditions(gsFunctionExpr<real_t> & g,
-                                                 const gsMultiPatch<real_t> & mp,
-                                                 bool traced)
-{
-    gsBoundaryConditions<real_t> bcs;
-    if (traced)
-    {
-        bcs.addCondition(0, boundary::west, condition_type::dirichlet,
-                         trace_type::normal, &g);
-        bcs.addCondition(1, boundary::east, condition_type::dirichlet,
-                         trace_type::tangential, &g);
-    }
-    else
-    {
-        bcs.addCondition(0, boundary::west, condition_type::dirichlet, &g);
-        bcs.addCondition(1, boundary::east, condition_type::dirichlet, &g);
-    }
-    bcs.setGeoMap(mp);
-    return bcs;
-}
-
-// Trace of the first condition in the container on (patch, side); -1 if there is none
-int traceOnSide(const gsBoundaryConditions<real_t>::bcContainer & list,
-                index_t patch, boxSide side)
-{
-    for (auto it = list.begin(); it != list.end(); ++it)
-        if (it->patch() == patch && it->side() == side)
-            return static_cast<int>(it->trace());
-    return -1;
-}
-
-// The two mappers have the same sizes and the same flat-local to global numbering
-void checkSameMapper(const gsDofMapper & a, const gsDofMapper & b)
-{
-    CHECK_EQUAL(a.size(), b.size());
-    CHECK_EQUAL(a.freeSize(), b.freeSize());
-    CHECK_EQUAL(a.boundarySize(), b.boundarySize());
-    const gsVector<index_t> va = a.asVector(0), vb = b.asVector(0);
-    CHECK_EQUAL(va.size(), vb.size());
-    if (va.size() == vb.size())
-        CHECK(va == vb);
-}
-
 SUITE(gsBoundaryConditions_test)
 {
+    namespace
+    {
+    // Two unit-square patches with a degree-2 basis, 2 knots inserted per span
+    // (3x3 elements, 5x5 functions per patch): small, with boundary dofs on every side.
+    gsMultiBasis<real_t> traceTestPatches(gsMultiPatch<real_t> & mp)
+    {
+        mp = gsNurbsCreator<real_t>::BSplineSquareGrid(2, 1, 1.0);
+        gsMultiBasis<real_t> mb(mp);
+        mb.degreeElevate(1);
+        mb.uniformRefine(2);
+        return mb;
+    }
+
+    // Condition set with Dirichlet data g on (patch 0, west) and (patch 1, east).
+    // With traced == false the conditions use the overload without trace
+    // selector; with traced == true the same sides, function and unknown are
+    // added with trace_type::normal and trace_type::tangential.
+    gsBoundaryConditions<real_t> traceTestConditions(gsFunctionExpr<real_t> & g,
+                                                     const gsMultiPatch<real_t> & mp,
+                                                     bool traced)
+    {
+        gsBoundaryConditions<real_t> bcs;
+        if (traced)
+        {
+            bcs.addCondition(0, boundary::west, condition_type::dirichlet,
+                             trace_type::normal, &g);
+            bcs.addCondition(1, boundary::east, condition_type::dirichlet,
+                             trace_type::tangential, &g);
+        }
+        else
+        {
+            bcs.addCondition(0, boundary::west, condition_type::dirichlet, &g);
+            bcs.addCondition(1, boundary::east, condition_type::dirichlet, &g);
+        }
+        bcs.setGeoMap(mp);
+        return bcs;
+    }
+
+    // Trace of the first condition in the container on (patch, side); -1 if there is none
+    int traceOnSide(const gsBoundaryConditions<real_t>::bcContainer & list,
+                    index_t patch, boxSide side)
+    {
+        for (auto it = list.begin(); it != list.end(); ++it)
+            if (it->patch() == patch && it->side() == side)
+                return static_cast<int>(it->trace());
+        return -1;
+    }
+
+    // The two mappers have the same sizes and the same flat-local to global numbering
+    void checkSameMapper(const gsDofMapper & a, const gsDofMapper & b)
+    {
+        CHECK_EQUAL(a.size(), b.size());
+        CHECK_EQUAL(a.freeSize(), b.freeSize());
+        CHECK_EQUAL(a.boundarySize(), b.boundarySize());
+        const gsVector<index_t> va = a.asVector(0), vb = b.asVector(0);
+        CHECK_EQUAL(va.size(), vb.size());
+        if (va.size() == vb.size())
+            CHECK(va == vb);
+    }
+    } // namespace
+
     TEST(test_condition_type)
     {
         gismo::condition_type::type myType = gismo::condition_type::neumann;

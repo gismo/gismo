@@ -25,7 +25,7 @@ SUITE(gsMpiComm_test)
     // a one-process communicator, not output of the code. The serial
     // communicator is a named object: gsMpiComm comm(gsSerialComm()) would
     // declare a function instead of a communicator.
-    TEST(SerialCommRankAndSize)
+    TEST(serial_comm_rank_and_size)
     {
         gsMpi::init();
         gsSerialComm ser;
@@ -38,7 +38,7 @@ SUITE(gsMpiComm_test)
     // recv[rd..rd+rc) and writes nothing else. The reference is that
     // definition: the -7 sentinels must survive outside the target block and
     // the block must be the source elements 12, 13, 14 (send[i] = 10 + i).
-    TEST(SerialAlltoallvHonoursDisplacements)
+    TEST(serial_alltoallv_honours_displacements)
     {
         index_t send[8] = {10, 11, 12, 13, 14, 15, 16, 17};
         index_t recv[12];
@@ -90,7 +90,7 @@ SUITE(gsMpiComm_test)
     // alltoall on one task copies the first sendcount elements of send to
     // recv and writes nothing else: recv[0..3] must be 1..4 (send[i] = i+1)
     // and recv[4..7] keep the -7 sentinel.
-    TEST(SerialAlltoallCopiesSelfBlock)
+    TEST(serial_alltoall_copies_self_block)
     {
         index_t send[6] = {1, 2, 3, 4, 5, 6};
         index_t recv[8];
@@ -116,7 +116,7 @@ SUITE(gsMpiComm_test)
     // long long must be the native MPI ones: MPI_LONG_LONG,
     // MPI_UNSIGNED_LONG_LONG and MPI_SUM/PROD/MIN/MAX, as defined by the
     // MPI standard.
-    TEST(LongLongNativeMpiRegistration)
+    TEST(long_long_native_mpi_registration)
     {
         gsMpi::init();
         CHECK(MPITraits<long long>::getType() == MPI_LONG_LONG);
@@ -155,8 +155,8 @@ SUITE(gsMpiComm_test)
     // communicator an in-place reduction returns the data unchanged, so
     // this checks that sum, min and max run for these types and return 0;
     // the registered MPI datatypes and operations are checked by
-    // LongLongNativeMpiRegistration.
-    TEST(LongLongReductionsOnSizeOneComm)
+    // long_long_native_mpi_registration.
+    TEST(long_long_reductions_on_size_one_comm)
     {
         gsMpi::init();
         const long long ll[3] = {1, 1LL << 40, -5};

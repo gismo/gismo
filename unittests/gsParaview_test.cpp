@@ -553,7 +553,7 @@ static index_t extentPoints(const std::string& s)
     if (p == std::string::npos) return -1;
     std::istringstream iss(s.substr(p + tag.size(), s.find('"', p + tag.size()) - p - tag.size()));
     index_t lo, hi, n = 1;
-    for (int d = 0; d < 3; ++d)
+    for (index_t d = 0; d < 3; ++d)
     {
         iss >> lo >> hi;
         n *= hi - lo + 1;
@@ -562,15 +562,15 @@ static index_t extentPoints(const std::string& s)
 }
 
 // Values of the ascii DataArray named label; empty if there is none.
-static std::vector<double> dataArrayValues(const std::string& s, const std::string& label)
+static std::vector<real_t> dataArrayValues(const std::string& s, const std::string& label)
 {
-    std::vector<double> v;
+    std::vector<real_t> v;
     const size_t p = s.find("Name=\"" + label + "\"");
     if (p == std::string::npos) return v;
     const size_t b = s.find('>', p) + 1;
     const size_t e = s.find("</DataArray>", b);
     std::istringstream iss(s.substr(b, e - b));
-    double x;
+    real_t x;
     while (iss >> x) v.push_back(x);
     return v;
 }
@@ -578,9 +578,21 @@ static std::vector<double> dataArrayValues(const std::string& s, const std::stri
 // Writes the field x+2y (or u+2v) on two unit-square patches through a
 // collection and checks the pieces; lo[k], hi[k] are the expected value
 // ranges on patch k.
+//
+// Property: a gsField built from a gsFunctionExpr, which has no support of
+// its own, is written as one piece per patch, sampled over the whole
+// parameter domain of the patch. Each piece therefore spans the full range of
+// the field on that patch.
+// Oracle: the field is linear, so its extrema on a patch are attained at the
+// patch corners, which gsGridIterator samples exactly (its first and last
+// point per direction are the box corners); the corner values are the
+// integers passed in lo and hi.
+// Tolerance: the ascii writer prints fixed notation with the default
+// "precision" option of 5 decimals, so every value is rounded by at most
+// 5e-6; 1e-5 is one unit of the last printed decimal.
 static void checkExprFieldCollection(const bool isParam, const std::string& base,
                                      const std::string& label,
-                                     const double lo[2], const double hi[2])
+                                     const real_t lo[2], const real_t hi[2])
 {
     const std::string tmp = gsFileManager::getTempPath();
     if (tmp.empty()) return;
@@ -589,7 +601,7 @@ static void checkExprFieldCollection(const bool isParam, const std::string& base
     const std::string fn  = dir + base;
     const std::string sub = fn + "_pvd/";
     std::string piece[2];
-    for (int k = 0; k < 2; ++k)
+    for (index_t k = 0; k < 2; ++k)
     {
         std::ostringstream os;
         os << sub << base << "_t0.000000_patch" << k << ".vts";
@@ -614,21 +626,21 @@ static void checkExprFieldCollection(const bool isParam, const std::string& base
     collection.save();
 
     CHECK(gsFileManager::fileExists(fn + ".pvd"));
-    for (int k = 0; k < 2; ++k)
+    for (index_t k = 0; k < 2; ++k)
     {
         CHECK(gsFileManager::fileExists(piece[k]));
         const std::string s = readFile(piece[k]);
-        const std::vector<double> v = dataArrayValues(s, label);
+        const std::vector<real_t> v = dataArrayValues(s, label);
         CHECK(!v.empty());
         CHECK_EQUAL(extentPoints(s), static_cast<index_t>(v.size()));
         if (!v.empty())
         {
-            CHECK_CLOSE(lo[k], *std::min_element(v.begin(), v.end()), 1e-4);
-            CHECK_CLOSE(hi[k], *std::max_element(v.begin(), v.end()), 1e-4);
+            CHECK_CLOSE(lo[k], *std::min_element(v.begin(), v.end()), 1e-5);
+            CHECK_CLOSE(hi[k], *std::max_element(v.begin(), v.end()), 1e-5);
         }
     }
 
-    for (int k = 0; k < 2; ++k)
+    for (index_t k = 0; k < 2; ++k)
         std::remove(piece[k].c_str());
     std::remove(sub.c_str());
     std::remove((fn + ".pvd").c_str());
@@ -637,15 +649,19 @@ static void checkExprFieldCollection(const bool isParam, const std::string& base
 
 TEST(CollectionNonParametricExprField)
 {
-    // x+2y over the physical patches [0,1]x[0,1] and [1,2]x[0,1]
-    const double lo[2] = {0.0, 1.0}, hi[2] = {3.0, 4.0};
+    // Property and tolerance: see checkExprFieldCollection.
+    // x+2y over the physical patches [0,1]x[0,1] and [1,2]x[0,1] has the
+    // ranges [0,3] and [1,4].
+    const real_t lo[2] = {0.0, 1.0}, hi[2] = {3.0, 4.0};
     checkExprFieldCollection(false, "nonparam", "nonparam", lo, hi);
 }
 
 TEST(CollectionParametricExprField)
 {
-    // u+2v over the parameter domain [0,1]^2 of both patches
-    const double lo[2] = {0.0, 0.0}, hi[2] = {3.0, 3.0};
+    // Property and tolerance: see checkExprFieldCollection.
+    // u+2v over the parameter domain [0,1]^2 of both patches has the range
+    // [0,3] on each.
+    const real_t lo[2] = {0.0, 0.0}, hi[2] = {3.0, 3.0};
     checkExprFieldCollection(true, "param", "param", lo, hi);
 }
 

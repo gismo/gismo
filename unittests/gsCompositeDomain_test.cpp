@@ -22,6 +22,8 @@ SUITE(gsCompositeDomain_test)
 {
     typedef gsDomain<real_t>::Ptr domPtr;
 
+    namespace
+    {
     /// A piece without elements (a fully empty patch of a multipatch).
     class gsEmptyDomain : public gsDomain<real_t>
     {
@@ -147,6 +149,7 @@ SUITE(gsCompositeDomain_test)
         // from knot differences, is exact up to a few eps per term.
         CHECK_CLOSE((real_t)nonEmpty, area, 100 * math::limits::epsilon());
     }
+    } // namespace
 
     // Case 1: without empty pieces the iteration is the concatenation of the
     // pieces' own sweeps. Expected values: ids 0..n-1 (running count), local
@@ -233,6 +236,8 @@ SUITE(gsCompositeDomain_test)
         }
     }
 
+    namespace
+    {
     /// Seeking checks on one layout.
     void checkSeek(const Cnt & c)
     {
@@ -267,6 +272,7 @@ SUITE(gsCompositeDomain_test)
                     CHECK(two == dom.endAll());
             }
     }
+    } // namespace
 
     // Case 4: seeking over layouts with empty pieces in every position
     // (reference: the pieces' own sweeps; end position id == numElements).
@@ -281,6 +287,8 @@ SUITE(gsCompositeDomain_test)
         checkSeek(cnt({E, E}));
     }
 
+    namespace
+    {
     /// Visits every element of \a dom from inside a parallel region via
     /// allElements() and returns the merged list (patch, lowerCorner) sorted.
     std::vector<std::tuple<index_t,real_t,real_t> >
@@ -326,6 +334,7 @@ SUITE(gsCompositeDomain_test)
             CHECK_CLOSE(std::get<2>(ref[k]), std::get<2>(got[k]), cornerTol());
         }
     }
+    } // namespace
 
     // Case 5: threads each sweep their chunk of allElements() (chunk start =
     // beginAll() += chunk_start); the union must be every element once.

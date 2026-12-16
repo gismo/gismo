@@ -21,7 +21,7 @@ SUITE(gsCmdLine_test)
     // Without a "--" nothing is handed on: only the program name remains and
     // the list is terminated. The expected values are the specification:
     // argc == 1 and argv[1] == nullptr.
-    TEST(PassThroughNoSeparator)
+    TEST(pass_through_no_separator)
     {
         char p0[] = "prog", p1[] = "-n", p2[] = "3";
         char * argv[] = {p0, p1, p2, nullptr};
@@ -34,7 +34,7 @@ SUITE(gsCmdLine_test)
 
     // A trailing "--" has nothing after it, so the result is the program
     // name alone.
-    TEST(PassThroughSeparatorLast)
+    TEST(pass_through_separator_last)
     {
         char p0[] = "prog", p1[] = "-n", p2[] = "3", p3[] = "--";
         char * argv[] = {p0, p1, p2, p3, nullptr};
@@ -48,7 +48,7 @@ SUITE(gsCmdLine_test)
     // The own flags before the "--" are dropped and the four foreign
     // arguments after it follow the program name in their original order:
     // prog -ksp_type cg -pc_type lu.
-    TEST(PassThroughSeparatorInMiddle)
+    TEST(pass_through_separator_in_middle)
     {
         // Argument list: program name, two own flags (three strings), "--", and
         // four foreign arguments.
@@ -71,7 +71,7 @@ SUITE(gsCmdLine_test)
 
     // Only the first "--" separates: the second one is an ordinary argument
     // and is passed on, giving prog -a -- -b.
-    TEST(PassThroughSecondSeparatorVerbatim)
+    TEST(pass_through_second_separator_verbatim)
     {
         // Argument list: program name, "--", then three arguments of which the
         // middle one is a second "--".
@@ -91,7 +91,7 @@ SUITE(gsCmdLine_test)
     }
 
     // An empty argument list is left untouched, including its terminator.
-    TEST(PassThroughEmptyList)
+    TEST(pass_through_empty_list)
     {
         char * argv[] = {nullptr};
         int argc = 0;
@@ -111,7 +111,7 @@ SUITE(gsCmdLine_test)
     // every suite in one process, so the constraint holds for the whole
     // process: no test that runs after this one, in any suite, may rely on a
     // gsCmdLine parse.
-    TEST(GetValuesIgnoresRestThenPassThrough)
+    TEST(get_values_ignores_rest_then_pass_through)
     {
         char p0[] = "prog", p1[] = "-n", p2[] = "7", p3[] = "-v", p4[] = "--",
              p5[] = "-foo", p6[] = "1", p7[] = "-bar";
