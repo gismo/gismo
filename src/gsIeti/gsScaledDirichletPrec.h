@@ -106,6 +106,10 @@ public:
     ///       by \ref restrictToSkeleton
     void addSubdomain( JumpMatrixPtr jumpMatrix, OpPtr localSchurOp )
     {
+        GISMO_ENSURE( m_jumpMatrices.empty() || m_jumpMatrices[0]->rows() == jumpMatrix->rows(),
+            "gsScaledDirichletPrec::addSubdomain: The dimension of the given transfer matrix "
+            "is incompatible to the transfer matrices given previously." );
+
         m_jumpMatrices.push_back(give(jumpMatrix));
         m_localSchurOps.push_back(give(localSchurOp));
         m_localScaling.push_back(Matrix());
