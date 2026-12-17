@@ -148,7 +148,19 @@ private:
 
 }; // class gsCompositeDomainIterator
 
+/**
+   @brief A domain made of one piece per patch of a multi-patch basis or
+   geometry, or of a list of domains.
 
+   Elements are numbered piece by piece, in the order of beginAll(). The
+   pieces refer to the knot vectors or THB trees of the bases they came
+   from, so beginAll() and numElements() follow a later refinement of those
+   bases. The per-piece element offsets used by elementIndex() and
+   globalElementId() are computed once, at construction: build a new
+   composite after refining the bases. In debug builds both lookups assert
+   that the total element count is still the one seen at construction, which
+   catches any refinement that changes it.
+*/
 template<class T>
 class gsCompositeDomain : public gsDomain<T>
 {
@@ -161,6 +173,19 @@ private:
     domainContainer m_domains;
 
     const gsBoxTopology * m_topology;
+
+    // Entry k is the number of elements in pieces 0..k-1 (size nPieces()+1), the
+    // offsets gsCompositeDomainIterator builds. Computed once at construction so
+    // the lookups are read-only (safe in parallel regions); empty pieces give
+    // equal consecutive entries.
+    std::vector<size_t> m_numElOffset;
+
+    void buildNumElOffset()
+    {
+        m_numElOffset.assign(1, 0);
+        for (const Ptr & sd : m_domains)
+            m_numElOffset.push_back(m_numElOffset.back() + sd->numElements());
+    }
 
 public:
 
@@ -177,6 +202,7 @@ public:
             m_domains[i] = multiBasis.basis(i).domain();
             m_domains[i]->setPatchIndex(i);
         }
+        buildNumElOffset();
     }
 
     /** @brief Constructor from a \ref gsMultipatch.
@@ -192,6 +218,7 @@ public:
             m_domains[i] = mp.patch(i).basis().domain();
             m_domains[i]->setPatchIndex(i);
         }
+        buildNumElOffset();
     }
 
     /** @brief Constructor from a list of domains.
@@ -201,7 +228,10 @@ public:
      * The composite has no topology: topology() throws.
      */
     gsCompositeDomain(domainContainer domains)
-    : Base(), m_domains(give(domains)), m_topology(nullptr) { }
+    : Base(), m_domains(give(domains)), m_topology(nullptr)
+    {
+        buildNumElOffset();
+    }
 
     // void insert(Ptr other);
 
@@ -239,6 +269,59 @@ public:
 
     /// See \ref gsDomain.h for documentation.
     short_t dim() const override { return m_domains.front()->dim(); }
+
+    /// @brief Returns the global element id (in the order of beginAll()) of the
+    /// element of piece \a patch that contains \a u.
+    ///
+    /// @param patch Position k of the piece in subdomains(). It equals
+    ///              patchIndex() for the multibasis and multipatch constructors;
+    ///              for the list constructor it is the position in the list,
+    ///              whatever patch index the caller tagged.
+    /// @param u     Parameter point of the piece, see gsDomain::elementIndex.
+    ///
+    /// @returns The piece's own elementIndex(0,u) shifted by the piece offset, or
+    /// -1 if the piece provides no lookup. Cost: that of the piece's lookup plus
+    /// O(1) in release builds; debug builds also recount the elements of every
+    /// piece.
+    index_t elementIndex(index_t patch, const gsVector<T>& u) const override
+    {
+        GISMO_ASSERT(m_numElOffset.back() == numElements(),
+                     "gsCompositeDomain: the pieces were refined after the composite was built; "
+                     "build a new composite after refining.");
+        GISMO_ASSERT(patch>=0 && static_cast<size_t>(patch)<m_domains.size(),
+                     "Patch index "<<patch<<" out of range.");
+        const index_t local = m_domains[patch]->elementIndex(0, u);
+        if (local < 0) return -1;
+        return globalElementId(patch, local);
+    }
+
+    /// @brief Converts the local element id \a localId on piece \a patch into the
+    /// global id in the order of beginAll(): the offset of the piece plus
+    /// \a localId.
+    ///
+    /// \a localId must lie in [0, subdomain(patch)->numElements()) (asserted in
+    /// debug builds). The piece offsets are a snapshot taken at construction, so
+    /// the composite does not see later refinement of its pieces. On a composite
+    /// built from per-piece subsets the local id is the position inside that
+    /// piece's subset, so the result is an id of this composite, not of a parent
+    /// domain. Debug builds assert that the pieces still hold numElements()
+    /// elements in total. Cost O(1) in release builds; debug builds recount the
+    /// elements of every piece.
+    /// The offsets are built in each constructor with one numElements() call per
+    /// piece, the same work gsCompositeDomainIterator's constructor does on every
+    /// beginAll().
+    index_t globalElementId(index_t patch, index_t localId) const override
+    {
+        GISMO_ASSERT(m_numElOffset.back() == numElements(),
+                     "gsCompositeDomain: the pieces were refined after the composite was built; "
+                     "build a new composite after refining.");
+        GISMO_ASSERT(patch>=0 && static_cast<size_t>(patch)<m_domains.size(),
+                     "Patch index "<<patch<<" out of range.");
+        GISMO_ASSERT(localId>=0 && static_cast<size_t>(localId) <
+                     m_numElOffset[patch+1] - m_numElOffset[patch],
+                     "Local element id "<<localId<<" out of range on piece "<<patch<<".");
+        return static_cast<index_t>(m_numElOffset[patch]) + localId;
+    }
 
     /// See \ref gsDomain.h for documentation.
     gsMatrix<T> boundingBox() const override
