@@ -1,9 +1,11 @@
 /** @file gsSkeletonGhost_test.cpp
 
-    @brief Tests for skeleton/ghost face iteration.
+    @brief Tests for skeleton/ghost face iteration and the normalDeriv(u,G,k)
+    expression.
 
-    Covers the skeleton and ghost face sets of tensor domains and the guards that
-    reject domains without a skeleton concept.
+    Covers the skeleton and ghost face sets of tensor domains, the guards that
+    reject domains without a skeleton concept, and normalDeriv on boundary
+    faces.
 
     This file is part of the G+Smo library.
 
@@ -152,6 +154,89 @@ TEST(BaseDomain_NoSkeletonConcept_Throws)
     CHECK_THROW(hd->numGhostFaces(), std::runtime_error);
     CHECK_THROW(kd->numSkeletonFaces(), std::runtime_error);
     CHECK_THROW(kd->numGhostFaces(), std::runtime_error);
+}
+
+// normalDeriv(u,G,k) on the four sides of an axis-aligned, anisotropically
+// scaled map: scaling by J(dir,dir)^k, orientation and orders k >= 3
+TEST(NormalDeriv_BoundarySides_AnisotropicMap)
+{
+    // [0,2] x [0,1]: J = diag(2,1). normalDeriv is the derivative in the
+    // increasing xi_dir direction on every side, divided by J(dir,dir)^k, so it
+    // equals d^k u/dx_dir^k; the outward normal derivative is (-1)^k times that
+    // on west and south.
+    gsMultiPatch<real_t> mp(*gsNurbsCreator<real_t>::BSplineRectangle(0, 0, 2, 1));
+    gsMultiBasis<real_t> dbasis(mp);
+    dbasis.degreeElevate(2);      // degree 3: represents a cubic exactly
+    dbasis.uniformRefine(1);      // 2 x 2 elements
+    gsBoundaryConditions<real_t> bc; bc.setGeoMap(mp);
+
+    gsExprAssembler<real_t> A(1,1);
+    A.setIntegrationElements(dbasis); auto G = A.getMap(mp);
+    auto u = A.getSpace(dbasis); u.setup(bc, dirichlet::interpolation, 0);
+    A.initSystem();
+
+    // Interpolant of the physical cubic
+    //   u = x^3 + 2x^2y + 3xy^2 + 4y^3 + 5xy + 6x + 7y.
+    // No dof is eliminated (empty BCs), so anchor order is dof order.
+    const gsBasis<real_t> & b = dbasis.basis(0);
+    CHECK_EQUAL(b.size(), A.numDofs());
+    gsFunctionExpr<real_t> poly("x^3 + 2*x^2*y + 3*x*y^2 + 4*y^3 + 5*x*y + 6*x + 7*y", 2);
+    gsMatrix<real_t> vals;
+    poly.eval_into(mp.patch(0).eval(b.anchors()), vals);
+    memory::unique_ptr< gsGeometry<real_t> > gpoly = b.interpolateAtAnchors(vals);
+    gsMatrix<real_t> coefs = gpoly->coefs();
+    auto sol = A.getSolution(u, coefs);
+
+    gsExprEvaluator<real_t> ev(A);                  // shares A's gsExprHelper
+
+    // Exact side integrals of d^k u/dx_dir^k with respect to the parametric
+    // measure of the side (eta = y on west/east, xi = x/2 on south/north).
+    // u_x  = 3x^2 + 4xy + 3y^2 + 5y + 6,   u_xx = 6x + 4y,   u_xxx = 6,
+    // u_y  = 2x^2 + 6xy + 12y^2 + 5x + 7,  u_yy = 6x + 24y,  u_yyy = 24.
+    // E.g. west, k=1: int_0^1 u_x(0,y) dy = int_0^1 (3y^2 + 5y + 6) dy = 9.5;
+    // south, k=1: int_0^1 u_y(2xi,0) dxi = int_0^1 (8xi^2 + 10xi + 7) dxi = 44/3.
+    const boundary::side sides[4] = { boundary::west, boundary::east,
+                                      boundary::south, boundary::north };
+    const real_t expected[4][3] = {          // columns: k = 1, 2, 3
+        {  9.5,       2.0,  6.0 },           // west,  x = 0
+        { 25.5,      14.0,  6.0 },           // east,  x = 2
+        { 44.0/3.0,   6.0, 24.0 },           // south, y = 0
+        { 98.0/3.0,  30.0, 24.0 } };         // north, y = 1
+    for (int si = 0; si != 4; ++si)
+        for (index_t k = 1; k <= 3; ++k)
+        {
+            gsExprEvaluator<real_t>::bContainer side(1, patchSide(0, sides[si]));
+            CHECK_CLOSE(expected[si][k-1],
+                        ev.integralBdr(normalDeriv(sol, G, k).val(), side), 1e-10);
+        }
+}
+
+// The Jacobian guard of normalDeriv on a boundary loop
+TEST(NormalDeriv_RejectsRotatedMap_Boundary)
+{
+    gsMultiPatch<real_t> mp;
+    mp.addPatch(gsNurbsCreator<real_t>::BSplineSquare(1,0,0));
+    mp.patch(0).rotate(0.3);
+    gsMultiBasis<real_t> dbasis(mp);
+    dbasis.uniformRefine(1);
+    gsBoundaryConditions<real_t> bc; bc.setGeoMap(mp);
+
+    gsExprAssembler<real_t> A(1,1);
+    A.setIntegrationElements(dbasis); auto G = A.getMap(mp);
+    auto u = A.getSpace(dbasis); u.setup(bc, dirichlet::interpolation, 0);
+    A.initSystem();
+    gsMatrix<real_t> coefs = gsMatrix<real_t>::Ones(A.numDofs(), 1);
+    auto sol = A.getSolution(u, coefs);
+    gsExprEvaluator<real_t> ev(A);
+    gsExprEvaluator<real_t>::bContainer east(1, patchSide(0, boundary::east));
+
+    // GISMO_ENSURE throws a fixed message and streams the failed condition to
+    // std::cerr, so the captured text tells that the Jacobian guard fired.
+    std::ostringstream cerrBuf;
+    std::streambuf * cerrOld = std::cerr.rdbuf(cerrBuf.rdbuf());
+    CHECK_THROW(ev.integralBdr(normalDeriv(sol, G, 1).val(), east), std::runtime_error);
+    std::cerr.rdbuf(cerrOld);
+    CHECK(std::string::npos != cerrBuf.str().find("normalDeriv_offDiagMax"));
 }
 
 } // SUITE(gsSkeletonGhost_test)

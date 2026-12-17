@@ -163,6 +163,7 @@ public:
 #include <gsExpressions/nabla_expr.h>
 #include <gsExpressions/nabla2_expr.h>
 #include <gsExpressions/normal_expr.h>
+#include <gsExpressions/normalDeriv_expr.h>
 // O
 #include <gsExpressions/onormal_expr.h>
 // P
