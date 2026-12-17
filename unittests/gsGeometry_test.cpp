@@ -70,4 +70,25 @@ SUITE(gsGeometry_test)                 // The suite should have the same name as
         }
     }
 
+#ifndef gsHLBFGS_ENABLED // HLBFGS ignores maxIter and dampingFactor
+    // maxIter and dampingFactor reach the Newton iteration. On the identity map the
+    // squared distance is quadratic (Hessian I): one step damped by 0.5 (0.755 at
+    // iteration 1) stops 0.245*||pt-x0|| ~ 0.13 short; 100 steps converge to pt
+    // (stop at gradient < accuracy^2 = 1e-12).
+    TEST(closestPointTo_maxIter_damping)
+    {
+        gsGeometry<>::uPtr sq = gsNurbsCreator<>::BSplineSquare();
+        gsVector<> pt(2), res(2);
+        pt << 0.3, 0.6;
+
+        res << 0.1, 0.1;
+        sq->closestPointTo(pt, res, 1e-6, true, 1, 0.5);
+        CHECK((res - pt).norm() > 1e-2);
+
+        res << 0.1, 0.1;
+        sq->closestPointTo(pt, res, 1e-6, true, 100, 0.5);
+        CHECK_CLOSE(0.0, (res - pt).norm(), 1e-10);
+    }
+#endif
+
 }

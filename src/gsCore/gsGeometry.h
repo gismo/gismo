@@ -600,6 +600,13 @@ public:
 
     /// Returns the parameters of closest point to \a pt as an argument, and the
     /// Euclidean distance as a return value
+    ///
+    /// @param pt query point
+    /// @param result parameters of the closest point (output); also the starting point if \a useInitialPoint
+    /// @param accuracy tolerance of the minimization (squared distance gradient below accuracy^2)
+    /// @param useInitialPoint start the iteration from the given \a result
+    /// @param maxIter maximum number of Newton iterations (ignored with HLBFGS)
+    /// @param dampingFactor damping of the Newton step (ignored with HLBFGS)
     T closestPointTo(const gsVector<T> & pt,
                         gsVector<T> & result,
                         const T accuracy = 1e-6,
