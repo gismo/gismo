@@ -348,7 +348,7 @@ T gsGeometry<T>::closestPointTo(const gsVector<T> & pt,
                                 gsVector<T> & result,
                                 const T accuracy,
                                 const bool useInitialPoint,
-                                const T maxIter,
+                                const index_t maxIter,
                                 const T dampingFactor
                                 ) const
 {

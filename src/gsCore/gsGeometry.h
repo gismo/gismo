@@ -611,7 +611,7 @@ public:
                         gsVector<T> & result,
                         const T accuracy = 1e-6,
                         const bool useInitialPoint = false,
-                        const T maxIter = 100,
+                        const index_t maxIter = 100,
                         const T dampingFactor = 1.0
                         ) const;
 
