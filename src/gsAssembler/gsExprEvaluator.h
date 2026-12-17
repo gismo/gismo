@@ -17,6 +17,7 @@
 #include <fstream>
 #include <gsDomain/gsDomain.h>
 #include <gsAssembler/gsQuadrature.h>
+#include <gsExpressions/gsExprHelper.h>
 #include <gsDomain/gsCompositeDomain.h>
 #include <gsAssembler/gsRemapInterface.h>
 #include <gsAssembler/gsCPPInterface.h>
@@ -77,6 +78,9 @@ public:
      * enabled, be safe to call concurrently. A rule whose mapTo() yields zero
      * nodes on an element makes the evaluator skip that element; overriding
      * gsQuadRule::mapTo() permits element-dependent rules.
+     *
+     * The factory is never used by integralSkeleton() or integralGhost():
+     * face integrals always use a plain Gauss rule.
      */
     typedef std::function<QuadratureRulePtr(const gsDomain<T>  & domain,
                                              const gsOptionList & options,
@@ -110,6 +114,8 @@ public:
         opt.addInt ("numPoints", "Number of sampling points for plotting", 3000 );
         opt.addSwitch("elements", "Include the element mesh in plot (when applicable)", false);
         opt.addSwitch("flipSide", "Flip side of interface where evaluation is performed.", false);
+        opt.addReal("faceShift", "Fraction of the perpendicular cell size by which face "
+                    "quadrature points are moved into the neighbouring elements, in (0,1)", 1e-6);
         //opt.addSwitch("plot.cnet", "Include the control net in plot (when applicable)", false);
         return opt;
     }
@@ -259,6 +265,29 @@ public:
     template<class E> // note: elementwise integral not offered
     T integralInterface(const expr::_expr<E> & expr, const intContainer & iFaces)
     { return computeInterface_impl<E,plus_op>(expr, iFaces); }
+
+    /// Calculates the integral of \a expr over the skeleton faces of the
+    /// integration domain (all interior faces between two active elements of
+    /// the same patch). \a expr is evaluated one-sidedly on both faces of a
+    /// jump term via \c .left()/.right(); see \c gsExprAssembler::assembleSkeleton
+    /// for the shift and normal conventions this shares.
+    ///
+    /// Face integrals always use a plain Gauss rule, sized by the options
+    /// quA/quB from the patch domain, and ignore any custom quadrature factory.
+    /// \note One \c elementwise() entry is pushed per face (not per patch, unlike
+    /// \c integralInterface()).
+    template<class E> // note: elementwise integral not offered
+    T integralSkeleton(const expr::_expr<E> & expr)
+    { return computeFaces_impl<E,plus_op>(expr, false); }
+
+    /// Calculates the integral of \a expr over the ghost faces of the
+    /// integration domain (the stabilization face set of ghost-penalty
+    /// methods, cf. \c gsDomain::beginGhost()). Same evaluation and shift
+    /// conventions as \c integralSkeleton().
+    /// \note One \c elementwise() entry is pushed per face.
+    template<class E> // note: elementwise integral not offered
+    T integralGhost(const expr::_expr<E> & expr)
+    { return computeFaces_impl<E,plus_op>(expr, true); }
 
     /// Calculates the maximum value of the expression \a expr by
     /// sampling over a finite number of points
@@ -483,6 +512,9 @@ private:
     template<class E, class _op>
     T computeInterface_impl(const expr::_expr<E> & expr, const intContainer & iFaces);
 
+    template<class E, class _op>
+    T computeFaces_impl(const expr::_expr<E> & expr, bool ghost);
+
     template<class E>
     void computeGrid_impl(const expr::_expr<E> & expr, const index_t patchInd);
 
@@ -586,6 +618,14 @@ T gsExprEvaluator<T>::compute_impl(const expr::_expr<E> & expr)
 
     // Optimization for the case when the quadrature rule is the same for all patches
     bool changeQuadrature = !m_options.askSwitch("SameQuadrature",true);
+
+    {   // jump()/avg() would otherwise throw from precompute() inside the
+        // OpenMP region below, where an exception terminates the process.
+        auto chk = expr.val();
+        m_exprdata->parse(chk);
+        GISMO_ENSURE(!m_exprdata->hasTwoSided(), "gsExprEvaluator: jump()/avg() "
+                     "symbols are only valid in a face loop (integralSkeleton/integralGhost).");
+    }
 
 #pragma omp parallel
 {
@@ -838,6 +878,57 @@ T gsExprEvaluator<T>::computeInterface_impl(const expr::_expr<E> & expr, const i
     return m_value;
 }
 
+
+// Shared body of integralSkeleton()/integralGhost(): the structure of
+// computeInterface_impl(), looping over the skeleton/ghost faces instead of
+// the patch interfaces, with the same shift invariant as
+// gsExprAssembler::assembleSkeleton() (see internal::shiftFacePoints). One
+// elementwise() entry is pushed per face.
+template<class T>
+template<class E, class _op>
+T gsExprEvaluator<T>::computeFaces_impl(const expr::_expr<E> & expr, bool ghost)
+{
+    const T shift = internal::faceShift<T>(m_options);
+
+    auto arg_tpl = expr.val();
+    m_exprdata->parse(arg_tpl);
+    if (m_options.askSwitch("SameElement",true)) m_exprdata->activateFlags(SAME_ELEMENT);
+
+    std::vector<typename gsQuadRule<T>::uPtr> rules;
+    std::vector<boundaryInterface>            faceIfc;
+
+    T elVal;
+    m_value = _op::init();
+    m_elWise.clear();
+
+    for (size_t p = 0; p != m_exprdata->domain().nPieces(); ++p)
+    {
+        const typename gsDomain<T>::Ptr dom = m_exprdata->domain().subdomain(p);
+        if (0 == (ghost ? dom->numGhostFaces() : dom->numSkeletonFaces())) continue;
+        internal::makeFaceRules(*dom, m_options, static_cast<index_t>(p), rules, faceIfc);
+
+        typename gsDomain<T>::iterator       it    = ghost ? dom->beginGhost() : dom->beginSkeleton();
+        const typename gsDomain<T>::iterator itEnd = ghost ? dom->endGhost()   : dom->endSkeleton();
+
+        for (; it < itEnd; ++it)
+        {
+            const short_t dir = it.side().direction();
+
+            rules[dir]->mapTo(it.lowerCorner(), it.upperCorner(),
+                              m_exprdata->points(), m_exprdata->weights());
+            internal::shiftFacePoints(*m_exprdata, it, shift);
+            m_exprdata->precompute(faceIfc[dir]);
+
+            elVal = _op::init();
+            for (index_t k = 0; k != m_exprdata->weights().rows(); ++k)
+                _op::acc(arg_tpl.eval(k), m_exprdata->weights()[k], elVal);
+            _op::acc(elVal, 1, m_value);
+            m_elWise.push_back( elVal );
+        }
+    }
+
+    return m_value;
+}
 
 template<class T>
 template<class E, int mode, short_t d>

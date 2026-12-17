@@ -985,4 +985,128 @@ SUITE(gsExprAssembler_test)
         CHECK(mx < 1.0);
         CHECK(contextIsCorrect.load());
     }
+
+    // Skeleton and ghost face loops always use plain Gauss rules: neither
+    // the assembler's nor the evaluator's quadrature factory is consulted.
+    TEST(FaceLoopsIgnoreQuadratureFactories)
+    {
+        // Maps an element to zero nodes when the midpoint of its parametric
+        // box lies below cut in direction dir, and to a tensor Gauss rule
+        // otherwise -- models an immersed rule on a fully exterior cell.
+        class EmptyBelowRule : public gismo::gsQuadRule<real_t>
+        {
+        public:
+            EmptyBelowRule(const gsVector<index_t> & numNodes, short_t dir, real_t cut)
+            : m_gauss(numNodes), m_dir(dir), m_cut(cut) { }
+
+            using gismo::gsQuadRule<real_t>::mapTo;
+
+            void mapTo(const gsVector<real_t> & lower, const gsVector<real_t> & upper,
+                       gsMatrix<real_t> & nodes, gsVector<real_t> & weights) const override
+            {
+                if (0.5*(lower[m_dir] + upper[m_dir]) < m_cut)
+                {
+                    nodes.resize(lower.size(), 0);
+                    weights.resize(0);
+                    return;
+                }
+                m_gauss.mapTo(lower, upper, nodes, weights);
+            }
+        private:
+            gsGaussRule<real_t> m_gauss;
+            short_t m_dir;
+            real_t  m_cut;
+        };
+
+        gsMultiPatch<real_t> mp;
+        mp.addPatch(gsNurbsCreator<real_t>::BSplineSquare(1,0,0));
+        gsMultiBasis<real_t> mb(mp);
+        mb.uniformRefine(3); // 4 x 4 elements, degree 1
+        gsBoundaryConditions<real_t> bc;
+        bc.setGeoMap(mp);
+
+        // Reference arm: no factories.
+        gsExprAssembler<real_t> A(1,1);
+        A.setIntegrationElements(mb);
+        auto G = A.getMap(mp);
+        auto u = A.getSpace(mb);
+        u.setup(bc, dirichlet::interpolation, 0);
+        auto dJ = normalDeriv(u.jump(), G.left(), 1); // C^0 basis: the k=1 jump is non-zero
+        A.initSystem();
+        A.assembleSkeleton(dJ*dJ.tr());
+        const gsSparseMatrix<real_t> K0 = A.matrix();
+        CHECK(K0.norm() > 1e-3);
+
+        gsExprEvaluator<real_t> ev;
+        ev.setIntegrationElements(mb);
+        auto Ge = ev.getMap(mp);
+        const real_t s0 = ev.integralSkeleton(nv(Ge.left()).norm());
+        CHECK_CLOSE(6.0, s0, 1e-12); // 24 interior faces of length 1/4
+        const std::vector<real_t> e0 = ev.elementwise();
+        CHECK_EQUAL((size_t)24, e0.size());
+
+        // Factory arm: fresh instances with both factories installed. The
+        // positive controls run before any two-sided expression is registered.
+        gsExprAssembler<real_t> A1(1,1);
+        A1.setIntegrationElements(mb);
+        auto G1 = A1.getMap(mp);
+        auto u1 = A1.getSpace(mb);
+        u1.setup(bc, dirichlet::interpolation, 0);
+        auto dJ1 = normalDeriv(u1.jump(), G1.left(), 1);
+
+        gsExprEvaluator<real_t> ev1;
+        ev1.setIntegrationElements(mb);
+        auto Ge1 = ev1.getMap(mp);
+
+        std::atomic<index_t> aCalls(0), eCalls(0);
+        std::atomic<bool> eContextIsCorrect(true);
+        A1.setQuadratureFactory(
+            [&aCalls](const gsBasis<real_t> & basis,
+                      const gsOptionList &,
+                      index_t,
+                      short_t)
+                -> gsExprAssembler<real_t>::QuadratureRulePtr
+            {
+                ++aCalls;
+                return gsExprAssembler<real_t>::QuadratureRulePtr(
+                    new MidpointRule<real_t>(basis.dim()));
+            });
+        ev1.setQuadratureFactory(
+            [&eCalls, &eContextIsCorrect](const gsDomain<real_t> & domain,
+                      const gsOptionList &,
+                      index_t patch,
+                      short_t fixedDirection)
+                -> gsExprEvaluator<real_t>::QuadratureRulePtr
+            {
+                ++eCalls;
+                if (domain.numElements() != (size_t)16 ||
+                    fixedDirection != -1 || patch != 0)
+                    eContextIsCorrect = false;
+                gsVector<index_t> nn;
+                nn.setConstant(domain.dim(), 3);
+                if (fixedDirection >= 0) nn[fixedDirection] = 1;
+                return gsExprEvaluator<real_t>::QuadratureRulePtr(
+                    new EmptyBelowRule(nn, 0, 0.5));
+            });
+
+        // Both factories are live for volume loops.
+        A1.initSystem();
+        A1.assemble(u1*u1.tr());
+        CHECK(aCalls.load() > 0);
+        CHECK_CLOSE(0.5, ev1.integral(meas(Ge1)), 1e-13);
+        CHECK(eCalls.load() > 0);
+
+        const index_t a0 = aCalls.load(), c0 = eCalls.load();
+
+        A1.initSystem();
+        A1.assembleSkeleton(dJ1*dJ1.tr());
+        CHECK_EQUAL(a0, aCalls.load());
+        CHECK_EQUAL((real_t)0, (A1.matrix() - K0).norm());
+
+        const real_t s1 = ev1.integralSkeleton(nv(Ge1.left()).norm());
+        CHECK_EQUAL(s0, s1);
+        CHECK(ev1.elementwise() == e0);
+        CHECK_EQUAL(c0, eCalls.load());
+        CHECK(eContextIsCorrect.load());
+    }
 }
