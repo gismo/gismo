@@ -388,7 +388,6 @@ v26.09.1 (https://github.com/gismo/gismo/releases/tag/v26.09.1)
     - `GISMO_DEPRECATED` placement on `writeSingleBox` broke compilation with `GISMO_WITH_WARNINGS` -- https://github.com/gismo/gismo/pull/919
     - `gsBarrierCore` option compatibility with `gsExprAssembler`, broken examples, compiler warnings, redundant `typename` in `gsCmdLine` -- https://github.com/gismo/gismo/pull/920
     - Return type hotfix in Doo-Sabin subdivision -- https://github.com/gismo/gismo/pull/902
-    - THB element and boundary iterators report their actual patch index in multipatch domains, including when copied -- https://github.com/gismo/gismo/pull/940
 
 * API:
     - `gsKnotVector::greville(i)` renamed to `gsKnotVector::grevilleOf(i)` to avoid conflicts -- https://github.com/gismo/gismo/pull/915

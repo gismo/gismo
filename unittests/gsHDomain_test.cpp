@@ -82,16 +82,17 @@ SUITE(gsHDomain_test)
         CHECK((boundaryCopy.upperCorner() - expectedBoundary.upperCorner()).norm() < EPSILON);
     }
 
-    typedef gsDomain<real_t>::iterator domIt;
+    // Boundary iteration reports the side it iterates. Two unrefined THB
+    // patches (degree 1, one element each, parameterised on [0,1]^2) form a
+    // composite domain; every patch has exactly one boundary element per side.
+    // The expected values 1, 2, 3, 4 are the boxSide indices of west, east,
+    // south, north (see gsBoundary.h).
+    TEST(beginBdr_side)
+    {
+        typedef gsDomain<real_t>::iterator domIt;
 
-    namespace
-    {
-    /// Two unrefined THB patches, degree 1, one element each, both
-    /// parameterised on [0,1]^2: patch 0 is the unit square, patch 1 is
-    /// [1,3]x[0,1].
-    gsMultiBasis<real_t> twoUnrefinedTHB()
-    {
-        gsKnotVector<real_t> kv(0, 1, 0, 2);                 // degree 1, one element
+        // Patch 0 is the unit square, patch 1 is [1,3]x[0,1].
+        gsKnotVector<real_t> kv(0, 1, 0, 2);
         gsTensorBSplineBasis<2, real_t> tb(kv, kv);
         gsMatrix<real_t> c0(4, 2), c1(4, 2);
         c0 << 0, 0,  1, 0,  0, 1,  1, 1;
@@ -104,21 +105,10 @@ SUITE(gsHDomain_test)
         for (size_t p = 0; p != mp.nPatches(); ++p)
             mb.addBasis(new gsTHBSplineBasis<2, real_t>(mp.basis(p)));
         mb.setTopology(mp.topology());
-        return mb;
-    }
-
-    /// The four sides of a 2D patch in the order of their boxSide indices
-    /// (west = 1, east = 2, south = 3, north = 4, see gsBoundary.h).
-    const boxSide sides[4] = {boundary::west, boundary::east,
-                              boundary::south, boundary::north};
-    } // namespace
-
-    // Boundary iteration reports the side it iterates. The expected values
-    // 1, 2, 3, 4 are the boxSide indices of west, east, south, north.
-    TEST(beginBdr_side)
-    {
-        gsMultiBasis<real_t> mb = twoUnrefinedTHB();
         gsDomain<real_t>::Ptr dom = mb.domain();
+
+        const boxSide sides[4] = {boundary::west, boundary::east,
+                                  boundary::south, boundary::north};
         const index_t expected[4] = {1, 2, 3, 4};
 
         for (index_t k = 0; k != 2; ++k)
