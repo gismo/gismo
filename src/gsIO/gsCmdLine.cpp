@@ -314,6 +314,19 @@ void gsCmdLine::getValues(int argc, char *argv[])
     updateOptionList();
 }
 
+void gsCmdLine::passThrough(int & argc, char * argv[])
+{
+    if (argc < 1) return;
+
+    int i = 1;
+    while (i < argc && std::strcmp(argv[i], "--") != 0) ++i;
+
+    int k = 1; // argv[0], the program name, stays
+    for (++i; i < argc; ++i) argv[k++] = argv[i];
+    argc = k;
+    argv[argc] = nullptr;
+}
+
 void gsCmdLine::setExceptionHandling(const bool state)
 {
     my->cmd.setExceptionHandling(state);
