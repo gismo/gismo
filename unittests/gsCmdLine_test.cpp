@@ -14,8 +14,6 @@
 
 #include "gismo_unittest.h"
 
-#include <string>
-
 SUITE(gsCmdLine_test)
 {
     // Without a "--" nothing is handed on: only the program name remains and

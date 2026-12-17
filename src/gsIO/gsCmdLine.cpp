@@ -23,8 +23,6 @@
 //#include <tclap/MultiSwitchArg.h>
 // --- end External files
 
-#include <cstring>
-
 #include <gsCore/gsSysInfo.h>
 #include <gsIO/gsOptionList.h>
 
