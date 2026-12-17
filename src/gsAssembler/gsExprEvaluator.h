@@ -17,6 +17,7 @@
 #include <fstream>
 #include <gsDomain/gsDomain.h>
 #include <gsAssembler/gsQuadrature.h>
+#include <gsExpressions/gsExprHelper.h>
 #include <gsDomain/gsCompositeDomain.h>
 #include <gsAssembler/gsRemapInterface.h>
 #include <gsAssembler/gsCPPInterface.h>
@@ -80,6 +81,9 @@ public:
      * contributes nothing to value(), and its elementwise() entry is the
      * identity of the reduction: 0 for the integral, the largest representable
      * value for the minimum, the lowest representable value for the maximum.
+     *
+     * The factory is never used by integralSkeleton() or integralGhost():
+     * face integrals always use a plain Gauss rule.
      */
     typedef std::function<QuadratureRulePtr(const gsDomain<T>  & domain,
                                              const gsOptionList & options,
@@ -113,6 +117,8 @@ public:
         opt.addInt ("numPoints", "Number of sampling points for plotting", 3000 );
         opt.addSwitch("elements", "Include the element mesh in plot (when applicable)", false);
         opt.addSwitch("flipSide", "Flip side of interface where evaluation is performed.", false);
+        opt.addReal("faceShift", "Fraction of the perpendicular cell size by which face "
+                    "quadrature points are moved into the neighbouring elements, in (0,1)", 1e-6);
         //opt.addSwitch("plot.cnet", "Include the control net in plot (when applicable)", false);
         return opt;
     }
@@ -267,6 +273,32 @@ public:
     template<class E> // note: elementwise integral not offered
     T integralInterface(const expr::_expr<E> & expr, const intContainer & iFaces)
     { return computeInterface_impl<E,plus_op>(expr, iFaces); }
+
+    /// Calculates the integral of \a expr over the skeleton faces of the
+    /// integration domain (all interior faces between two active elements of
+    /// the same patch). \a expr is evaluated one-sidedly on both faces of a
+    /// jump term via \c .left()/.right(); see \c gsExprAssembler::assembleSkeleton
+    /// for the shift and normal conventions this shares.
+    ///
+    /// Face integrals always use a plain Gauss rule, sized by the options
+    /// quA/quB from the patch domain, and ignore any custom quadrature factory.
+    ///
+    /// Only domains with a skeleton concept are supported: 1-D bases and THB
+    /// bases have none, so the call throws.
+    /// @note One \c elementwise() entry is pushed per face (not per patch, unlike
+    /// \c integralInterface()).
+    template<class E> // note: elementwise integral not offered
+    T integralSkeleton(const expr::_expr<E> & expr)
+    { return computeFaces_impl<E,plus_op>(expr, false); }
+
+    /// Calculates the integral of \a expr over the ghost faces of the
+    /// integration domain (the stabilization face set of ghost-penalty
+    /// methods, cf. \c gsDomain::beginGhost()). Same evaluation and shift
+    /// conventions as \c integralSkeleton().
+    /// @note One \c elementwise() entry is pushed per face.
+    template<class E> // note: elementwise integral not offered
+    T integralGhost(const expr::_expr<E> & expr)
+    { return computeFaces_impl<E,plus_op>(expr, true); }
 
     /// Calculates the maximum value of the expression \a expr by
     /// sampling over a finite number of points
@@ -491,6 +523,9 @@ private:
     template<class E, class _op>
     T computeInterface_impl(const expr::_expr<E> & expr, const intContainer & iFaces);
 
+    template<class E, class _op>
+    T computeFaces_impl(const expr::_expr<E> & expr, bool ghost);
+
     template<class E>
     void computeGrid_impl(const expr::_expr<E> & expr, const index_t patchInd);
 
@@ -595,6 +630,17 @@ T gsExprEvaluator<T>::compute_impl(const expr::_expr<E> & expr)
     // Optimization for the case when the quadrature rule is the same for all patches
     bool changeQuadrature = !m_options.askSwitch("SameQuadrature",true);
 
+    {   // jump()/avg() and normalDeriv() are rejected here, before the OpenMP
+        // region below (an exception cannot leave it); precompute() and
+        // normalDeriv's eval() only assert.
+        auto chk = expr.val();
+        m_exprdata->parse(chk);
+        GISMO_ENSURE(!m_exprdata->hasTwoSided(), "gsExprEvaluator: jump()/avg() "
+                     "symbols are only valid in a face loop (integralSkeleton/integralGhost).");
+        GISMO_ENSURE(!m_exprdata->needsSide(), "gsExprEvaluator: normalDeriv() is only "
+                     "valid in a boundary, interface or face loop.");
+    }
+
 #pragma omp parallel
 {
 #ifdef _OPENMP
@@ -663,6 +709,8 @@ T gsExprEvaluator<T>::computeBdr_impl(const expr::_expr<E> & expr,
     typename gsQuadRule<T>::uPtr QuRule;  // Quadrature rule
     auto _arg = expr.val();
     m_exprdata->parse(_arg);
+    GISMO_ENSURE(!m_exprdata->hasTwoSided(), "gsExprEvaluator: jump()/avg() "
+                 "symbols are only valid in a face loop (integralSkeleton/integralGhost).");
     if (m_options.askSwitch("SameElement",true)) m_exprdata->activateFlags(SAME_ELEMENT);
 
     // Computed value
@@ -724,6 +772,8 @@ T gsExprEvaluator<T>::computeBdrBc_impl(const bcRefList & BCs,
     typename gsQuadRule<T>::uPtr QuRule; // Quadrature rule
     auto _arg = expr.val();
     m_exprdata->parse(_arg);
+    GISMO_ENSURE(!m_exprdata->hasTwoSided(), "gsExprEvaluator: jump()/avg() "
+                 "symbols are only valid in a face loop (integralSkeleton/integralGhost).");
     if (m_options.askSwitch("SameElement",true)) m_exprdata->activateFlags(SAME_ELEMENT);
 
     // Computed value
@@ -793,6 +843,8 @@ T gsExprEvaluator<T>::computeInterface_impl(const expr::_expr<E> & expr, const i
              iFaces.begin(); iit != iFaces.end(); ++iit)
     {
         const boundaryInterface & iFace = *iit;
+        GISMO_ENSURE(!m_exprdata->hasTwoSided() || iFace.first().patch == iFace.second().patch,
+                     "gsExprEvaluator: jump()/avg() require both sides of an interface on the same patch.");
         const index_t patch1 = iFace.first().patch;
         const index_t patch2 = iFace.second().patch;
 
@@ -847,6 +899,58 @@ T gsExprEvaluator<T>::computeInterface_impl(const expr::_expr<E> & expr, const i
 }
 
 
+// Shared body of integralSkeleton()/integralGhost(): the structure of
+// computeInterface_impl(), looping over the skeleton/ghost faces instead of
+// the patch interfaces, with the same shift invariant as
+// gsExprAssembler::assembleSkeleton() (see internal::shiftFacePoints). One
+// elementwise() entry is pushed per face.
+template<class T>
+template<class E, class _op>
+T gsExprEvaluator<T>::computeFaces_impl(const expr::_expr<E> & expr, bool ghost)
+{
+    const T shift = internal::faceShift<T>(m_options);
+
+    auto arg_tpl = expr.val();
+    m_exprdata->parse(arg_tpl);
+    if (m_options.askSwitch("SameElement",true)) m_exprdata->activateFlags(SAME_ELEMENT);
+
+    std::vector<typename gsQuadRule<T>::uPtr> rules;
+    std::vector<boundaryInterface>            faceIfc;
+
+    T elVal;
+    m_value = _op::init();
+    m_elWise.clear();
+
+    const index_t np = m_exprdata->domain().nPieces();
+    for (index_t p = 0; p != np; ++p)
+    {
+        const typename gsDomain<T>::Ptr dom = m_exprdata->domain().subdomain(p);
+        if (0 == (ghost ? dom->numGhostFaces() : dom->numSkeletonFaces())) continue;
+        internal::makeFaceRules(*dom, m_options, p, rules, faceIfc);
+
+        typename gsDomain<T>::iterator       it    = ghost ? dom->beginGhost() : dom->beginSkeleton();
+        const typename gsDomain<T>::iterator itEnd = ghost ? dom->endGhost()   : dom->endSkeleton();
+
+        for (; it < itEnd; ++it)
+        {
+            const short_t dir = it.side().direction();
+
+            rules[dir]->mapTo(it.lowerCorner(), it.upperCorner(),
+                              m_exprdata->points(), m_exprdata->weights());
+            internal::shiftFacePoints(*m_exprdata, it, shift);
+            m_exprdata->precompute(faceIfc[dir]);
+
+            elVal = _op::init();
+            for (index_t k = 0; k != m_exprdata->weights().rows(); ++k)
+                _op::acc(arg_tpl.eval(k), m_exprdata->weights()[k], elVal);
+            _op::acc(elVal, 1, m_value);
+            m_elWise.push_back( elVal );
+        }
+    }
+
+    return m_value;
+}
+
 template<class T>
 template<class E, int mode, short_t d>
 typename util::enable_if<E::ScalarValued,void>::type
@@ -859,6 +963,10 @@ gsExprEvaluator<T>::eval(const expr::_expr<E> & expr,
 
     auto _arg = expr.val();
     m_exprdata->parse(_arg);
+    GISMO_ENSURE(!m_exprdata->hasTwoSided(), "gsExprEvaluator: jump()/avg() "
+                 "symbols are only valid in a face loop (integralSkeleton/integralGhost).");
+    GISMO_ENSURE(!m_exprdata->needsSide(), "gsExprEvaluator: normalDeriv() is only "
+                 "valid in a boundary, interface or face loop.");
     m_elWise.clear();
     m_elWise.reserve(git.numPoints());
 
@@ -886,6 +994,10 @@ gsExprEvaluator<T>::eval(const expr::_expr<E> & expr,
     // GISMO_ASSERT( expr.isScalar(), "Expecting scalar");
 
     m_exprdata->parse(expr);
+    GISMO_ENSURE(!m_exprdata->hasTwoSided(), "gsExprEvaluator: jump()/avg() "
+                 "symbols are only valid in a face loop (integralSkeleton/integralGhost).");
+    GISMO_ENSURE(!m_exprdata->needsSide(), "gsExprEvaluator: normalDeriv() is only "
+                 "valid in a boundary, interface or face loop.");
     m_elWise.clear();
     m_elWise.reserve(git.numPoints());
     gsMatrix<T> tmp;
@@ -923,6 +1035,8 @@ gsExprEvaluator<T>::evalAtInterface(const expr::_expr<E> & expr, geometryMap G, 
              iFaces.begin(); iit != iFaces.end(); ++iit)
     {
         const boundaryInterface & iFace = *iit;
+        GISMO_ENSURE(!m_exprdata->hasTwoSided() || iFace.first().patch == iFace.second().patch,
+                     "gsExprEvaluator: jump()/avg() require both sides of an interface on the same patch.");
         const index_t patch1 = iFace.first().patch;
         const index_t patch2 = iFace.second().patch;
 
@@ -980,6 +1094,10 @@ gsExprEvaluator<T>::eval(const expr::_expr<E> & expr, const gsVector<T> & pt,
 {
     auto _arg = expr.val();
     m_exprdata->parse(_arg);
+    GISMO_ENSURE(!m_exprdata->hasTwoSided(), "gsExprEvaluator: jump()/avg() "
+                 "symbols are only valid in a face loop (integralSkeleton/integralGhost).");
+    GISMO_ENSURE(!m_exprdata->needsSide(), "gsExprEvaluator: normalDeriv() is only "
+                 "valid in a boundary, interface or face loop.");
     m_elWise.clear();
     m_exprdata->points() = pt;
     m_exprdata->precompute(patchInd);
@@ -997,6 +1115,10 @@ gsExprEvaluator<T>::eval(const expr::_expr<E> & expr, const gsVector<T> & pt,
                          const index_t patchInd)
 {
     m_exprdata->parse(expr);
+    GISMO_ENSURE(!m_exprdata->hasTwoSided(), "gsExprEvaluator: jump()/avg() "
+                 "symbols are only valid in a face loop (integralSkeleton/integralGhost).");
+    GISMO_ENSURE(!m_exprdata->needsSide(), "gsExprEvaluator: normalDeriv() is only "
+                 "valid in a boundary, interface or face loop.");
     m_exprdata->points() = pt;
     m_exprdata->precompute(patchInd);
 
@@ -1080,6 +1202,8 @@ gsExprEvaluator<T>::evalIfc(const expr::_expr<E> & expr, const gsVector<T> & pt,
 
     const bool flipSide = m_options.askSwitch("flipSide", false);
     const boundaryInterface & iFace =  flipSide ? ifc.getInverse() : ifc;
+    GISMO_ENSURE(!m_exprdata->hasTwoSided() || iFace.first().patch == iFace.second().patch,
+                 "gsExprEvaluator: jump()/avg() require both sides of an interface on the same patch.");
 
     const index_t patch1 = iFace.first().patch;
     const index_t patch2 = iFace.second().patch;
@@ -1112,6 +1236,8 @@ gsExprEvaluator<T>::evalIfc(const expr::_expr<E> & expr, const gsVector<T> & pt,
 
     const bool flipSide = m_options.askSwitch("flipSide", false);
     const boundaryInterface & iFace =  flipSide ? ifc.getInverse() : ifc;
+    GISMO_ENSURE(!m_exprdata->hasTwoSided() || iFace.first().patch == iFace.second().patch,
+                 "gsExprEvaluator: jump()/avg() require both sides of an interface on the same patch.");
 
     const index_t patch1 = iFace.first().patch;
     const index_t patch2 = iFace.second().patch;
@@ -1154,6 +1280,8 @@ gsExprEvaluator<T>::evalBdr(const expr::_expr<E> & expr, const gsVector<T> & pt,
     GISMO_ASSERT(pt(ps.side().direction())==ps.side().parameter(),"Point "<<pt.transpose()<<" is not on boundary "<<ps.side());
     auto _arg = expr.val();
     m_exprdata->parse(_arg);
+    GISMO_ENSURE(!m_exprdata->hasTwoSided(), "gsExprEvaluator: jump()/avg() "
+                 "symbols are only valid in a face loop (integralSkeleton/integralGhost).");
     m_elWise.clear();
 
     m_exprdata->points() = pt;
@@ -1171,6 +1299,8 @@ gsExprEvaluator<T>::evalBdr(const expr::_expr<E> & expr, const gsVector<T> & pt,
 {
     GISMO_ASSERT(pt(ps.side().direction())==ps.side().parameter(),"Point "<<pt.transpose()<<" is not on boundary "<<ps.side());
     m_exprdata->parse(expr);
+    GISMO_ENSURE(!m_exprdata->hasTwoSided(), "gsExprEvaluator: jump()/avg() "
+                 "symbols are only valid in a face loop (integralSkeleton/integralGhost).");
     m_exprdata->points() = pt;
     m_exprdata->precompute(ps.patch, ps.side());
 

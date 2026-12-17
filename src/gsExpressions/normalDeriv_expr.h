@@ -150,6 +150,12 @@ namespace expr
  * \c normalDeriv returns only the first term. The caller is responsible for ensuring
  * \a G is axis-aligned affine when @f$ k\ge2 @f$.
  *
+ * \c normalDeriv is valid only where a side is set (boundary, interface,
+ * skeleton or ghost loops): volume loops and point evaluations (\c assemble,
+ * \c assembleJacobian, \c integral/\c max/\c min, \c eval) reject it with a
+ * \c GISMO_ENSURE before evaluating, while \c eval() of this expression only
+ * asserts.
+ *
  * For a scalar source (\c dim()==1, e.g. a pressure space or a plain
  * \c gsFeVariable) the result is the \f$na\times 1\f$ column of per-active-
  * function derivatives. For a \a d-component space (\c dim()==d, e.g. a
@@ -189,7 +195,7 @@ public:
     const gsMatrix<Scalar> & eval(const index_t pt) const
     {
         const gsFuncData<Scalar> & fd = _u.data();
-        GISMO_ENSURE( 0 != _G.data().side.index(),
+        GISMO_ASSERT( 0 != _G.data().side.index(),
                       "normalDeriv: the geometry map has no side set; normalDeriv is only valid "
                       "inside a boundary or face loop." );
         GISMO_ASSERT( _k < (index_t)fd.values.size() && 0 != fd.values[_k].rows(),
@@ -254,6 +260,7 @@ public:
 
         evList.add(_u);
         evList.add(_G);
+        evList.setNeedsSide();
         _u.data().flags |= NEED_ACTIVE | NEED_VALUE | NEED_DERIV_N;
         _u.data().derivOrder = math::max(_u.data().derivOrder, _k);
         _G.data().flags |= NEED_DERIV;
@@ -296,7 +303,7 @@ public:
     {
         GISMO_ASSERT(_u.check(), "Invalid state in gsFeSolution");
         const gsFuncData<T> & fd = _u.data();
-        GISMO_ENSURE( 0 != _G.data().side.index(),
+        GISMO_ASSERT( 0 != _G.data().side.index(),
                       "normalDeriv: the geometry map has no side set; normalDeriv is only valid "
                       "inside a boundary or face loop." );
         GISMO_ASSERT( _k < (index_t)fd.values.size() && 0 != fd.values[_k].rows(),
@@ -355,6 +362,7 @@ public:
 
         evList.add(_u.space());
         evList.add(_G);
+        evList.setNeedsSide();
         _u.data().flags |= NEED_ACTIVE | NEED_VALUE | NEED_DERIV_N;
         _u.data().derivOrder = math::max(_u.data().derivOrder, _k);
         _G.data().flags |= NEED_DERIV;
