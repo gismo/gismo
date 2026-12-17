@@ -14,11 +14,9 @@
 #include "gismo_unittest.h"
 #include <gsIO/gsParaviewCollection.h>
 
-#include <algorithm> // std::min_element
 #include <cstdio> // std::remove
 #include <fstream> // std::ifstream
 #include <sstream> // std::istringstream, std::stringstream
-#include <vector>
 
 SUITE(gsParaview_test)
 {
@@ -538,131 +536,59 @@ TEST(WriteTPgrid_declaredWithPrecision)
     std::remove((fn3 + ".vts").c_str());
 }
 
-// Reads a whole file into a string (empty if it cannot be opened).
-static std::string readFile(const std::string& path)
+TEST(CollectionExprField)
 {
-    std::ifstream f(path.c_str());
-    return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-}
-
-// Number of grid points (a+1)(b+1)(c+1) of the WholeExtent="0 a 0 b 0 c" of a .vts file.
-static index_t extentPoints(const std::string& s)
-{
-    const std::string tag = "WholeExtent=\"";
-    const size_t p = s.find(tag);
-    if (p == std::string::npos) return -1;
-    std::istringstream iss(s.substr(p + tag.size(), s.find('"', p + tag.size()) - p - tag.size()));
-    index_t lo, hi, n = 1;
-    for (index_t d = 0; d < 3; ++d)
-    {
-        iss >> lo >> hi;
-        n *= hi - lo + 1;
-    }
-    return n;
-}
-
-// Values of the ascii DataArray named label; empty if there is none.
-static std::vector<real_t> dataArrayValues(const std::string& s, const std::string& label)
-{
-    std::vector<real_t> v;
-    const size_t p = s.find("Name=\"" + label + "\"");
-    if (p == std::string::npos) return v;
-    const size_t b = s.find('>', p) + 1;
-    const size_t e = s.find("</DataArray>", b);
-    std::istringstream iss(s.substr(b, e - b));
-    real_t x;
-    while (iss >> x) v.push_back(x);
-    return v;
-}
-
-// Writes the field x+2y (or u+2v) on two unit-square patches through a
-// collection and checks the pieces; lo[k], hi[k] are the expected value
-// ranges on patch k.
-//
-// Property: a gsField built from a gsFunctionExpr, which has no support of
-// its own, is written as one piece per patch, sampled over the whole
-// parameter domain of the patch. Each piece therefore spans the full range of
-// the field on that patch.
-// Oracle: the field is linear, so its extrema on a patch are attained at the
-// patch corners, which gsGridIterator samples exactly (its first and last
-// point per direction are the box corners); the corner values are the
-// integers passed in lo and hi.
-// Tolerance: the ascii writer prints fixed notation with the default
-// "precision" option of 5 decimals, so every value is rounded by at most
-// 5e-6; 1e-5 is one unit of the last printed decimal.
-static void checkExprFieldCollection(const bool isParam, const std::string& base,
-                                     const std::string& label,
-                                     const real_t lo[2], const real_t hi[2])
-{
+    // A gsField built from a gsFunctionExpr, which has no support of its own,
+    // is written as one piece per patch, sampled over the parameter domain of
+    // the patch.
+    // Oracle: x+2y is linear, so its extrema on a patch are attained at the
+    // corners, which gsGridIterator samples exactly. On the physical patches
+    // [0,1]x[0,1] and [1,2]x[0,1] the ranges are [0,3] and [1,4]; as a
+    // parametric field, u+2v on [0,1]^2 has the range [0,3] on both.
+    // Tolerance: the ascii writer prints 5 decimals (default "precision"),
+    // so each value is rounded by at most 5e-6.
     const std::string tmp = gsFileManager::getTempPath();
     if (tmp.empty()) return;
-
-    const std::string dir = tmp + "gsParaview_exprfield_test/";
-    const std::string fn  = dir + base;
-    const std::string sub = fn + "_pvd/";
-    std::string piece[2];
-    for (index_t k = 0; k < 2; ++k)
-    {
-        std::ostringstream os;
-        os << sub << base << "_t0.000000_patch" << k << ".vts";
-        piece[k] = os.str();
-        std::remove(piece[k].c_str());
-    }
-    std::remove((fn + ".pvd").c_str());
 
     gsMultiPatch<> mp;
     mp.addPatch(gsNurbsCreator<>::BSplineSquare());
     mp.addPatch(gsNurbsCreator<>::BSplineSquare(1, 1, 0));
-    mp.computeTopology();
-
     gsFunctionExpr<> f("x + 2*y", 2);
-    gsField<> field(mp, f, isParam);
 
-    gsParaviewCollection<real_t> collection(fn);
-    collection.options().setInt("numPoints", 64);
-    collection.newTimeStep(mp, 0.0);
-    collection.addField(field, label);
-    collection.saveTimeStep();
-    collection.save();
-
-    CHECK(gsFileManager::fileExists(fn + ".pvd"));
-    for (index_t k = 0; k < 2; ++k)
+    const real_t lo[2][2] = {{0, 1}, {0, 0}}; // [parametric][patch]
+    const real_t hi[2][2] = {{3, 4}, {3, 3}};
+    for (index_t p = 0; p != 2; ++p)
     {
-        CHECK(gsFileManager::fileExists(piece[k]));
-        const std::string s = readFile(piece[k]);
-        const std::vector<real_t> v = dataArrayValues(s, label);
-        CHECK(!v.empty());
-        CHECK_EQUAL(extentPoints(s), static_cast<index_t>(v.size()));
-        if (!v.empty())
+        const std::string base = "gsParaview_exprField" + util::to_string(p);
+        gsField<> field(mp, f, 1 == p);
+        gsParaviewCollection<real_t> collection(tmp + base);
+        collection.options().setInt("numPoints", 64);
+        collection.newTimeStep(mp, 0.0);
+        collection.addField(field, "exprField");
+        collection.saveTimeStep();
+        collection.save();
+
+        for (index_t k = 0; k != 2; ++k)
         {
-            CHECK_CLOSE(lo[k], *std::min_element(v.begin(), v.end()), 1e-5);
-            CHECK_CLOSE(hi[k], *std::max_element(v.begin(), v.end()), 1e-5);
+            const std::string piece = tmp + base + "_pvd/" + base +
+                "_t0.000000_patch" + util::to_string(k) + ".vts";
+            std::ifstream file(piece.c_str());
+            const std::string s((std::istreambuf_iterator<char>(file)),
+                                std::istreambuf_iterator<char>());
+            // The values follow the opening tag of the DataArray named "exprField"
+            std::istringstream iss(s.substr(s.find('>', s.find("Name=\"exprField\"")) + 1));
+            real_t x, vmin = std::numeric_limits<real_t>::max(), vmax = -vmin;
+            index_t n = 0;
+            for (; iss >> x; ++n) { vmin = math::min(vmin, x); vmax = math::max(vmax, x); }
+            // numPoints 64 gives the 8x8 grid of gsGridIterator
+            CHECK_EQUAL(64, n);
+            CHECK_CLOSE(lo[p][k], vmin, 1e-5);
+            CHECK_CLOSE(hi[p][k], vmax, 1e-5);
+            std::remove(piece.c_str());
         }
+        std::remove((tmp + base + ".pvd").c_str());
+        std::remove((tmp + base + "_pvd").c_str());
     }
-
-    for (index_t k = 0; k < 2; ++k)
-        std::remove(piece[k].c_str());
-    std::remove(sub.c_str());
-    std::remove((fn + ".pvd").c_str());
-    std::remove(dir.c_str());
-}
-
-TEST(CollectionNonParametricExprField)
-{
-    // Property and tolerance: see checkExprFieldCollection.
-    // x+2y over the physical patches [0,1]x[0,1] and [1,2]x[0,1] has the
-    // ranges [0,3] and [1,4].
-    const real_t lo[2] = {0.0, 1.0}, hi[2] = {3.0, 4.0};
-    checkExprFieldCollection(false, "nonparam", "nonparam", lo, hi);
-}
-
-TEST(CollectionParametricExprField)
-{
-    // Property and tolerance: see checkExprFieldCollection.
-    // u+2v over the parameter domain [0,1]^2 of both patches has the range
-    // [0,3] on each.
-    const real_t lo[2] = {0.0, 0.0}, hi[2] = {3.0, 3.0};
-    checkExprFieldCollection(true, "param", "param", lo, hi);
 }
 
 } // SUITE
