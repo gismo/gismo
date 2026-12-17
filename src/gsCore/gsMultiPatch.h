@@ -192,6 +192,12 @@ public:
 
     void setPatch(index_t pid, typename gsGeometry<T>::uPtr ptr)
     {
+        if ( m_dim == -1 )
+            m_dim = ptr->parDim();
+        else
+            GISMO_ASSERT( m_dim == ptr->parDim(),
+                      "Tried to add a patch of different dimension in a multipatch." );
+
         ptr->setId(pid);
         delete m_patches[pid];
         m_patches[pid] = ptr.release();
