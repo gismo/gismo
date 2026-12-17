@@ -69,7 +69,7 @@ SUITE(gsDomainLookup_test)
     // identity.
     TEST(tensor_2d_element_index)
     {
-        // Degree 1 with 4 and 2 uniform elements on [0,1] (n elements: n-1 interior knots of multiplicity 2).
+        // Degree 1 with 4 and 2 uniform elements on [0,1] (n elements: n-1 single interior knots, end knots of multiplicity 2).
         gsTensorBSplineBasis<2, real_t> b(gsKnotVector<real_t>(0, 1, 3, 2),
                                           gsKnotVector<real_t>(0, 1, 1, 2));
         domPtr dom = b.domain();
