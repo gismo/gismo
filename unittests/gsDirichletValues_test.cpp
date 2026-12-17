@@ -10,6 +10,12 @@
       (rationalTHB_trace_nonUnitDomain_vector);
     - NURBS: expression assembler with interpolation and quasiInterpolation
       (nurbs_curvedPatch_physicalTrace);
+    - 1-D B-spline: expression l2Projection end values (l2Projection_1d_endValues);
+    - 1-D THB: the end-point rule for expression interpolation and quasiInterpolation, and
+      expression l2Projection (oneDim_endPoint_rule); legacy interpolation,
+      quasiInterpolation and l2Projection (legacy_oneDim_endPoint);
+    - 1-D unclamped B-spline: rejection by expression interpolation and quasiInterpolation
+      (oneDim_endPoint_rule);
     - two-patch tensor B-splines with a single spline as data on patch 1:
       expression interpolation and quasiInterpolation, and legacy
       quasiInterpolation (nurbs_curvedPatch_physicalTrace).
@@ -357,6 +363,187 @@ SUITE(gsDirichletValues_test)
         // Homogeneous data writes exact zeros into every eliminated dof.
         CHECK( u0.fixedPart().rows() == u0.mapper().boundarySize() );
         CHECK( u0.fixedPart().isZero(0) );
+    }
+
+    // Property: the expression l2 projection on a 1-D B-spline patch gives the data value at
+    // both ends, parametric and physical. Reference: 2 + 3x lies in the space; with the
+    // geometry x = 1 + 2 xi the end values are 2, 5 (parametric) and 5, 11 (physical).
+    // Tolerance 1e-12 relative: each side contributes one dof with a 1x1 positive boundary
+    // mass block, so the system is diagonal and the solve is exact up to round-off.
+    TEST(l2Projection_1d_endValues)
+    {
+        // Quadratic B-spline basis on [0,1], clamped ends, four elements.
+        gsKnotVector<real_t> kv(0.0, 1.0, 3, 3);
+        gsBSplineBasis<real_t> bs(kv);
+
+        // Geometry x = 1 + 2 xi on [0,1].
+        gsKnotVector<real_t> lkv(0.0, 1.0, 0, 2);
+        gsBSplineBasis<real_t> lb(lkv);
+        gsMatrix<real_t> c(2,1);
+        c << 1, 3;
+        gsMultiPatch<real_t> mp;
+        mp.addPatch( gsBSpline<real_t>(lb, c) );
+        gsFunctionExpr<real_t> g("2+3*x", 1);
+
+        // Index of the end function on each side; its fixed dof is checked below.
+        const index_t w = bs.boundary(boundary::west)(0,0);
+        const index_t e = bs.boundary(boundary::east)(0,0);
+        // Physical (param = 0) and parametric (param = 1) data on both sides, dofs by l2Projection; each end dof must equal the data at its end point.
+        for (index_t param = 0; param != 2; ++param)
+        {
+            gsBoundaryConditions<real_t> bc;
+            bc.setGeoMap(mp);
+            bc.addCondition(0, boundary::west, condition_type::dirichlet, &g, 0, param != 0, -1);
+            bc.addCondition(0, boundary::east, condition_type::dirichlet, &g, 0, param != 0, -1);
+
+            gsMultiBasis<real_t> mb(bs);
+            gsExprAssembler<real_t> A(1,1);
+            A.setIntegrationElements(mb);
+            gsExprAssembler<real_t>::space u = A.getSpace(mb, 1, 0);
+            u.setup(bc, dirichlet::l2Projection, 0);
+
+            const real_t expW = param ? 2.0 : 5.0;
+            const real_t expE = param ? 5.0 : 11.0;
+            CHECK_CLOSE(expW, u.fixedPart().at( u.mapper().bindex(w, 0, 0) ), 1e-12 * expW);
+            CHECK_CLOSE(expE, u.fixedPart().at( u.mapper().bindex(e, 0, 0) ), 1e-12 * expE);
+        }
+    }
+
+    // Property: on a 1-D THB basis refined at both ends, interpolation, quasiInterpolation and
+    // l2Projection give the data value at each end point, parametric and physical; interpolation
+    // and quasiInterpolation reject an unclamped basis. Reference: a clamped end function is 1
+    // at its end point, so the dof is cos(x)+x^2 at x = 0, 1 (parametric) or at the geometry
+    // coefficient of the end function (physical). Interpolation and quasiInterpolation get it
+    // from the end-point rule, l2Projection from the point quadrature on the degenerate
+    // boundary element. Tolerance: 1e-13 absolute for interpolation and quasiInterpolation, one
+    // data evaluation; 1e-12 relative for l2Projection, whose 1-D boundary mass system is
+    // diagonal (one dof per side) and solved exactly up to round-off. The expected values lie
+    // between 1 and about 25, away from zero.
+    TEST(oneDim_endPoint_rule)
+    {
+        // Quadratic 4-element B-spline basis, THB refined on [0,0.25] and [0.75,1].
+        gsKnotVector<real_t> kv(0.0, 1.0, 3, 3);
+        gsBSplineBasis<real_t> bs(kv);
+        gsTHBSplineBasis<1,real_t> thb(bs);
+        gsMatrix<real_t> box(1,2);
+        box << 0.0, 0.25;
+        thb.refine(box);
+        box << 0.75, 1.0;
+        thb.refine(box);
+
+        // Premise: both end functions belong to level 1.
+        const index_t w = thb.boundary(boundary::west)(0,0);
+        const index_t e = thb.boundary(boundary::east)(0,0);
+        CHECK_EQUAL( 1, thb.levelOf(w) );
+        CHECK_EQUAL( 1, thb.levelOf(e) );
+
+        // Geometry with coefficients 2 + 3 anchors.
+        const gsMatrix<real_t> coefs = (2 + 3 * thb.anchors().array()).matrix().transpose();
+        gsMultiPatch<real_t> mp;
+        mp.addPatch( thb.makeGeometry(coefs) );
+        const real_t cw = coefs(w,0), ce = coefs(e,0);
+
+        // Dirichlet data cos(x)+x^2 and the three expression methods under test.
+        gsFunctionExpr<real_t> g("cos(x)+x^2", 1);
+        const index_t methods[3] = { dirichlet::interpolation,       // 101
+                                     dirichlet::quasiInterpolation,  // 104
+                                     dirichlet::l2Projection };      // 102
+        // Each method with physical (param = 0) and parametric (param = 1) data on both sides; each end dof must equal the data at x = cw, ce (physical) or x = 0, 1 (parametric).
+        for (index_t param = 0; param != 2; ++param)
+            for (index_t m = 0; m != 3; ++m)
+            {
+                gsBoundaryConditions<real_t> bc;
+                bc.setGeoMap(mp);
+                bc.addCondition(0, boundary::west, condition_type::dirichlet, &g, 0, param != 0, -1);
+                bc.addCondition(0, boundary::east, condition_type::dirichlet, &g, 0, param != 0, -1);
+
+                gsMultiBasis<real_t> mb(thb);
+                gsExprAssembler<real_t> A(1,1);
+                A.setIntegrationElements(mb);
+                gsExprAssembler<real_t>::space u = A.getSpace(mb, 1, 0);
+                u.setup(bc, methods[m], 0);
+
+                const real_t expW = param ? math::cos(0.0) + 0.0 : math::cos(cw) + cw*cw;
+                const real_t expE = param ? math::cos(1.0) + 1.0 : math::cos(ce) + ce*ce;
+                const bool l2 = methods[m] == dirichlet::l2Projection;
+                const real_t tolW = l2 ? 1e-12 * math::abs(expW) : 1e-13;
+                const real_t tolE = l2 ? 1e-12 * math::abs(expE) : 1e-13;
+                CHECK_CLOSE(expW, u.fixedPart().at( u.mapper().bindex(w, 0, 0) ), tolW);
+                CHECK_CLOSE(expE, u.fixedPart().at( u.mapper().bindex(e, 0, 0) ), tolE);
+            }
+
+        // Unclamped quadratic basis (end multiplicity 1): its end function is not 1 at the end
+        // point, so the end-point rule must refuse it. The only defect is the unclamped basis;
+        // the clamped loop above is the passing twin. The parametric condition needs no
+        // geometry map here. l2Projection is not tested: it has no clamping check, and on this
+        // map-less condition it would throw for the missing map instead.
+        gsKnotVector<real_t> kvU(0.0, 1.0, 5, 1, 1, 2);
+        gsBSplineBasis<real_t> ub(kvU);
+        gsMultiBasis<real_t> mbU(ub);
+        gsBoundaryConditions<real_t> bcU;
+        bcU.addCondition(0, boundary::west, condition_type::dirichlet, &g, 0, true, -1);
+        gsExprAssembler<real_t> AU(1,1);
+        AU.setIntegrationElements(mbU);
+        gsExprAssembler<real_t>::space uU = AU.getSpace(mbU, 1, 0);
+        CHECK_THROW( uU.setup(bcU, dirichlet::interpolation, 0), std::runtime_error );
+        CHECK_THROW( uU.setup(bcU, dirichlet::quasiInterpolation, 0), std::runtime_error );
+    }
+
+    // Property: the legacy assembler gives the data value at each end point of a 1-D THB patch
+    // for interpolation, quasiInterpolation and l2Projection, parametric and physical.
+    // Its interpolation run is the only unit test that reaches the 1-D branch of the legacy
+    // computeDirichletDofsIntpl. Reference and tolerances as in oneDim_endPoint_rule: the end dof
+    // is cos(x)+x^2 at the end point (1e-13 absolute for interpolation and quasiInterpolation,
+    // one data evaluation; 1e-12 relative for l2Projection, diagonal 1-D boundary mass system).
+    TEST(legacy_oneDim_endPoint)
+    {
+        // The THB basis of oneDim_endPoint_rule: quadratic, four elements, refined on [0,0.25] and [0.75,1].
+        gsKnotVector<real_t> kv(0.0, 1.0, 3, 3);
+        gsBSplineBasis<real_t> bs(kv);
+        gsTHBSplineBasis<1,real_t> thb(bs);
+        gsMatrix<real_t> box(1,2);
+        box << 0.0, 0.25;
+        thb.refine(box);
+        box << 0.75, 1.0;
+        thb.refine(box);
+
+        // End functions and the geometry 2 + 3 anchors; cw, ce are its values at the end points.
+        const index_t w = thb.boundary(boundary::west)(0,0);
+        const index_t e = thb.boundary(boundary::east)(0,0);
+        const gsMatrix<real_t> coefs = (2 + 3 * thb.anchors().array()).matrix().transpose();
+        gsMultiPatch<real_t> mp;
+        mp.addPatch( thb.makeGeometry(coefs) );
+        const real_t cw = coefs(w,0), ce = coefs(e,0);
+
+        // Dirichlet data cos(x)+x^2, zero source, and the three legacy methods under test.
+        gsFunctionExpr<real_t> g("cos(x)+x^2", 1);
+        const gsFunctionExpr<real_t> f("0", 1);
+        const index_t methods[3] = { dirichlet::interpolation,       // 101: computeDirichletDofsIntpl, 1-D branch
+                                     dirichlet::quasiInterpolation,  // 104: computeDirichletDofsQuasiIntpl
+                                     dirichlet::l2Projection };      // 102: computeDirichletDofsL2Proj
+        // Each method with physical (param = 0) and parametric (param = 1) data on both sides; assemble() computes the fixed dofs, and each end dof must equal the data at its end point.
+        for (index_t param = 0; param != 2; ++param)
+            for (index_t m = 0; m != 3; ++m)
+            {
+                gsBoundaryConditions<real_t> bc;
+                bc.setGeoMap(mp);
+                bc.addCondition(0, boundary::west, condition_type::dirichlet, &g, 0, param != 0, -1);
+                bc.addCondition(0, boundary::east, condition_type::dirichlet, &g, 0, param != 0, -1);
+                gsMultiBasis<real_t> mb(thb);
+
+                gsPoissonAssembler<real_t> pa(mp, mb, bc, f);
+                pa.options().setInt("DirichletValues", methods[m]);
+                pa.refresh();
+                pa.assemble();
+
+                const real_t expW = param ? math::cos(0.0) + 0.0 : math::cos(cw) + cw*cw;
+                const real_t expE = param ? math::cos(1.0) + 1.0 : math::cos(ce) + ce*ce;
+                const bool l2 = methods[m] == dirichlet::l2Projection;
+                const real_t tolW = l2 ? 1e-12 * math::abs(expW) : 1e-13;
+                const real_t tolE = l2 ? 1e-12 * math::abs(expE) : 1e-13;
+                CHECK_CLOSE(expW, pa.fixedDofs(0)( pa.system().colMapper(0).bindex(w, 0, 0), 0 ), tolW);
+                CHECK_CLOSE(expE, pa.fixedDofs(0)( pa.system().colMapper(0).bindex(e, 0, 0), 0 ), tolE);
+            }
     }
 
 }

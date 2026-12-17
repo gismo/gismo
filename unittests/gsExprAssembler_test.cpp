@@ -295,4 +295,47 @@ SUITE(gsExprAssembler_test)
         //
         CHECK(math::abs(ev.integral(el.area(G))-2*EIGEN_PI/32) < 1e-10);
     }
+
+    // Property: a 1-D Neumann load g = 1 over the west or east side assembles the basis at
+    // that end point. Reference: the boundary element is the end point with weight 1 and
+    // nv(G).norm() = 1 for the identity map, so rhs_i = B_i(end point), evaluated directly
+    // by the basis. Tolerance 1e-14: one quadrature point, clamped-end values 0/1.
+    TEST(BoundaryLoad1D)
+    {
+        // Quadratic B-spline basis on [0,1], clamped ends, four elements.
+        gsKnotVector<real_t> kv(0.0, 1.0, 3, 3);
+        gsBSplineBasis<real_t> bs(kv);
+        gsMultiBasis<real_t> mb(bs);
+
+        // Identity map on [0,1].
+        gsKnotVector<real_t> gkv(0.0, 1.0, 0, 2);
+        gsBSplineBasis<real_t> gb(gkv);
+        gsMatrix<real_t> c(2,1);
+        c << 0, 1;
+        gsMultiPatch<real_t> mp;
+        mp.addPatch( gsBSpline<real_t>(gb, c) );
+        gsFunctionExpr<real_t> one("1", 1);
+
+        // For each side, a Neumann load g = 1 on that side only; rhs_i must equal B_i at the end point (1 for the end function, 0 for the others).
+        for (boxSide s = boxSide::getFirst(1); s < boxSide::getEnd(1); ++s)
+        {
+            gsBoundaryConditions<real_t> bc;
+            bc.setGeoMap(mp);
+            bc.addCondition(0, s, condition_type::neumann, &one, 0, false, -1);
+
+            gsExprAssembler<real_t> A(1,1);
+            A.setIntegrationElements(mb);
+            auto G = A.getMap(mp);
+            auto u = A.getSpace(mb, 1, 0);
+            u.setup(bc, dirichlet::homogeneous, 0);
+            auto gg = A.getCoeff(one, G);
+            A.initSystem();
+            A.assembleBdr(bc.get("Neumann"), u * gg.val() * nv(G).norm());
+
+            gsMatrix<real_t> pt(1,1);
+            pt(0,0) = s.parameter() ? 1.0 : 0.0;
+            for (index_t i = 0; i != bs.size(); ++i)
+                CHECK_CLOSE(bs.evalSingle(i, pt)(0,0), A.rhs()(u.mapper().index(i, 0, 0), 0), 1e-14);
+        }
+    }
 }

@@ -277,6 +277,37 @@ SUITE(gsKnotVectors_test)
         }
         CHECK( count == expectedElements );
     }
+
+    // Property: west and east of a 1-D knot-vector domain are one degenerate element at the
+    // end point, and its perpendicular cell size is the adjacent knot span (0.25 on the west,
+    // 1 on the east of these non-uniform knots). Reference: the knots {1,1,1,1.25,2,3,3,3}
+    // give the spans [1,1.25] and [2,3] at the ends. Tolerance 1e-14: the corners are copied
+    // knots and the spans 1.25-1 and 3-2 are exact in binary floating point, so any deviation
+    // is a bug and not round-off.
+    TEST(boundaryDomainIteration1D)
+    {
+        // Quadratic basis on [1,3], clamped ends, end spans 0.25 (west) and 1 (east).
+        std::vector<real_t> knots = {1, 1, 1, 1.25, 2, 3, 3, 3};
+        gsKnotVector<real_t> kv(2, knots.begin(), knots.end());
+        gsBSplineBasis<real_t> basis(kv);
+        const std::shared_ptr<gsDomain<real_t> > dom = basis.domain();
+        // For each side: exactly one degenerate element at the end point x, with cell size h; visited makes an empty range fail.
+        for (boxSide s = boxSide::getFirst(1); s < boxSide::getEnd(1); ++s)
+        {
+            const real_t x = s.parameter() ? 3.0 : 1.0;
+            const real_t h = s.parameter() ? 1.0 : 0.25;
+            CHECK_EQUAL((size_t)1, dom->numElementsBdr(s));
+            index_t visited = 0;
+            for (gsBasis<real_t>::domainIter it = dom->beginBdr(s); it != dom->endBdr(s); ++it)
+            {
+                CHECK_CLOSE(x, it.lowerCorner()(0), 1e-14);
+                CHECK_CLOSE(x, it.upperCorner()(0), 1e-14);
+                CHECK_CLOSE(h, it.getPerpendicularCellSize(), 1e-14);
+                ++visited;
+            }
+            CHECK_EQUAL(1, visited);
+        }
+    }
 }
 
 SUITE(gsKnotVectors_test_2)
