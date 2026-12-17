@@ -246,6 +246,8 @@ public:
         memory::unique_ptr<gsGeometry<T> > tmp = m_src->makeGeometry(give(m_weights));
         tmp->degreeDecrease(i,dir);
         tmp->coefs().swap(m_weights);
+        delete m_src;
+        m_src = static_cast<SrcT*>(tmp->basis().clone().release());
     }
 
     /*

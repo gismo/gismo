@@ -16,7 +16,6 @@
 #pragma once
 
 #include <gsCore/gsForwardDeclarations.h>
-#include <gsHSplines/gsRationalTHBSplineBasis.h>
 
 namespace gismo {
 
@@ -62,7 +61,8 @@ struct gsQuasiInterpolate
 
     /// Per-index local interpolation. Handles tensor, THB (exact reproduction)
     /// and rational THB bases. Throws on a non-truncated hierarchical (HB)
-    /// basis, plain or as the source of a rational basis.
+    /// basis, plain or as the source of a rational basis (an HB coefficient
+    /// needs all coarser levels: use the bulk overload).
     static gsMatrix<T> localIntpl(const gsBasis<T> &b,
                                   const gsFunction<T> &fun,
                                   index_t i);
@@ -79,8 +79,9 @@ struct gsQuasiInterpolate
      *
      * Tensor, NURBS, THB and rational THB bases use the per-index local
      * interpolation (for THB: Speleers & Manni, Numer. Math. 132 (2016) 155-184),
-     * evaluated in parallel over the indices. Throws on a non-truncated
-     * hierarchical (HB) basis, plain or as the source of a rational basis.
+     * evaluated in parallel over the indices. A non-truncated hierarchical (HB)
+     * basis uses the level-by-level scheme of localHBLevels; a rational basis
+     * over HB throws.
      * The basis is checked before the parallel loop: an exception thrown
      * inside an OpenMP parallel region cannot propagate and terminates the
      * process.
@@ -178,9 +179,9 @@ struct gsQuasiInterpolate
      *   interpolation variant;
      * - rational THB: localL2Rational.
      *
-     * Throws on a non-truncated hierarchical (HB) basis, plain or as the
-     * source of a rational basis, checked before the parallel loop (see the
-     * bulk localIntpl).
+     * A non-truncated hierarchical (HB) basis uses the level-by-level scheme
+     * of localHBLevels (every direction needs degree >= 1); a rational basis
+     * over HB throws. Checked before the parallel loops (see the bulk localIntpl).
      *
      * The local functional is a discrete L2 projection with a Gauss-Lobatto
      * rule of p+1 nodes per direction. That rule is exact only to degree 2p-1,
@@ -370,6 +371,33 @@ protected:
 
     /// True for a non-truncated hierarchical (HB) basis, plain or as the source of a rational basis.
     static bool isNonTruncatedHierarchical(const gsBasis<T> & b);
+
+    /// Bulk HB quasi-interpolation (interpolation, or local L2 if \a L2): rejects a rational basis, then
+    /// dispatches on the dimension d = 1..4 to localHBLevels.
+    static void localHB(const gsBasis<T> & b, const gsFunction<T> & fun, gsMatrix<T> & result, bool L2);
+
+    /**
+     * @brief Level-by-level quasi-interpolation on a non-truncated hierarchical (HB) basis.
+     *
+     * Levels \f$l=0,\dots,L\f$ are processed in sequence. With \f$s_{<l}\f$ the
+     * spline of the coefficients of levels \f$<l\f$, the coefficient of an active
+     * level-l function i is computed on a level-l cell Q of
+     * \f$\Omega^l\setminus\Omega^{l+1}\f$ in its support (elementInSupportOf) from
+     * \f$f-s_{<l}\f$ with the level-l tensor basis, by interpolation at \f$p+1\f$ Gauss
+     * nodes per direction or, for \a L2, by the discrete local L2 projection with
+     * \f$p+1\f$ Gauss-Lobatto nodes. Derived here, no literature reference is claimed:
+     * on Q every active function of level \f$>l\f$ vanishes, so for f in the HB space
+     * \f$f-s_{<l}\f$ is a level-l tensor polynomial on Q; unisolvent nodes (and the
+     * nonsingular discrete mass matrix) reproduce it, and inactive level-l functions
+     * come out zero. Both variants are thus projectors onto the HB space.
+     *
+     * Cost: per function one \f$(p+1)^d\f$ evaluation of the level basis, \a fun and
+     * \f$s_{<l}\f$ plus a dense solve \f$O((p+1)^{3d})\f$; the levels are sequential,
+     * with one makeGeometry per level.
+     */
+    template<short_t d>
+    static void localHBLevels(const gsHTensorBasis<d,T> & b, const gsFunction<T> & fun,
+                              gsMatrix<T> & result, bool L2);
 
     /**
      * @brief Compute the derivative of a certain order of a normalized polynomial (leading coefficient is 1) defined by its roots at a given point.

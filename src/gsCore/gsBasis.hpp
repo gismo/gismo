@@ -19,6 +19,8 @@
 #include <gsCore/gsBoundary.h>
 #include <gsCore/gsGeometry.h>
 
+#include <numeric>
+
 namespace gismo
 {
 
@@ -247,6 +249,48 @@ memory::unique_ptr<gsGeometry<T> > gsBasis<T>::interpolateData( gsMatrix<T> cons
                   <<") as the basis functions ("<<this->size()<<")." );
     GISMO_ENSURE (this->size() == vals.cols(), "Expecting as many values ("<<vals.cols()
                   <<") as the number of points ("<<this->size()<<")." );
+    GISMO_ENSURE (pts.allFinite(), "interpolateData: the interpolation sites contain"
+                  " a NaN or infinite coordinate.");
+
+    // Identical sites give identical collocation rows, so the matrix is singular
+    // while the system stays consistent; the iterative solver then reports
+    // Success with a wrong interpolant. Hierarchical anchors can coincide
+    // across levels. Sites coincide when their max-norm distance is at most
+    // tol = 1000*eps*max(1,D), D the max-norm extent of the bounding box.
+    // The sites are sorted by the projection key k = w.x onto the skewed
+    // direction w_c = 1/sqrt(c+1) (pairwise irrational ratios, so distinct
+    // grid-aligned sites get distinct keys). The keys are formed from the
+    // coordinates centred on the bounding-box minimum, so their rounding is
+    // O(eps D). In exact arithmetic a pair within max-norm distance tol has
+    // |k_i - k_j| <= ||w||_1 tol; the scan window is that plus a rounding
+    // slack, and a candidate is confirmed by its max-norm distance on the raw
+    // coordinates. Expected O(n log n) on grid and generic sites; O(n^2) in the
+    // worst case, for sites on a hyperplane orthogonal to w.
+    const index_t n = pts.cols();
+    if ( n > 1 )
+    {
+        const gsVector<T> lo = pts.rowwise().minCoeff();
+        const T D = ( pts.rowwise().maxCoeff() - lo ).maxCoeff();
+        const T tol = 1000 * std::numeric_limits<T>::epsilon() * math::max( T(1), D );
+        gsVector<T> w( pts.rows() );
+        for ( index_t c = 0; c < w.size(); ++c )
+            w[c] = T(1) / math::sqrt( T(c+1) );
+        const gsVector<T> key = ( w.transpose() * ( pts.colwise() - lo ) ).transpose();
+        const T window = w.sum() * ( tol + 4 * pts.rows()
+                                     * std::numeric_limits<T>::epsilon() * math::max( T(1), D ) );
+        std::vector<index_t> idx(n);
+        std::iota( idx.begin(), idx.end(), index_t(0) );
+        std::sort( idx.begin(), idx.end(), [&key](index_t i, index_t j)
+                   { return key[i] < key[j]; } );
+        for ( index_t a = 0; a < n; ++a )
+            for ( index_t b = a+1; b < n && key[idx[b]] - key[idx[a]] <= window; ++b )
+                if ( ( pts.col(idx[a]) - pts.col(idx[b]) ).cwiseAbs().maxCoeff() <= tol )
+                    GISMO_ERROR("interpolateData: interpolation sites "<< idx[a]
+                                <<" and "<< idx[b] <<" coincide at ("
+                                << pts.col(idx[a]).transpose()
+                                <<"); coincident sites make the collocation matrix singular"
+                                " (hierarchical anchors can coincide across levels).");
+    }
 
     gsSparseMatrix<T>  Cmat = collocationMatrix(pts);
     gsMatrix<T> x ( this->size(), vals.rows());
@@ -258,6 +302,11 @@ memory::unique_ptr<gsGeometry<T> > gsBasis<T>::interpolateData( gsMatrix<T> cons
 
     // Solves for many right hand side  columns
     x =  solver.solve( vals.transpose() );
+
+    if ( solver.info() != gsEigen::Success )
+        gsWarn << "interpolateData: the collocation solve did not converge ("
+               << solver.iterations() << " iterations, error " << solver.error()
+               << "); the interpolant may be inaccurate.\n";
 
     // gsDebug <<"gs Interpolate error : " << solver.error() << std::"\n";
     // gsDebug <<"gs Interpolate iters : " << solver.iterations() << std::"\n";
