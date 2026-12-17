@@ -61,14 +61,14 @@ struct gsQuasiInterpolate
                                   const gsMatrix<T> &ab);
 
     /// Per-index local interpolation. Handles tensor, THB (exact reproduction)
-    /// and rational THB bases. A non-truncated hierarchical (HB) basis has no
-    /// per-index quasi-interpolant and throws: use the bulk overload.
+    /// and rational THB bases. Throws on a non-truncated hierarchical (HB)
+    /// basis, plain or as the source of a rational basis.
     static gsMatrix<T> localIntpl(const gsBasis<T> &b,
                                   const gsFunction<T> &fun,
                                   index_t i);
 
     /// Per-index local interpolation on a hierarchical basis. Throws for a
-    /// non-truncated hierarchical (HB) basis: use the bulk overload.
+    /// non-truncated hierarchical (HB) basis.
     template<short_t d>
     static gsMatrix<T> localIntpl(const gsHTensorBasis<d,T> &b,
                                   const gsFunction<T> &fun,
@@ -79,10 +79,14 @@ struct gsQuasiInterpolate
      *
      * Tensor, NURBS, THB and rational THB bases use the per-index local
      * interpolation (for THB: Speleers & Manni, Numer. Math. 132 (2016) 155-184),
-     * evaluated in parallel over the indices. A non-truncated hierarchical (HB)
-     * basis uses the level-by-level residual scheme of \ref localIntplHB, which
-     * is not expressible per index. A rational basis over an HB basis is not
-     * supported and throws.
+     * evaluated in parallel over the indices. Throws on a non-truncated
+     * hierarchical (HB) basis, plain or as the source of a rational basis.
+     * The basis is checked before the parallel loop: an exception thrown
+     * inside an OpenMP parallel region cannot propagate and terminates the
+     * process.
+     *
+     * \a fun is evaluated concurrently from several OpenMP threads, so it must
+     * be thread-safe.
      *
      * @param b      the basis
      * @param fun    the function to approximate
@@ -130,7 +134,7 @@ struct gsQuasiInterpolate
                                 const index_t &r,
                                 index_t i);
 
-    /// \brief Bulk Taylor QI on a tensor B-spline basis, d = 1..4; throws on
+    /// @brief Bulk Taylor QI on a tensor B-spline basis, d = 1..4; throws on
     /// any other basis before the parallel loop (see the per-coefficient
     /// overload above for the supported bases, the reason and the cost).
     static void localTaylor(const gsBasis<T> &b,
@@ -139,7 +143,7 @@ struct gsQuasiInterpolate
                         gsMatrix<T> & result);    
     
     
-    /// \brief Local L2 projection coefficient of function \a i on the element
+    /// @brief Local L2 projection coefficient of function \a i on the element
     /// \a ab, with the active functions of \a b.
     static gsMatrix<T> localL2(const gsBasis<T> &b,   
                                 const gsFunction<T>  &source,                                              
@@ -147,16 +151,17 @@ struct gsQuasiInterpolate
                                 const gsMatrix<T> &ab);
 
     
-    /// \brief Local L2 projection coefficient of function \a i, dispatching on
+    /// @brief Local L2 projection coefficient of function \a i, dispatching on
     /// the basis type (tensor, NURBS, THB, rational THB). Throws on a
-    /// non-truncated hierarchical (HB) basis; use the bulk overload.
+    /// non-truncated hierarchical (HB) basis, plain or as the source of a
+    /// rational basis.
     static gsMatrix<T> localL2(const gsBasis<T> &b,
                                 const gsFunction<T>  &source,
                                 index_t i);
 
-    /// \brief Local L2 projection coefficient of function \a i of a
+    /// @brief Local L2 projection coefficient of function \a i of a
     /// hierarchical basis, with the level-l tensor basis on
-    /// elementInSupportOf(i). Throws on an HB basis.
+    /// elementInSupportOf(i). Throws on a non-truncated hierarchical (HB) basis.
     template<short_t d>
     static gsMatrix<T> localL2(const gsHTensorBasis<d,T> &b,
                                 const gsFunction<T>  &source,
@@ -171,9 +176,11 @@ struct gsQuasiInterpolate
      * - THB: level-l tensor basis on elementInSupportOf(i), as in
      *   Speleers & Manni, Numer. Math. 132 (2016) 155-184 for the
      *   interpolation variant;
-     * - rational THB: localL2Rational;
-     * - HB (non-truncated): localL2HB, a level-by-level residual loop;
-     * - rational over HB: throws.
+     * - rational THB: localL2Rational.
+     *
+     * Throws on a non-truncated hierarchical (HB) basis, plain or as the
+     * source of a rational basis, checked before the parallel loop (see the
+     * bulk localIntpl).
      *
      * The local functional is a discrete L2 projection with a Gauss-Lobatto
      * rule of p+1 nodes per direction. That rule is exact only to degree 2p-1,
@@ -185,6 +192,9 @@ struct gsQuasiInterpolate
      *
      * Cost: per function one dense LU of a \f$(p+1)^d\times(p+1)^d\f$ matrix,
      * \f$O((p+1)^{3d})\f$.
+     *
+     * \a source is evaluated concurrently from several OpenMP threads, so it
+     * must be thread-safe.
      *
      * @param b      the basis
      * @param source the function to approximate
@@ -324,40 +334,6 @@ struct gsQuasiInterpolate
 protected:
 
     /**
-     * @brief Level-by-level residual quasi-interpolation on a non-truncated
-     * hierarchical (HB) basis.
-     *
-     * Levels l = 0, 1, ... are processed in ascending order. With \f$s_{<l}\f$
-     * the spline built from the coefficients of levels below l, the level-l
-     * coefficient of function i is obtained by interpolating the residual
-     * \f$f - s_{<l}\f$ with the level-l tensor basis at Gauss points on a
-     * level-l cell Q of \f$\Omega^l\setminus\Omega^{l+1}\f$ inside supp(i).
-     *
-     * On Q every active HB function of level > l vanishes, since it is supported
-     * in \f$\Omega^{l+1}\f$. Hence for f in the HB space,
-     * \f$f - s_{<l}\f$ on Q equals \f$\sum_{\mathrm{level}(j)=l} c_j\beta_j|_Q\f$, a
-     * level-l tensor polynomial on Q, and the local interpolation recovers
-     * \f$c_i\f$ exactly. The operator is therefore a projector onto the HB space.
-     * This scheme is derived here and verified numerically; no literature
-     * reference is attached to it.
-     *
-     * For data outside the space the result coincides with the THB quasi-interpolant
-     * on the same hierarchy; this is a measured fact (<= 3.4e-13 on the tested
-     * hierarchies), not a derived one: two projectors onto the same space need
-     * only agree on that space.
-     *
-     * Cost: per function one dense LU of a \f$(p+1)^d\times(p+1)^d\f$ matrix,
-     * \f$O((p+1)^{3d})\f$, plus evaluations of f, the level-l tensor basis and
-     * \f$s_{<l}\f$ at \f$(p+1)^d\f$ points. Per level one makeGeometry
-     * (\f$O(n\cdot\mathrm{targetDim})\f$ copy and a basis clone). Levels are
-     * sequential, the functions of one level are processed in parallel.
-     */
-    template<short_t d>
-    static void localIntplHB(const gsHTensorBasis<d,T> & b,
-                             const gsFunction<T> & fun,
-                             gsMatrix<T> & result);
-
-    /**
      * @brief Local interpolation coefficient on a rational THB-spline basis.
      *
      * A rational THB spline is \f$s = \sum_k c_k w_k T_k / W\f$ with
@@ -369,9 +345,8 @@ protected:
      * quasi-interpolant of Speleers & Manni, Numer. Math. 132 (2016) 155-184; see also
      * Giannelli, Juettler, Speleers 2014) and the result is divided by \f$w_i\f$.
      * Weights are assumed nonzero.
-     * Accuracy degrades with the spread of the weights, since the coefficient is
-     * obtained by dividing by \f$w_i\f$ (on a p=3 test mesh: max/min weight ratio 10
-     * gives ~1e-12, 100 gives ~6e-11, 1000 gives ~2e-9).
+     * The error grows with the max/min weight ratio, since the coefficient is
+     * obtained by dividing by \f$w_i\f$.
      */
     template<short_t d>
     static gsMatrix<T> localIntplRational(const gsRationalBasis<gsTHBSplineBasis<d,T> > & b,
@@ -379,42 +354,10 @@ protected:
                                           index_t i);
 
     /**
-     * @brief Level-by-level residual loop shared by the HB quasi-interpolants.
-     *
-     * \a L2 = false gives local interpolation (Gauss-Legendre points), \a L2 =
-     * true the local L2 functional (Gauss-Lobatto points). The functions of one
-     * level are processed in parallel, the levels sequentially. See
-     * localIntplHB for the theory.
-     */
-    template<short_t d, bool L2>
-    static void localHBLevelLoop(const gsHTensorBasis<d,T> & b,
-                                 const gsFunction<T> & fun,
-                                 gsMatrix<T> & result);
-
-    /**
-     * @brief Local L2 projection on a non-truncated hierarchical (HB) basis.
-     *
-     * Same scheme as localIntplHB with the local L2 functional of localL2 in
-     * place of local interpolation. On a level-l cell
-     * \f$Q\subset\Omega^l\setminus\Omega^{l+1}\f$ the HB functions of level
-     * > l vanish, so \f$f - s_{<l}\f$ on Q is a level-l tensor polynomial and
-     * the projection recovers \f$c_i\f$. The Lobatto nodes lie on
-     * \f$\partial Q\f$, so the vanishing of the level > l functions there needs
-     * continuity across \f$\partial Q\f$, i.e. p >= 1 in every direction.
-     *
-     * Cost: as localIntplHB.
-     */
-    template<short_t d>
-    static void localL2HB(const gsHTensorBasis<d,T> & b,
-                          const gsFunction<T> & fun,
-                          gsMatrix<T> & result);
-
-    /**
      * @brief Local L2 projection coefficient on a rational THB-spline basis.
      *
-     * With \f$W = \sum_k w_k T_k\f$, the function \f$g = sW\f$ is a THB spline
-     * with coefficients \f$c_k w_k\f$, so its level-l coefficient on a cell in
-     * \f$\Omega^l\setminus\Omega^{l+1}\f$ of active function i equals
+     * As in localIntplRational, the level-l coefficient of \f$g = sW\f$ on a
+     * cell in \f$\Omega^l\setminus\Omega^{l+1}\f$ of active function i is
      * \f$c_i w_i\f$. \a fun times \f$W\f$ is projected on that cell with the
      * level-l tensor basis (local L2 functional of localL2) and the result is
      * divided by \f$w_i\f$. Weights must be nonzero; accuracy degrades with the
@@ -425,8 +368,8 @@ protected:
                                        const gsFunction<T> & fun,
                                        index_t i);
 
-    /// True for a rational basis whose source is a non-truncated hierarchical (HB) basis.
-    static bool isRationalOverHB(const gsBasis<T> & b);
+    /// True for a non-truncated hierarchical (HB) basis, plain or as the source of a rational basis.
+    static bool isNonTruncatedHierarchical(const gsBasis<T> & b);
 
     /**
      * @brief Compute the derivative of a certain order of a normalized polynomial (leading coefficient is 1) defined by its roots at a given point.

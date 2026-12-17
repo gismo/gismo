@@ -165,11 +165,9 @@ public: // iterator ends
         return domainIter(new gsKnotDomainIterator<T>(*this));
     }
 
-    /// 1-D domain: the boundary side is the end point; one degenerate
-    /// element [x_s, x_s]. A side other than west/east gives an empty range.
-    domainIter beginBdr(const boxSide bs) const override
+    domainIter beginBdr(const boxSide   /* bs */) const override
     {
-        return domainIter(new gsKnotDomainIterator<T>(*this, bs));
+        return domainIter(new gsKnotDomainIterator<T>(*this));
     }
 
     domainIter endAll() const override
@@ -177,18 +175,9 @@ public: // iterator ends
         return domainIter(new gsKnotDomainIterator<T>(*this,false));
     }
 
-    /// 1-D domain: the boundary side is the end point; one degenerate
-    /// element [x_s, x_s]. A side other than west/east gives an empty range.
-    domainIter endBdr(const boxSide bs) const override
+    domainIter endBdr(const boxSide   /* bs */) const override
     {
-        return domainIter(new gsKnotDomainIterator<T>(*this, bs, false));
-    }
-
-    /// 1-D domain: the boundary side is the end point; one degenerate
-    /// element [x_s, x_s]. A side other than west/east has no elements.
-    size_t numElementsBdr(boxSide const & s = boundary::all) const override
-    {
-        return (s.index() == boundary::west || s.index() == boundary::east) ? 1 : 0;
+        return domainIter(new gsKnotDomainIterator<T>(*this,false));
     }
 
     short_t dim() const override { return 1; }

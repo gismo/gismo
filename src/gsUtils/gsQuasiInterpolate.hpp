@@ -48,8 +48,8 @@ gsMatrix<T> gsQuasiInterpolate<T>::localIntpl(const gsHTensorBasis<d,T> &bb,
                                               const gsFunction<T> &fun,
                                               index_t i)
 {
-    if (dynamic_cast<const gsTHBSplineBasis<d,T,false>*>(&bb))
-        GISMO_ERROR("gsQuasiInterpolate::localIntpl(basis, fun, i): non-truncated hierarchical (HB) basis has no per-index quasi-interpolant; use the bulk overload localIntpl(basis, fun, result).");
+    GISMO_ENSURE(!isNonTruncatedHierarchical(bb),
+                 "gsQuasiInterpolate::localIntpl(basis, fun, i): a non-truncated hierarchical (HB) basis has no per-index quasi-interpolant. Use a truncated hierarchical basis (gsTHBSplineBasis) instead.");
     index_t lvl = bb.levelOf(i);
     index_t j = bb.flatTensorIndexOf(i);
     return localIntpl(bb.tensorLevel(lvl),fun,j, bb.elementInSupportOf(i)); // uses the H-grid element implementation
@@ -76,8 +76,7 @@ gsMatrix<T> gsQuasiInterpolate<T>::localIntplRational(const gsRationalBasis<gsTH
     qRule.mapTo(ab, pts);//map points on element
     tb .eval_into(pts, bev);//evaluate level-l tensor basis
     fun.eval_into(pts, fev);//evaluate function (targetDim x npts)
-    // g = f*W is a THB spline with coefficients c_k w_k, so its level-l coefficient
-    // on this cell is c_i w_i. W is the denominator of the FULL hierarchical source.
+    // W is the denominator of the full hierarchical source (see the doxygen).
     src.evalFunc_into(pts, w, W);
     fev.array().rowwise() *= W.row(0).array();
     bev.transposeInPlace();
@@ -113,8 +112,7 @@ gsMatrix<T> gsQuasiInterpolate<T>::localL2Rational(const gsRationalBasis<gsTHBSp
     qRule.mapTo(ab.col(0), ab.col(1), pts, qw);//map points and weights on element
     tb .eval_into(pts, bev);//evaluate level-l tensor basis
     fun.eval_into(pts, fev);//evaluate function (targetDim x npts)
-    // g = f*W is a THB spline with coefficients c_k w_k, so its level-l coefficient
-    // on this cell is c_i w_i. W is the denominator of the FULL hierarchical source.
+    // W is the denominator of the full hierarchical source (see the doxygen).
     src.evalFunc_into(pts, w, W);
     fev.array().rowwise() *= W.row(0).array();
     const gsMatrix<T> M   = bev * qw.asDiagonal() * bev.transpose();
@@ -130,89 +128,12 @@ gsMatrix<T> gsQuasiInterpolate<T>::localL2Rational(const gsRationalBasis<gsTHBSp
 }
 
 template<typename T>
-template<short_t d, bool L2>
-void gsQuasiInterpolate<T>::localHBLevelLoop(const gsHTensorBasis<d,T> &b,
-                                             const gsFunction<T> &fun,
-                                             gsMatrix<T> & result)
-{
-    using Real = gsQuadrature::Real;
-    result.setZero(b.size(), fun.targetDim());
-
-    for (unsigned lvl = 0; lvl <= b.maxLevel(); ++lvl)
-    {
-        const index_t first = b.offset(lvl);
-        const index_t last  = (lvl < b.maxLevel()) ? b.offset(lvl+1) : b.size();
-        if (first == last)
-            continue;
-
-        // s_{<lvl}: rows of levels >= lvl are still zero here
-        typename gsGeometry<T>::uPtr coarse = b.makeGeometry(result);
-        const typename gsHTensorBasis<d,T>::tensorBasis & tb = b.tensorLevel(lvl);
-        gsVector<index_t> nNodes = gsQuadrature::numNodes(tb,(Real)1.0,1);
-        gsQuadRule<T>  qRule     = gsQuadrature::get<T>(L2 ? gsQuadrature::GaussLobatto : gsQuadrature::GaussLegendre, nNodes);
-
-#       pragma omp parallel for
-        for (index_t i = first; i < last; ++i)
-        {
-            gsMatrix<T> pts, bev, fev, gev, tmp;
-            gsMatrix<index_t> act;
-            const gsMatrix<T> ab = b.elementInSupportOf(i);
-            if (L2)
-            {
-                gsVector<T> qw;
-                qRule.mapTo(ab.col(0), ab.col(1), pts, qw);
-                tb.eval_into(pts, bev);
-                fun.eval_into(pts, fev);
-                coarse->eval_into(pts, gev);
-                fev -= gev;
-                const gsMatrix<T> M   = bev * qw.asDiagonal() * bev.transpose();
-                const gsMatrix<T> RHS = bev * qw.asDiagonal() * fev.transpose();
-                tmp = M.fullPivLu().solve(RHS);
-            }
-            else
-            {
-                qRule.mapTo(ab, pts);
-                tb.eval_into(pts, bev);
-                fun.eval_into(pts, fev);
-                coarse->eval_into(pts, gev);
-                fev -= gev;
-                bev.transposeInPlace();
-                fev.transposeInPlace();
-                tmp = bev.fullPivLu().solve(fev);
-            }
-
-            act = tb.active(pts.col(0));
-            const index_t j = b.flatTensorIndexOf(i);
-            const index_t k = std::lower_bound(act.data(), act.data()+act.size(), j) - act.data();
-            GISMO_ASSERT(k<act.size(), "Problem with basis function index");
-            result.row(i) = tmp.row(k);
-        }
-    }
-}
-
-template<typename T>
-template<short_t d>
-void gsQuasiInterpolate<T>::localIntplHB(const gsHTensorBasis<d,T> &b,
-                                         const gsFunction<T> &fun,
-                                         gsMatrix<T> & result)
-{
-    localHBLevelLoop<d,false>(b, fun, result);
-}
-
-template<typename T>
-template<short_t d>
-void gsQuasiInterpolate<T>::localL2HB(const gsHTensorBasis<d,T> &b,
-                                      const gsFunction<T> &fun,
-                                      gsMatrix<T> & result)
-{
-    localHBLevelLoop<d,true>(b, fun, result);
-}
-
-template<typename T>
 gsMatrix<T> gsQuasiInterpolate<T>::localIntpl(const gsBasis<T> &bb,
                                               const gsFunction<T> &fun,
                                               index_t i)
 {
+    GISMO_ENSURE(!isNonTruncatedHierarchical(bb),
+                 "gsQuasiInterpolate::localIntpl(basis, fun, i): a non-truncated hierarchical (HB) basis, plain or as the source of a rational basis, has no per-index quasi-interpolant. Use a truncated hierarchical basis (gsTHBSplineBasis) instead.");
     if (const gsHTensorBasis<1,T>* b = dynamic_cast<const gsHTensorBasis<1,T>* >(&bb))
         return localIntpl(*b,fun,i);
     if (const gsHTensorBasis<2,T>* b = dynamic_cast<const gsHTensorBasis<2,T>* >(&bb))
@@ -265,8 +186,8 @@ gsMatrix<T> gsQuasiInterpolate<T>::localL2(const gsHTensorBasis<d,T> &bb,
                                             const gsFunction<T>  &fun,
                                             index_t i)
 {
-    if (dynamic_cast<const gsTHBSplineBasis<d,T,false>*>(&bb))
-        GISMO_ERROR("gsQuasiInterpolate::localL2(basis, fun, i): non-truncated hierarchical (HB) basis has no per-index local L2 projection; use the bulk overload localL2(basis, fun, result).");
+    GISMO_ENSURE(!isNonTruncatedHierarchical(bb),
+                 "gsQuasiInterpolate::localL2(basis, fun, i): a non-truncated hierarchical (HB) basis has no per-index local L2 projection. Use a truncated hierarchical basis (gsTHBSplineBasis) instead.");
     index_t lvl = bb.levelOf(i);
     index_t j = bb.flatTensorIndexOf(i);
     return localL2(bb.tensorLevel(lvl),fun,j,bb.elementInSupportOf(i)); // uses the H-grid element implementation
@@ -277,6 +198,8 @@ gsMatrix<T> gsQuasiInterpolate<T>::localL2(const gsBasis<T> &bb,
                                             const gsFunction<T>  &fun,
                                             index_t i)
 {
+    GISMO_ENSURE(!isNonTruncatedHierarchical(bb),
+                 "gsQuasiInterpolate::localL2(basis, fun, i): a non-truncated hierarchical (HB) basis, plain or as the source of a rational basis, has no per-index local L2 projection. Use a truncated hierarchical basis (gsTHBSplineBasis) instead.");
     if (const gsHTensorBasis<1,T>* b = dynamic_cast<const gsHTensorBasis<1,T>* >(&bb))
         return localL2(*b,fun,i);
     if (const gsHTensorBasis<2,T>* b = dynamic_cast<const gsHTensorBasis<2,T>* >(&bb))
@@ -298,17 +221,14 @@ gsMatrix<T> gsQuasiInterpolate<T>::localL2(const gsBasis<T> &bb,
 }
 
 template<typename T>
-bool gsQuasiInterpolate<T>::isRationalOverHB(const gsBasis<T> &b)
+bool gsQuasiInterpolate<T>::isNonTruncatedHierarchical(const gsBasis<T> &b)
 {
-    return dynamic_cast<const gsRationalBasis<gsTHBSplineBasis<1,T,false> >*>(&b)
-        || dynamic_cast<const gsRationalBasis<gsTHBSplineBasis<2,T,false> >*>(&b)
-        || dynamic_cast<const gsRationalBasis<gsTHBSplineBasis<3,T,false> >*>(&b)
-        || dynamic_cast<const gsRationalBasis<gsTHBSplineBasis<4,T,false> >*>(&b)
-        || ( b.isRational()
-             && ( dynamic_cast<const gsTHBSplineBasis<1,T,false>*>(&b.source())
-               || dynamic_cast<const gsTHBSplineBasis<2,T,false>*>(&b.source())
-               || dynamic_cast<const gsTHBSplineBasis<3,T,false>*>(&b.source())
-               || dynamic_cast<const gsTHBSplineBasis<4,T,false>*>(&b.source()) ) );
+    // source() is the basis itself for a non-rational basis and the source of a rational one
+    const gsBasis<T> & src = b.source();
+    return dynamic_cast<const gsTHBSplineBasis<1,T,false>*>(&src)
+        || dynamic_cast<const gsTHBSplineBasis<2,T,false>*>(&src)
+        || dynamic_cast<const gsTHBSplineBasis<3,T,false>*>(&src)
+        || dynamic_cast<const gsTHBSplineBasis<4,T,false>*>(&src);
 }
 
 template <typename T>
@@ -317,16 +237,9 @@ void gsQuasiInterpolate<T>::localL2(const gsBasis<T> &b,
                                     gsMatrix<T> &result)
 {
     GISMO_ASSERT(b.domainDim()==fun.domainDim(),"Domain dimensions should be equal");
-    if (const gsTHBSplineBasis<1,T,false>* hb = dynamic_cast<const gsTHBSplineBasis<1,T,false>*>(&b))
-    { localL2HB<1>(*hb, fun, result); return; }
-    if (const gsTHBSplineBasis<2,T,false>* hb = dynamic_cast<const gsTHBSplineBasis<2,T,false>*>(&b))
-    { localL2HB<2>(*hb, fun, result); return; }
-    if (const gsTHBSplineBasis<3,T,false>* hb = dynamic_cast<const gsTHBSplineBasis<3,T,false>*>(&b))
-    { localL2HB<3>(*hb, fun, result); return; }
-    if (const gsTHBSplineBasis<4,T,false>* hb = dynamic_cast<const gsTHBSplineBasis<4,T,false>*>(&b))
-    { localL2HB<4>(*hb, fun, result); return; }
-    GISMO_ENSURE(!isRationalOverHB(b),
-                 "gsQuasiInterpolate::localL2: rational basis over a non-truncated hierarchical (HB) basis is not supported.");
+    // Checked before the parallel loop, see the doxygen of the bulk localIntpl
+    GISMO_ENSURE(!isNonTruncatedHierarchical(b),
+                 "gsQuasiInterpolate::localL2: a non-truncated hierarchical (HB) basis, plain or as the source of a rational basis, is not supported. Use a truncated hierarchical basis (gsTHBSplineBasis) instead.");
     //assert b.domainDim()==fun.domainDim()
     gsMatrix<>  cf;
     index_t n = b.size();
@@ -818,24 +731,9 @@ void gsQuasiInterpolate<T>::localIntpl(const gsBasis<T> &b,
                                        gsMatrix<T> & result)
 {
     GISMO_ASSERT(b.domainDim()==fun.domainDim(),"Domain dimensions should be equal");
-    if (const gsTHBSplineBasis<1,T,false>* hb = dynamic_cast<const gsTHBSplineBasis<1,T,false>*>(&b))
-    { localIntplHB<1>(*hb, fun, result); return; }
-    if (const gsTHBSplineBasis<2,T,false>* hb = dynamic_cast<const gsTHBSplineBasis<2,T,false>*>(&b))
-    { localIntplHB<2>(*hb, fun, result); return; }
-    if (const gsTHBSplineBasis<3,T,false>* hb = dynamic_cast<const gsTHBSplineBasis<3,T,false>*>(&b))
-    { localIntplHB<3>(*hb, fun, result); return; }
-    if (const gsTHBSplineBasis<4,T,false>* hb = dynamic_cast<const gsTHBSplineBasis<4,T,false>*>(&b))
-    { localIntplHB<4>(*hb, fun, result); return; }
-    GISMO_ENSURE( !( dynamic_cast<const gsRationalBasis<gsTHBSplineBasis<1,T,false> >*>(&b)
-                  || dynamic_cast<const gsRationalBasis<gsTHBSplineBasis<2,T,false> >*>(&b)
-                  || dynamic_cast<const gsRationalBasis<gsTHBSplineBasis<3,T,false> >*>(&b)
-                  || dynamic_cast<const gsRationalBasis<gsTHBSplineBasis<4,T,false> >*>(&b)
-                  || ( b.isRational()
-                       && ( dynamic_cast<const gsTHBSplineBasis<1,T,false>*>(&b.source())
-                         || dynamic_cast<const gsTHBSplineBasis<2,T,false>*>(&b.source())
-                         || dynamic_cast<const gsTHBSplineBasis<3,T,false>*>(&b.source())
-                         || dynamic_cast<const gsTHBSplineBasis<4,T,false>*>(&b.source()) ) ) ),
-                  "gsQuasiInterpolate::localIntpl: rational basis over a non-truncated hierarchical (HB) basis is not supported.");
+    // Checked before the parallel loop, see the doxygen of this overload
+    GISMO_ENSURE(!isNonTruncatedHierarchical(b),
+                 "gsQuasiInterpolate::localIntpl: a non-truncated hierarchical (HB) basis, plain or as the source of a rational basis, is not supported. Use a truncated hierarchical basis (gsTHBSplineBasis) instead.");
     //assert b.domainDim()==fun.domainDim()
     gsMatrix<T> cf;
     index_t n = b.size();
