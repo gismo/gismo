@@ -57,8 +57,8 @@ SUITE(gsCompositeDomain_test)
         // Tolerance for comparing corner coordinates that stem from the same knots.
         const real_t tol = 10 * math::limits::epsilon();
         const std::string kinds("EABCS");
-        const int nxOf[] = {0, 2, 1, 2, 1};
-        const int nyOf[] = {0, 1, 3, 2, 1};
+        const index_t nxOf[] = {0, 2, 1, 2, 1};
+        const index_t nyOf[] = {0, 1, 3, 2, 1};
         const char * layouts[] = {"ABC", "EAB", "AEB", "ABE", "AEEB", "EEAEE",
                                   "AEEBEE", "EAEBCE", "ESESE", "AB",
                                   "E", "EE", "EEE"};
@@ -72,6 +72,7 @@ SUITE(gsCompositeDomain_test)
             std::vector<size_t> refLocal;
             std::vector<gsVector<real_t> > refLo, refUp;
             size_t nonEmpty = 0;
+            index_t nExpected = 0;
             for (size_t i = 0; i != name.size(); ++i)
             {
                 const size_t kind = kinds.find(name[i]);
@@ -88,6 +89,7 @@ SUITE(gsCompositeDomain_test)
                         new gsTensorBSplineBasis<2, real_t>(kx, ky)));
                     p = bases.back()->domain();
                     ++nonEmpty;
+                    nExpected += nxOf[kind] * nyOf[kind];
                 }
                 p->setPatchIndex(i);
                 pieces.push_back(p);
@@ -102,6 +104,8 @@ SUITE(gsCompositeDomain_test)
                 }
             }
             const size_t n = refPatch.size();
+            // Hand count from the layout letters: A = 2, B = 3, C = 4, S = 1 elements, E = none.
+            CHECK_EQUAL(nExpected, (index_t)n);
 
             gsCompositeDomain<real_t> dom(pieces);
             CHECK_EQUAL(n, dom.numElements());
