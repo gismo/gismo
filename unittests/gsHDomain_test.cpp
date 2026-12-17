@@ -151,7 +151,7 @@ SUITE(gsHDomain_test)
         b0.refineElements({1, 0,0, 2,2,   2, 0,0, 2,2,   1, 4,2, 8,4});
 
         // 2D with manual levels: level 0 has knots 0, 1/4, .., 1 and level 1
-        // adds 3/8 and 7/8 in both directions. The boxes are given in diadic
+        // adds 3/8 and 7/8 in both directions. The boxes are given in dyadic
         // indices (level 1: 0,2,3,4,6,7,8 for the knots 0, 1/4, 3/8, 1/2,
         // 3/4, 7/8, 1) and lie on knot lines. [1/4,1/2]^2 splits into 4
         // cells, [3/4,1]x[0,1/4] into 2 (split at 7/8 in x only), so the
@@ -171,7 +171,7 @@ SUITE(gsHDomain_test)
         b2.refineElements({1, 0,0,0, 2,2,2,   2, 0,0,0, 2,2,2,   1, 2,0,2, 4,2,4});
 
         // 3D with manual levels: level 0 has knots 0, 1/2, 1, level 1 adds
-        // 1/4 in every direction (diadic indices 0, 1, 2, 4). [0,1/2]^3
+        // 1/4 in every direction (dyadic indices 0, 1, 2, 4). [0,1/2]^3
         // splits into 8 level-1 cells; [1/2,1]^3 has no new knot and is one
         // level-1 cell. Elements: 8 - 2 + 8 + 1 = 15.
         gsKnotVector<real_t> kvn0(0, 1, 1, 2), kvn1 = kvn0;
@@ -239,7 +239,7 @@ SUITE(gsHDomain_test)
     // it lies on (cells are half-open [lower, upper)). Expected ids are the
     // ids of the elements with the literal lower corners given below. The
     // patch is the 2D automatic-level THB patch of the test above
-    // (degree 1, 4x4 level-0 elements, levels 1 and 2 on the lower left).
+    // (degree 1, 4x4 level-0 elements, level 1 on [0,1/4]^2 and [1/2,1]x[1/4,1/2], level 2 on [0,1/8]^2).
     TEST(elementIndex_refinement_edge)
     {
         typedef gsDomain<real_t>::iterator domIt;
