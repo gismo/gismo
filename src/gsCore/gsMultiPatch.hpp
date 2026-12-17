@@ -670,7 +670,7 @@ gsSurfMesh<T> gsMultiPatch<T>::toMesh() const
     auto dof = mesh.template add_vertex_property<index_t>("v:dof");
     typename gsSurfMesh<T>::Vertex v;
     typename gsSurfMesh<T>::Point pt(0,0,0);
-    const index_t gd = geoDim();
+    const index_t gd = std::min(geoDim(), 3);
     std::vector<std::pair<index_t,index_t> > pi = mapper.anyPreImages();
     //std::pair<index_t,index_t> pi;
 
@@ -678,7 +678,7 @@ gsSurfMesh<T> gsMultiPatch<T>::toMesh() const
     {
         //pi = mapper.anyPreImage(j);
         gsGeometry<T> &  pp = patch(pi[j].first);
-        pt.topRows(gd) = pp.eval( pp.basis().anchor(pi[j].second) );
+        pt.topRows(gd) = pp.eval( pp.basis().anchor(pi[j].second) ).topRows(gd); //todo: option: add points or not
         v = mesh.add_vertex( pt );
         pid[v]  = pi[j].first;
         anchor[v] = pi[j].second;
