@@ -15,9 +15,6 @@
 
 #include "gismo_unittest.h"
 
-#include <algorithm>
-#include <cstdint>
-
 SUITE(gsMpiComm_test)
 {
     // A communicator built from the serial one is the single-process
@@ -133,38 +130,46 @@ SUITE(gsMpiComm_test)
     }
 
     // On a communicator of size one, the sum, minimum and maximum of any
-    // data are the data themselves, so each reduction must leave the
-    // buffer equal to the reference values.
-    template<typename T>
-    static void checkSizeOneReductions(const T (&ref)[3])
-    {
-        gsMpiComm comm(gsMpi::localComm());
-        CHECK_EQUAL(1, comm.size());
-        T buf[3];
-
-        std::copy(ref, ref + 3, buf);
-        CHECK_EQUAL(0, comm.sum(buf, 3));
-        CHECK(std::equal(ref, ref + 3, buf));
-        CHECK_EQUAL(0, comm.min(buf, 3));
-        CHECK(std::equal(ref, ref + 3, buf));
-        CHECK_EQUAL(0, comm.max(buf, 3));
-        CHECK(std::equal(ref, ref + 3, buf));
-    }
-
-    // The values exceed 32 bits (2^40, 2^63, 2^50). On a one-process
-    // communicator an in-place reduction returns the data unchanged, so
-    // this checks that sum, min and max run for these types and return 0;
-    // the registered MPI datatypes and operations are checked by
-    // long_long_native_mpi_registration.
+    // data are the data themselves, so each in-place reduction must return 0
+    // and leave the buffer equal to the reference values. The values exceed
+    // 32 bits (2^40, 2^63, 2^50): this checks that sum, min and max run for
+    // long long, unsigned long long and int64_t; the registered MPI datatypes
+    // and operations are checked by long_long_native_mpi_registration.
     TEST(long_long_reductions_on_size_one_comm)
     {
         gsMpi::init();
+        gsMpiComm comm(gsMpi::localComm());
+        CHECK_EQUAL(1, comm.size());
+
         const long long ll[3] = {1, 1LL << 40, -5};
-        checkSizeOneReductions(ll);
+        long long llbuf[3];
+        std::copy(ll, ll + 3, llbuf);
+        CHECK_EQUAL(0, comm.sum(llbuf, 3));
+        CHECK(std::equal(ll, ll + 3, llbuf));
+        CHECK_EQUAL(0, comm.min(llbuf, 3));
+        CHECK(std::equal(ll, ll + 3, llbuf));
+        CHECK_EQUAL(0, comm.max(llbuf, 3));
+        CHECK(std::equal(ll, ll + 3, llbuf));
+
         const unsigned long long ull[3] = {0, 1ULL << 63, 7};
-        checkSizeOneReductions(ull);
+        unsigned long long ullbuf[3];
+        std::copy(ull, ull + 3, ullbuf);
+        CHECK_EQUAL(0, comm.sum(ullbuf, 3));
+        CHECK(std::equal(ull, ull + 3, ullbuf));
+        CHECK_EQUAL(0, comm.min(ullbuf, 3));
+        CHECK(std::equal(ull, ull + 3, ullbuf));
+        CHECK_EQUAL(0, comm.max(ullbuf, 3));
+        CHECK(std::equal(ull, ull + 3, ullbuf));
+
         const int64_t i64[3] = {-1, 1LL << 50, 3};
-        checkSizeOneReductions(i64);
+        int64_t i64buf[3];
+        std::copy(i64, i64 + 3, i64buf);
+        CHECK_EQUAL(0, comm.sum(i64buf, 3));
+        CHECK(std::equal(i64, i64 + 3, i64buf));
+        CHECK_EQUAL(0, comm.min(i64buf, 3));
+        CHECK(std::equal(i64, i64 + 3, i64buf));
+        CHECK_EQUAL(0, comm.max(i64buf, 3));
+        CHECK(std::equal(i64, i64 + 3, i64buf));
     }
 #endif
 
