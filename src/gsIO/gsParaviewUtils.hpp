@@ -116,6 +116,8 @@ namespace gismo
                 return std::string("Float32");
             } else if (std::is_same<T, double>::value) {
                 return std::string("Float64");
+            } else if (std::is_same<T,long double>::value) {
+                return std::string("Float64");
             } else if (std::is_same<T, short int>::value) {
                 return std::string("Int8");
             } else if (std::is_same<T, unsigned short int>::value) {

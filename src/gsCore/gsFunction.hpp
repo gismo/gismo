@@ -51,7 +51,7 @@ public:
     }
 
     void evalAllDers_into(const gsMatrix<T>& u, const int n,
-        std::vector<gsMatrix<T> >& result) const
+                          std::vector<gsMatrix<T> >& result, bool sameElement) const
     {
         GISMO_ASSERT(1 == u.cols(), "Single argument assumed");
         result.resize(n + 1);
