@@ -721,7 +721,8 @@ public:
     {
         GISMO_UNUSED(recvcount);
         GISMO_ASSERT(sendcount[0] == recvcount[0], "alltoallv: send and receive counts of the self block differ");
-        std::copy(send+senddispl[0], send+senddispl[0]+sendcount[0], recv+recvdispl[0]);
+        if (sendcount[0] != 0)
+            std::copy(send+senddispl[0], send+senddispl[0]+sendcount[0], recv+recvdispl[0]);
         return 0;
     }
 
