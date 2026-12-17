@@ -15,8 +15,6 @@
 #include "gismo_unittest.h"
 #include <typeinfo>
 #include <memory>
-#include <fstream>
-#include <sstream>
 #include <gsAssembler/gsDofMapperCreator.h>
 
 std::string getBoxSideExpectedString(std::string string, int index)
@@ -214,67 +212,6 @@ void checkGsBoundaryCondition(const gsBoundaryConditions<real_t> & sut)
 
 SUITE(gsBoundaryConditions_test)
 {
-    namespace
-    {
-    // Two unit-square patches with a degree-2 basis, 2 knots inserted per span
-    // (3x3 elements, 5x5 functions per patch): small, with boundary dofs on every side.
-    gsMultiBasis<real_t> traceTestPatches(gsMultiPatch<real_t> & mp)
-    {
-        mp = gsNurbsCreator<real_t>::BSplineSquareGrid(2, 1, 1.0);
-        gsMultiBasis<real_t> mb(mp);
-        mb.degreeElevate(1);
-        mb.uniformRefine(2);
-        return mb;
-    }
-
-    // Condition set with Dirichlet data g on (patch 0, west) and (patch 1, east).
-    // With traced == false the conditions use the overload without trace
-    // selector; with traced == true the same sides, function and unknown are
-    // added with trace_type::normal and trace_type::tangential.
-    gsBoundaryConditions<real_t> traceTestConditions(gsFunctionExpr<real_t> & g,
-                                                     const gsMultiPatch<real_t> & mp,
-                                                     bool traced)
-    {
-        gsBoundaryConditions<real_t> bcs;
-        if (traced)
-        {
-            bcs.addCondition(0, boundary::west, condition_type::dirichlet,
-                             trace_type::normal, &g);
-            bcs.addCondition(1, boundary::east, condition_type::dirichlet,
-                             trace_type::tangential, &g);
-        }
-        else
-        {
-            bcs.addCondition(0, boundary::west, condition_type::dirichlet, &g);
-            bcs.addCondition(1, boundary::east, condition_type::dirichlet, &g);
-        }
-        bcs.setGeoMap(mp);
-        return bcs;
-    }
-
-    // Trace of the first condition in the container on (patch, side); -1 if there is none
-    int traceOnSide(const gsBoundaryConditions<real_t>::bcContainer & list,
-                    index_t patch, boxSide side)
-    {
-        for (auto it = list.begin(); it != list.end(); ++it)
-            if (it->patch() == patch && it->side() == side)
-                return static_cast<int>(it->trace());
-        return -1;
-    }
-
-    // The two mappers have the same sizes and the same flat-local to global numbering
-    void checkSameMapper(const gsDofMapper & a, const gsDofMapper & b)
-    {
-        CHECK_EQUAL(a.size(), b.size());
-        CHECK_EQUAL(a.freeSize(), b.freeSize());
-        CHECK_EQUAL(a.boundarySize(), b.boundarySize());
-        const gsVector<index_t> va = a.asVector(0), vb = b.asVector(0);
-        CHECK_EQUAL(va.size(), vb.size());
-        if (va.size() == vb.size())
-            CHECK(va == vb);
-    }
-    } // namespace
-
     TEST(test_condition_type)
     {
         gismo::condition_type::type myType = gismo::condition_type::neumann;
@@ -465,14 +402,24 @@ SUITE(gsBoundaryConditions_test)
         gsBoundaryConditions<real_t> back = gsBoundaryConditions_loadFromFile(path);
         CHECK_EQUAL(3u, back.dirichletSides().size());
         CHECK_EQUAL(1u, back.neumannSides().size());
-        CHECK_EQUAL(static_cast<int>(trace_type::normal),
-                    traceOnSide(back.dirichletSides(), 0, boundary::west));
-        CHECK_EQUAL(static_cast<int>(trace_type::tangential),
-                    traceOnSide(back.dirichletSides(), 0, boundary::east));
-        CHECK_EQUAL(static_cast<int>(trace_type::essential),
-                    traceOnSide(back.dirichletSides(), 0, boundary::south));
-        CHECK_EQUAL(static_cast<int>(trace_type::all),
-                    traceOnSide(back.neumannSides(), 0, boundary::north));
+
+        // Expected (side, trace) pairs are the ones assigned above; the first
+        // three are Dirichlet, the last is Neumann. The trace is looked up by
+        // patch and side because the container order is not part of the contract.
+        const boxSide sides[4] = { boundary::west, boundary::east,
+                                   boundary::south, boundary::north };
+        const int expected[4] = { trace_type::normal, trace_type::tangential,
+                                  trace_type::essential, trace_type::all };
+        for (index_t k = 0; k < 4; ++k)
+        {
+            const gsBoundaryConditions<real_t>::bcContainer & list =
+                (k < 3 ? back.dirichletSides() : back.neumannSides());
+            int found = -1;
+            for (auto it = list.begin(); it != list.end(); ++it)
+                if (it->patch() == 0 && it->side() == sides[k])
+                    found = static_cast<int>(it->trace());
+            CHECK_EQUAL(expected[k], found);
+        }
     }
 
     // Property: a set with only default traces writes no "trace" attribute
@@ -552,40 +499,48 @@ SUITE(gsBoundaryConditions_test)
         CHECK_EQUAL(-1, bcs.dirichletSides()[1].unkComponent());
     }
 
-    // Property: createMapper ignores the trace. Two condition sets that differ
-    // only in the traces must give the same mapper; the reference is the
-    // mapper of the set without traces.
-    TEST(trace_inert_createMapper)
+    // Property: the trace is inert for dof numbering and Dirichlet data. Two
+    // condition sets that differ only in the traces (A without, B with
+    // trace_type::normal / tangential on the same sides, function and
+    // unknown) must give the same mapper in createMapper, in the expression
+    // assembler space (mapper and interpolated Dirichlet values) and in
+    // gsPoissonAssembler. The reference is always the set without traces.
+    TEST(trace_inert)
     {
-        gsMultiPatch<real_t> mp;
-        gsMultiBasis<real_t> mb = traceTestPatches(mp);
-        gsFunctionExpr<real_t> g("x*y", 2);
-        gsBoundaryConditions<real_t> A = traceTestConditions(g, mp, false);
-        gsBoundaryConditions<real_t> B = traceTestConditions(g, mp, true);
+        // Two unit-square patches, degree 2, 2 knots inserted per span (3x3
+        // elements, 5x5 functions per patch): small, with boundary dofs on every side.
+        gsMultiPatch<real_t> mp = gsNurbsCreator<real_t>::BSplineSquareGrid(2, 1, 1.0);
+        gsMultiBasis<real_t> mb(mp);
+        mb.degreeElevate(1);
+        mb.uniformRefine(2);
+
+        // Dirichlet data g on (patch 0, west) and (patch 1, east)
+        gsFunctionExpr<real_t> g("x*y", 2), rhs("1", 2);
+        gsBoundaryConditions<real_t> A, B;
+        A.addCondition(0, boundary::west, condition_type::dirichlet, &g);
+        A.addCondition(1, boundary::east, condition_type::dirichlet, &g);
+        B.addCondition(0, boundary::west, condition_type::dirichlet,
+                       trace_type::normal, &g);
+        B.addCondition(1, boundary::east, condition_type::dirichlet,
+                       trace_type::tangential, &g);
+        A.setGeoMap(mp);
+        B.setGeoMap(mp);
 
         // Guards against a vacuous comparison: B really carries traces
         CHECK_EQUAL(2u, B.dirichletSides().size());
         for (size_t i = 0; i < B.dirichletSides().size(); ++i)
             CHECK(trace_type::essential != B.dirichletSides()[i].trace());
 
-        gsDofMapper mA = createMapper(mb, A, 1, 0, true, true);
-        gsDofMapper mB = createMapper(mb, B, 1, 0, true, true);
-        CHECK(mA.boundarySize() > 0);
-        checkSameMapper(mA, mB);
-    }
+        // createMapper
+        gsDofMapper cA = createMapper(mb, A, 1, 0, true, true);
+        gsDofMapper cB = createMapper(mb, B, 1, 0, true, true);
+        CHECK(cA.boundarySize() > 0);
+        CHECK_EQUAL(cA.size(), cB.size());
+        CHECK_EQUAL(cA.freeSize(), cB.freeSize());
+        CHECK_EQUAL(cA.boundarySize(), cB.boundarySize());
+        CHECK(cA.asVector(0) == cB.asVector(0));
 
-    // Property: the expression-assembler space gives the same mapper and the
-    // same interpolated Dirichlet values with and without traces.
-    TEST(trace_inert_exprAssembler)
-    {
-        gsMultiPatch<real_t> mp;
-        gsMultiBasis<real_t> mb = traceTestPatches(mp);
-        gsFunctionExpr<real_t> g("x*y", 2);
-        gsBoundaryConditions<real_t> A = traceTestConditions(g, mp, false);
-        gsBoundaryConditions<real_t> B = traceTestConditions(g, mp, true);
-        for (size_t i = 0; i < B.dirichletSides().size(); ++i)
-            CHECK(trace_type::essential != B.dirichletSides()[i].trace());
-
+        // Expression-assembler space
         gsExprAssembler<real_t> eaA(1,1), eaB(1,1);
         eaA.setIntegrationElements(mb);
         eaB.setIntegrationElements(mb);
@@ -593,9 +548,11 @@ SUITE(gsBoundaryConditions_test)
         auto uB = eaB.getSpace(mb);
         uA.setup(A, dirichlet::interpolation, 0);
         uB.setup(B, dirichlet::interpolation, 0);
-
         CHECK(uA.mapper().boundarySize() > 0);
-        checkSameMapper(uA.mapper(), uB.mapper());
+        CHECK_EQUAL(uA.mapper().size(), uB.mapper().size());
+        CHECK_EQUAL(uA.mapper().freeSize(), uB.mapper().freeSize());
+        CHECK_EQUAL(uA.mapper().boundarySize(), uB.mapper().boundarySize());
+        CHECK(uA.mapper().asVector(0) == uB.mapper().asVector(0));
 
         // x*y is not identically zero on the Dirichlet sides, so the
         // interpolated values are non-trivial; they must agree exactly since
@@ -608,28 +565,18 @@ SUITE(gsBoundaryConditions_test)
         CHECK(fA.cwiseAbs().maxCoeff() > 0);
         if (fA.rows() == fB.rows() && fA.cols() == fB.cols())
             CHECK(fA == fB);
-    }
 
-    // Property: gsPoissonAssembler builds the same dof mapper (and hence the
-    // same number of dofs) with and without traces on the Dirichlet data.
-    TEST(trace_inert_poissonAssembler)
-    {
-        gsMultiPatch<real_t> mp;
-        gsMultiBasis<real_t> mb = traceTestPatches(mp);
-        gsFunctionExpr<real_t> g("x*y", 2), rhs("1", 2);
-        gsBoundaryConditions<real_t> A = traceTestConditions(g, mp, false);
-        gsBoundaryConditions<real_t> B = traceTestConditions(g, mp, true);
-        for (size_t i = 0; i < B.dirichletSides().size(); ++i)
-            CHECK(trace_type::essential != B.dirichletSides()[i].trace());
-
+        // gsPoissonAssembler: same number of dofs and same mapper
         gsPoissonAssembler<real_t> pA(mp, mb, A, rhs);
         gsPoissonAssembler<real_t> pB(mp, mb, B, rhs);
-
         CHECK_EQUAL(pA.numDofs(), pB.numDofs());
         const gsDofMapper & mA = pA.system().colMapper(0);
         const gsDofMapper & mB = pB.system().colMapper(0);
         CHECK(mA.boundarySize() > 0);
-        checkSameMapper(mA, mB);
+        CHECK_EQUAL(mA.size(), mB.size());
+        CHECK_EQUAL(mA.freeSize(), mB.freeSize());
+        CHECK_EQUAL(mA.boundarySize(), mB.boundarySize());
+        CHECK(mA.asVector(0) == mB.asVector(0));
     }
 
 }
