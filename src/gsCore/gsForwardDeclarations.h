@@ -87,6 +87,7 @@ enum gsNeedEnum
     NEED_NORMAL            = 1U <<11, ///< Normal vector of the object
     NEED_OUTER_NORMAL      = 1U <<12, ///< Outward normal on the boundary
     NEED_2ND_FFORM         = 1U <<13, ///< Second fundamental form
+    NEED_DERIV_N           = 1U <<14, ///< Derivatives of arbitrary order \a derivOrder (see gsFuncData::derivOrder)
 
     SAME_ELEMENT           = 1U <<15  ///< Enable optimizations based on the assumption that all evaluation points are in the same bezier domain
 };
