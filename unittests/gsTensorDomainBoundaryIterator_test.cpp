@@ -32,7 +32,8 @@ SUITE(gsTensorDomainBoundaryIterator_test)
     // is left after the copy point, south and north have 4, so three are left.
     // Sides 3 and 4 of the 2x3x4 domain: the fixed direction is 1, a middle
     // direction, so the loops over the directions above and below the fixed one
-    // are both non-empty; two elements are left after the copy point.
+    // are both non-empty; each face has 2 x 4 = 8 elements, so seven are left
+    // after the copy point (minRemaining = 2 is only a lower bound).
     TEST(clone_matches_fresh_sweep)
     {
         // Degree-1 knot vectors on [0,1] with 4, 2, 2, 3, 4 uniform elements.
