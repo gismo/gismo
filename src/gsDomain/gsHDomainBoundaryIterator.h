@@ -58,7 +58,7 @@ public:
                               const gsHTensorBasis<d,T> & basis,
                               const boxSide & s)
     :
-    gsDomainIterator<T>(),
+    gsDomainIterator<T>(0, s),
     m_tree(tree),
     m_basis(basis)
     {
@@ -71,7 +71,42 @@ public:
     :
     gsHDomainBoundaryIterator(domain.tree(),basis,s)
     {
+        this->setPatchIndex(domain.patchIndex());
     }
+
+    /// Copies the iterator; the mesh-line iterators are moved to the copy's
+    /// own breaks, so the copy stays valid when \a other advances or is destroyed.
+    gsHDomainBoundaryIterator(const gsHDomainBoundaryIterator & other)
+    :
+    gsDomainIterator<T>(other),
+    m_tree(other.m_tree),
+    m_basis(other.m_basis),
+    dir(other.dir),
+    par(other.par),
+    m_leaf(other.m_leaf),
+    m_breaks(other.m_breaks),
+    m_meshStart(other.m_meshStart),
+    m_meshEnd(other.m_meshEnd),
+    m_curElement(other.m_curElement),
+    m_leafOffset(other.m_leafOffset),
+    m_leafExt(other.m_leafExt)
+    {
+        for (size_t i = 0; i != m_breaks.size(); ++i)
+        {
+            const uiter src = other.m_breaks[i].begin();
+            const uiter dst = m_breaks[i].cbegin();
+            m_meshStart[i]  = dst + (other.m_meshStart[i]  - src);
+            m_meshEnd[i]    = dst + (other.m_meshEnd[i]    - src);
+            m_curElement[i] = dst + (other.m_curElement[i] - src);
+        }
+    }
+
+    /// @brief Returns an independent copy that continues from the current element.
+    ///
+    /// The copy refers to the same hierarchical basis as the original and is
+    /// valid only while that basis (its THB tree) is alive.
+    typename gsDomainIterator<T>::uPtr clone() const override
+    { return typename gsDomainIterator<T>::uPtr(new gsHDomainBoundaryIterator(*this)); }
 
     void init(const gsHTree<d,Z> & tree, const boxSide & s)
     {
@@ -79,6 +114,7 @@ public:
         m_meshStart.resize(d);
         m_meshEnd  .resize(d);
         m_curElement.resize(d);
+        m_leafExt.resize(d);
 
         // Allocate breaks
         m_breaks = std::vector<std::vector<T> >(d, std::vector<T>());
@@ -158,6 +194,29 @@ public:
         return *(m_curElement[dir]+1) - *m_curElement[dir];
     }
 
+    /// @brief Returns the id of the volume element of which the current
+    /// boundary element is a face.
+    ///
+    /// The id space is that of gsHDomain::elementIndex(), i.e. the
+    /// beginAll() id of the gsHDomain of the patch (elements of the leaves
+    /// in leaf order, direction 0 fastest within a leaf).
+    ///
+    /// Cost O(d), no point location. Valid while the iterator is good.
+    /// Never returns -1.
+    index_t adjacentVolumeLocalId() const override
+    {
+        index_t result = m_leafOffset, stride = 1;
+        for (short_t i = 0; i < d; ++i)
+        {
+            const index_t c = (i == dir)
+                ? (par ? m_leafExt[i] - 1 : 0)
+                : static_cast<index_t>(std::distance(m_breaks[i].cbegin(), m_curElement[i]));
+            result += stride * c;
+            stride *= m_leafExt[i];
+        }
+        return result;
+    }
+
     int getLevel() const
     {
         return m_leaf.level();
@@ -172,6 +231,7 @@ private:
     {
         // Get the first leaf
         m_leaf = tree_domain.beginLeafIterator();
+        m_leafOffset = 0;
 
         for (; m_leaf.good(); m_leaf.next() )
         {
@@ -181,6 +241,7 @@ private:
                 updateLeaf();
                 return;
             }
+            m_leafOffset += leafNumElements();
         }
         GISMO_ERROR("No leaves.\n");
     }
@@ -189,6 +250,9 @@ private:
     /// returns true if there is a another leaf with a boundary element
     bool nextLeaf()
     {
+        if (!m_leaf.good())
+            return false;
+        m_leafOffset += leafNumElements();
         for (m_leaf.next(); m_leaf.good(); m_leaf.next() )
         {
             // Check if this leaf is on our side
@@ -197,8 +261,29 @@ private:
                 updateLeaf();
                 return true;
             }
+            m_leafOffset += leafNumElements();
         }
         return false;
+    }
+
+    /// Number of volume elements of the current leaf, at the leaf's level
+    index_t leafNumElements() const
+    {
+        const point lower = m_leaf.lowerCorner();
+        const point upper = m_leaf.upperCorner();
+        index_t count = 1;
+        for (short_t i = 0; i < d; ++i)
+        {
+            index_t ll = lower[i];
+            index_t uu = upper[i];
+            if (m_basis.manualLevels())
+            {
+                m_basis._diadicIndexToKnotIndex(m_leaf.level(), i, ll);
+                m_basis._diadicIndexToKnotIndex(m_leaf.level(), i, uu);
+            }
+            count *= uu - ll;
+        }
+        return count;
     }
 
     /// returns true if the current leaf is on our side
@@ -255,6 +340,8 @@ private:
                 static_cast<const gsHTensorBasis<d,T>*>(&m_basis)->
                     _diadicIndexToKnotIndex(level2,dim,end);
             }
+
+            m_leafExt[dim] = end - start;
 
             const gsKnotVector<T> & kv =
                 static_cast<const gsHTensorBasis<d,T>*>(&m_basis)
@@ -324,6 +411,12 @@ private:
 
     // Current element as pointers to it's supporting mesh-lines
     gsVector<uiter, d> m_curElement;
+
+    // Number of volume elements in all leaves before m_leaf (leaf order)
+    index_t m_leafOffset;
+
+    // Number of volume elements of m_leaf per direction, at the leaf's level
+    gsVector<index_t, d> m_leafExt;
 };
 
 } // end namespace gismo
