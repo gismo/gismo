@@ -59,8 +59,10 @@ SUITE(gsTensorDomainBoundaryIterator_test)
             {
                 iter it = dom->beginBdr(side);
                 ++it;
-                iter cp(it);
-                iter & cur = (0 == w ? it : cp);
+                memory::unique_ptr<iter> cp;
+                if (1 == w)
+                    cp.reset(new iter(it));
+                iter & cur = (0 == w ? it : *cp);
                 for (; cur != dom->endBdr(side); ++cur)
                 {
                     std::vector<real_t> r;
@@ -132,9 +134,11 @@ SUITE(gsTensorDomainBoundaryIterator_test)
         const boxSide side(3);
         const gsGaussRule<real_t> qr(*dom, 1.0, 1, side.direction());
 
-        // Reference: ids and mapped quadrature nodes of the sweep after one
-        // increment, recorded without copying the iterator.
+        // Reference: ids, side index, adjacent volume id, corners and mapped
+        // quadrature nodes of the sweep after one increment, recorded without
+        // copying the iterator; nRef counts the elements visited.
         std::vector<real_t> ref, got;
+        index_t nRef = 0;
         {
             iter r = dom->beginBdr(side);
             ++r;
@@ -144,7 +148,10 @@ SUITE(gsTensorDomainBoundaryIterator_test)
                 gsMatrix<real_t> nodes;
                 gsVector<real_t> weights;
                 qr.mapTo(lo, up, nodes, weights);
+                ++nRef;
                 ref.push_back(static_cast<real_t>(r.id()));
+                ref.push_back(static_cast<real_t>(r.side().index()));
+                ref.push_back(static_cast<real_t>(r.adjacentVolumeLocalId()));
                 ref.insert(ref.end(), lo.data(), lo.data() + lo.size());
                 ref.insert(ref.end(), up.data(), up.data() + up.size());
                 ref.insert(ref.end(), nodes.data(), nodes.data() + nodes.size());
@@ -180,14 +187,15 @@ SUITE(gsTensorDomainBoundaryIterator_test)
             gsVector<real_t> weights;
             qr.mapTo(lo, up, nodes, weights);
             got.push_back(static_cast<real_t>(c.id()));
+            got.push_back(static_cast<real_t>(c.side().index()));
+            got.push_back(static_cast<real_t>(c.adjacentVolumeLocalId()));
             got.insert(got.end(), lo.data(), lo.data() + lo.size());
             got.insert(got.end(), up.data(), up.data() + up.size());
             got.insert(got.end(), nodes.data(), nodes.data() + nodes.size());
             got.insert(got.end(), weights.data(), weights.data() + weights.size());
         }
-        // Three elements remain, each with 1 id + 2 + 2 corner entries + nodes
-        // and weights, so the record is not empty.
-        CHECK(ref.size() >= 3);
+        // The south side of the 4x2 domain has 4 elements; three remain after one increment.
+        CHECK_EQUAL(3, nRef);
         // Exact by construction: the reference sweep and the copy's walk do
         // identical arithmetic on the same knots: bitwise equality.
         CHECK(ref == got);
