@@ -174,6 +174,8 @@ SUITE(gsThbs_transfer_test)
         // the geometry's bounding box. The deviation is the
         // quasi-interpolation error of the C^1 quadratic geometry in the C^2 cubic
         // space; measured 1.04e-2 against 1e-2 D = 1.41e-2 (D = 1.415).
+        // std::max drops a NaN distance, so the bound below needs finite values.
+        CHECK(v1.allFinite());
         const real_t D = (v0.rowwise().maxCoeff() - v0.rowwise().minCoeff()).norm();
         real_t maxDist = 0.0;
         for (index_t j = 0; j < v0.cols(); ++j)
@@ -278,6 +280,7 @@ SUITE(gsThbs_transfer_test)
         // Bound: pointwise Euclidean deviation below 1e-2 of the diagonal D of
         // the geometry's bounding box; measured 1.04e-2 against
         // 1e-2 D = 1.41e-2 (D = 1.415).
+        CHECK(v1.allFinite());
         const real_t D = (v0.rowwise().maxCoeff() - v0.rowwise().minCoeff()).norm();
         real_t maxDist = 0.0;
         for (index_t j = 0; j < v0.cols(); ++j)
@@ -502,6 +505,7 @@ SUITE(gsThbs_transfer_test)
         // the geometry's bounding box, the bound of the non-rational THB and
         // HB tests (there 1.04e-2 against 1e-2 D = 1.41e-2); measured 1.24e-2
         // here.
+        CHECK(v1.allFinite());
         const real_t D = (v0.rowwise().maxCoeff() - v0.rowwise().minCoeff()).norm();
         real_t maxDist = 0.0;
         for (index_t j = 0; j < v0.cols(); ++j)
