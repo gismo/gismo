@@ -33,6 +33,19 @@ void pybind11_enum_gsBoundaryConditions(py::module &m)
         .value("tangential", trace_type::tangential);
 }
 
+template <typename Side>
+static void addTraceCondition(gsBoundaryConditions<real_t> & self, int p, Side s,
+                              condition_type::type t, trace_type::type tr,
+                              const gsFunctionSet<real_t> * f, short_t unknown,
+                              bool parametric, int comp)
+{
+    // Copies of the conditions can outlive both Python objects.
+    gsFunctionSet<real_t>::Ptr fun;
+    if (f)
+        fun.reset(f->clone().release());
+    self.addCondition(p,boxSide(s),t,tr,fun,unknown,parametric,comp);
+}
+
 void pybind11_init_gsBoundaryConditions(py::module &m)
 {
   using Class = gsBoundaryConditions<real_t>;
@@ -67,9 +80,14 @@ void pybind11_init_gsBoundaryConditions(py::module &m)
         // py::arg("parametric") = false,
         // py::arg("comp") = -1
         )
-    .def("addCondition", static_cast<void (Class::*)(int, boxSide, condition_type::type, trace_type::type, gsFunctionSet<real_t> *, short_t, bool, int)> (&Class::addCondition),
-        "Adds a boundary condition that applies to the part of the field selected by the trace"
-        )
+    .def("addCondition", &addTraceCondition<boundary::side>,
+        "Adds a boundary condition with a trace selector and a copy of the function",
+        py::arg("p"), py::arg("s"), py::arg("t"), py::arg("tr"), py::arg("f"),
+        py::arg("unknown") = 0, py::arg("parametric") = false, py::arg("comp") = -1)
+    .def("addCondition", &addTraceCondition<boxSide>,
+        "Adds a boundary condition with a trace selector and a copy of the function",
+        py::arg("p"), py::arg("s"), py::arg("t"), py::arg("tr"), py::arg("f"),
+        py::arg("unknown") = 0, py::arg("parametric") = false, py::arg("comp") = -1)
       .def("addCornerValue", static_cast<void (Class::*)(boundary::corner, real_t, int, short_t, int)> (&Class::addCornerValue),
                             "Adds a boundary condition"//,
                             // py::arg("p") = 0,

@@ -49,8 +49,8 @@ struct condition_type
 ///
 /// Only spaces that read boundary_condition::trace() honour the selector. The
 /// core consumers (createMapper in gsDofMapperCreator.h, the gsExprAssembler
-/// space setup and gsPoissonAssembler) apply a Dirichlet condition to every
-/// component, whatever its trace.
+/// space setup and gsPoissonAssembler) apply a Dirichlet condition to selected
+/// components, whatever the specified trace.
 ///
 /// @ingroup Pde
 struct trace_type
@@ -308,7 +308,11 @@ struct boundary_condition
 
     /// Checks if \a this is the same as \other apart from the function data.
     /// The patch side, unknown, component and trace are compared.
-    bool isSame(const boundary_condition & other) {return ((other.ps == ps) && (other.unknown() == unknown()) && (other.unkComponent() == unkComponent()) && (other.trace() == trace())) ;}
+    bool isSame(const boundary_condition & other) const
+    {
+        return other.ps == ps && other.unknown() == unknown()
+            && other.unkComponent() == unkComponent() && other.trace() == trace();
+    }
 
     patchSide ps;                ///< Side of a patch for this boundary condition
 
@@ -637,13 +641,21 @@ public:
     cpliterator coupledEnd()
     { return coupled_boundaries.end(); }
 
-
+    /// Appends a labelled condition without checking for duplicates.
     void add(int p, boxSide s, const std::string & label,
              const function_ptr & f_ptr, short_t unknown = 0,
              int comp = -1, bool parametric = false)
     {
-        m_bc[label].push_back(
-                boundary_condition<T>(p, s, f_ptr, label, unknown, comp, parametric) );
+        add(p,s,label,f_ptr,unknown,comp,parametric,trace_type::essential);
+    }
+
+    /// Appends a labelled condition with an explicit trace, retaining shared ownership.
+    void add(int p, boxSide s, const std::string & label, const function_ptr & f_ptr,
+             short_t unknown, int comp, bool parametric, trace_type::type tr)
+    {
+        boundary_condition<T> bc(p,s,f_ptr,label,unknown,comp,parametric);
+        bc.m_trace = tr;
+        m_bc[label].push_back(bc);
     }
 
     void add(int p, boxSide s, const std::string & label,
@@ -695,14 +707,7 @@ public:
                       const function_ptr & f_shptr, short_t unknown = 0,
                       bool parametric = false, int comp = -1)
     {
-        auto bc = boundary_condition<T>(p,s,f_shptr,t,unknown,comp,parametric);
-        // Every condition type can only be applied once
-        const auto & c = m_bc[bc.ctype()];
-        auto it = std::find_if(c.begin(), c.end(), [&bc](const boundary_condition<T> & b){ return bc.isSame(b); });
-        if (it==c.end())
-            m_bc[bc.ctype()].push_back(bc);
-        else // bc of this type is already defined on patch p and side s
-            gsWarn<<"Condition of type "<<bc.ctype()<<" on patch "<<bc.patch()<<" side "<<bc.side()<<" of unknown "<<bc.unknown()<<" with component "<<bc.unkComponent()<<" ignored, because it has already been defined\n";
+        addCondition(p,s,t,trace_type::essential,f_shptr,unknown,parametric,comp);
     }
 
     /** @brief Adds another boundary condition with a trace selector
@@ -734,13 +739,20 @@ public:
                       gsFunctionSet<T> * f, short_t unknown = 0, bool parametric = false,
                       int comp = -1)
     {
-        function_ptr fun = memory::make_shared_not_owned(f);
-        auto bc = boundary_condition<T>(p,s,fun,t,unknown,comp,parametric);
+        addCondition(p,s,t,tr,memory::make_shared_not_owned(f),unknown,parametric,comp);
+    }
+
+    /// Adds a trace condition with shared ownership of the function.
+    void addCondition(int p, boxSide s, condition_type::type t, trace_type::type tr,
+                      const function_ptr & fun, short_t unknown = 0,
+                      bool parametric = false, int comp = -1)
+    {
+        boundary_condition<T> bc(p,s,fun,t,unknown,comp,parametric);
         bc.m_trace = tr;
-        const auto & c = m_bc[bc.ctype()];
+        auto & c = m_bc[bc.ctype()];
         auto it = std::find_if(c.begin(), c.end(), [&bc](const boundary_condition<T> & b){ return bc.isSame(b); });
         if (it==c.end())
-            m_bc[bc.ctype()].push_back(bc);
+            c.push_back(bc);
         else // bc of this type and trace is already defined on patch p and side s
         {
             static const char * const traceNames[] = {"essential", "all", "normal", "tangential"};
@@ -920,7 +932,7 @@ public:
     /**
      * @brief returns the set of all boundary conditions which refer to patch \a np
      * @param[in] np the patch index
-     * @param[out] result the new set of boundary conditions
+     * @param[out] result the new set of boundary conditions with patch index set to 0
      */
     void getConditionsForPatch(const index_t np, gsBoundaryConditions& result) const
     {
@@ -929,13 +941,17 @@ public:
         for(const_iterator it = bc_all.begin(); it!= bc_all.end();it++)
         {
             if((*it).patch()==np)
-                result.add(0,(*it).side(),it->ctype(),(*it).function(),(*it).unknown());
+            {
+                boundary_condition<T> bc = *it;
+                bc.ps.patch = 0;
+                result.m_bc[bc.ctype()].push_back(bc);
+            }
         }
 
         for(const_citerator it = cornerBegin(); it!= cornerEnd();it++)
         {
             if((*it).patch==np)
-                result.addCornerValue( (*it).corner, (*it).value,  0, (*it).unknown);
+                result.addCornerValue(it->corner, it->value, 0, it->unknown, it->component);
         }
     }
 

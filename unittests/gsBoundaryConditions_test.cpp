@@ -376,16 +376,16 @@ SUITE(gsBoundaryConditions_test)
 
     // Property: traces survive a write/read cycle and the "trace" attribute
     // appears in the file. The traces written are the ones assigned below, so
-    // the reference is the input itself. Each condition has its own function
-    // object so that the writer puts them in separate <bc> nodes.
+    // the reference is the input itself. The west and east conditions share
+    // a function, so only their traces keep the XML nodes separate.
     TEST(trace_xml_round_trip)
     {
-        gsFunctionExpr<real_t> g0("0", 2), g1("1", 2), g2("2", 2), g3("3", 2);
+        gsFunctionExpr<real_t> g0("0", 2), g1("1", 2), g3("3", 2);
         gsBoundaryConditions<real_t> bcs;
         bcs.addCondition(0, boundary::west, condition_type::dirichlet,
                          trace_type::normal, &g1);
         bcs.addCondition(0, boundary::east, condition_type::dirichlet,
-                         trace_type::tangential, &g2);
+                         trace_type::tangential, &g1);
         bcs.addCondition(0, boundary::south, condition_type::dirichlet, &g0);
         bcs.addCondition(0, boundary::north, condition_type::neumann,
                          trace_type::all, &g3);
@@ -463,10 +463,9 @@ SUITE(gsBoundaryConditions_test)
         n2c.addCondition(0, boundary::west, condition_type::dirichlet,
                          trace_type::normal, &h);
 
-        // isSame is non-const, so work on copies
-        boundary_condition<real_t> a  = d.dirichletSides()[0];
-        boundary_condition<real_t> n1 = n1c.dirichletSides()[0];
-        boundary_condition<real_t> n2 = n2c.dirichletSides()[0];
+        const auto & a  = d.dirichletSides()[0];
+        const auto & n1 = n1c.dirichletSides()[0];
+        const auto & n2 = n2c.dirichletSides()[0];
         CHECK_EQUAL(trace_type::normal, n1.trace());
         CHECK(a.isSame(a));
         CHECK(!a.isSame(n1));
@@ -478,7 +477,37 @@ SUITE(gsBoundaryConditions_test)
         both.addCondition(0, boundary::west, condition_type::dirichlet, &g);
         both.addCondition(0, boundary::west, condition_type::dirichlet,
                           trace_type::normal, &g);
+        // Repeating either trace with different data keeps the first function.
+        both.addCondition(0, boundary::west, condition_type::dirichlet,
+                          trace_type::essential, &h);
+        both.addCondition(0, boundary::west, condition_type::dirichlet,
+                          trace_type::normal, &h);
         CHECK_EQUAL(2u, both.dirichletSides().size());
+        CHECK(both.dirichletSides().at(0).function().get() == &g);
+        CHECK(both.dirichletSides().at(1).function().get() == &g);
+    }
+
+    // Patch restriction changes only the patch number, even for custom labels.
+    TEST(trace_patch_restriction)
+    {
+        gsFunctionSet<real_t>::Ptr g(new gsFunctionExpr<real_t>("x", 2));
+        gsBoundaryConditions<real_t> bcs, patch;
+        bcs.add(2, boundary::west, "custom", g, 3, 1, true, trace_type::normal);
+        bcs.add(2, boundary::west, "custom", g, 3, 1, true, trace_type::tangential);
+        bcs.add(1, boundary::west, "custom", g);
+        bcs.addCornerValue(boundary::southwest, 0, 2, 3, 1);
+        bcs.getConditionsForPatch(2, patch);
+
+        const auto & sides = patch.container("custom");
+        CHECK_EQUAL(2u, sides.size());
+        CHECK_EQUAL(trace_type::normal, sides.at(0).trace());
+        CHECK_EQUAL(trace_type::tangential, sides.at(1).trace());
+        CHECK_EQUAL(0, sides.at(0).patch());
+        CHECK_EQUAL(3, sides.at(0).unknown());
+        CHECK_EQUAL(1, sides.at(0).unkComponent());
+        CHECK(sides.at(0).parametric());
+        CHECK(sides.at(0).function() == g);
+        CHECK_EQUAL(1, patch.cornerValues().at(0).component);
     }
 
     // Property: the trace overload of addCondition stores the component it is

@@ -204,9 +204,8 @@ public:
           for (std::vector<patchSide>::const_iterator it = boundaries.begin();
                it != boundaries.end(); ++it)
           {
-            result.add(it->patch, it->side(), bctype, function_map[fIndex], uIndex,
-                       cIndex, ispar);
-            (--result.end(bctype))->m_trace = tr;
+              result.add(it->patch, it->side(), bctype, function_map[fIndex], uIndex,
+                         cIndex, ispar, tr);
           }
         }
 
