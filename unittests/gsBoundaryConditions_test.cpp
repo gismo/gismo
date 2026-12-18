@@ -485,6 +485,13 @@ SUITE(gsBoundaryConditions_test)
         CHECK_EQUAL(2u, both.dirichletSides().size());
         CHECK(both.dirichletSides().at(0).function().get() == &g);
         CHECK(both.dirichletSides().at(1).function().get() == &g);
+
+        // The verbose summary distinguishes otherwise identical conditions.
+        std::ostringstream summary;
+        both.print(summary, true);
+        CHECK(summary.str().find("Trace") != std::string::npos);
+        CHECK(summary.str().find("essential") != std::string::npos);
+        CHECK(summary.str().find("normal") != std::string::npos);
     }
 
     // Patch restriction changes only the patch number, even for custom labels.

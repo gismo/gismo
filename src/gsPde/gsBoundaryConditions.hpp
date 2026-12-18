@@ -31,20 +31,7 @@ private:
     gsXml() { }
     typedef gsBoundaryConditions<T> Object;
 
-    /// Returns the name used in the \a trace attribute of a \a bc node for the trace selector \a tr
-    static std::string traceName(trace_type::type tr)
-    {
-        switch (tr)
-        {
-        case trace_type::essential  : return "essential";
-        case trace_type::all        : return "all";
-        case trace_type::normal     : return "normal";
-        case trace_type::tangential : return "tangential";
-        }
-        GISMO_ERROR("Unknown trace selector "<<static_cast<int>(tr));
-    }
-
-    /// Returns the trace selector with the name \a name; any name other than the four of traceName() is refused
+    /// Returns the trace selector for \a name or rejects an unknown name.
     static trace_type::type traceFromName(const std::string & name)
     {
         if (name == "essential")  return trace_type::essential;
@@ -335,9 +322,9 @@ public:
                                 b.unkComponent(), data);
                         bcNode->append_attribute(componentNode);
                         bcNode->append_attribute(unknownNode);
-                        if (bcV->first.second != trace_type::essential)
+                        if (b.trace() != trace_type::essential)
                             bcNode->append_attribute(internal::makeAttribute("trace",
-                                traceName(static_cast<trace_type::type>(bcV->first.second)), data));
+                                trace_type::name(b.trace()), data));
                         first = false;
                     }
                     else

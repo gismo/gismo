@@ -63,7 +63,26 @@ struct trace_type
         normal     = 2, ///< Normal component on the side
         tangential = 3  ///< Tangential components on the side
     };
+
+    /// Returns the trace name used in diagnostics and XML.
+    static const char * name(type tr)
+    {
+        switch (tr)
+        {
+        case essential  : return "essential";
+        case all        : return "all";
+        case normal     : return "normal";
+        case tangential : return "tangential";
+        }
+        GISMO_ERROR("Unknown trace selector "<<static_cast<int>(tr));
+    }
 };
+
+/// Prints the trace selector by name.
+inline std::ostream &operator<<(std::ostream &os, trace_type::type tr)
+{
+    return os << trace_type::name(tr);
+}
 
 // Print (as string) a boundary type
 inline std::ostream &operator<<(std::ostream &os, const condition_type::type& o)
@@ -755,10 +774,8 @@ public:
             c.push_back(bc);
         else // bc of this type and trace is already defined on patch p and side s
         {
-            static const char * const traceNames[] = {"essential", "all", "normal", "tangential"};
-            const unsigned traceId = static_cast<unsigned>(bc.trace());
             gsWarn<<"Condition of type "<<bc.ctype()<<" on patch "<<bc.patch()<<" side "<<bc.side()<<" of unknown "<<bc.unknown()
-                  <<" with component "<<bc.unkComponent()<<" and trace "<<(traceId < 4 ? traceNames[traceId] : "unknown")
+                  <<" with component "<<bc.unkComponent()<<" and trace "<<bc.trace()
                   <<" ignored, because it has already been defined\n";
         }
     }
@@ -852,8 +869,8 @@ public:
       if (verbose) {
         os << "*\n* Summary\n*\n* " << std::right << std::setw(15) << "Type"
            << std::setw(8) << "Patch" << std::setw(7) << "Side" << std::setw(9)
-           << "Unknown" << std::setw(13) << "Components" << std::setw(11)
-           << "Function" << std::endl;
+           << "Unknown" << std::setw(13) << "Components" << std::setw(13)
+           << "Trace" << std::setw(11) << "Function" << std::endl;
         for (auto a = beginAll(); a != endAll(); a++) {
           for (const auto &element : a->second) {
             os << "* " << std::right << std::setw(15) << element.ctype()
@@ -866,6 +883,7 @@ public:
             } else {
               os << std::setw(13) << (element.unkComponent());
             }
+            os << std::setw(13) << element.trace();
             if (element.function()) {
               os << "   " << *element.function();
             } else {
