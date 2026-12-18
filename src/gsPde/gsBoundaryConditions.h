@@ -43,6 +43,47 @@ struct condition_type
 
 };
 
+/// @brief Specifies which part of the field a boundary condition applies to
+///
+/// The trace selector is orthogonal to condition_type::type.
+///
+/// Only spaces that read boundary_condition::trace() honour the selector. The
+/// core consumers (createMapper in gsDofMapperCreator.h, the gsExprAssembler
+/// space setup and gsPoissonAssembler) apply a Dirichlet condition to selected
+/// components, whatever the specified trace.
+///
+/// @ingroup Pde
+struct trace_type
+{
+    /// Specifies the part of the field a boundary condition applies to
+    enum type
+    {
+        essential  = 0, ///< Essential trace of the space the condition is applied to; for an H1 (identity) space this equals \a all
+        all        = 1, ///< Every component
+        normal     = 2, ///< Normal component on the side
+        tangential = 3  ///< Tangential components on the side
+    };
+
+    /// Returns the trace name used in diagnostics and XML.
+    static const char * name(type tr)
+    {
+        switch (tr)
+        {
+        case essential  : return "essential";
+        case all        : return "all";
+        case normal     : return "normal";
+        case tangential : return "tangential";
+        }
+        GISMO_ERROR("Unknown trace selector "<<static_cast<int>(tr));
+    }
+};
+
+/// Prints the trace selector by name.
+inline std::ostream &operator<<(std::ostream &os, trace_type::type tr)
+{
+    return os << trace_type::name(tr);
+}
+
 // Print (as string) a boundary type
 inline std::ostream &operator<<(std::ostream &os, const condition_type::type& o)
 {
@@ -278,8 +319,19 @@ struct boundary_condition
     /// is defined in parametric coordinates
     bool    parametric()  const { return m_parametric; }
 
+    /// Returns the part of the field (trace selector) this boundary condition applies to
+    trace_type::type trace() const
+    {
+        return m_trace;
+    }
+
     /// Checks if \a this is the same as \other apart from the function data.
-    bool isSame(const boundary_condition & other) {return ((other.ps == ps) && (other.unknown() == unknown()) && (other.unkComponent() == unkComponent())) ;}
+    /// The patch side, unknown, component and trace are compared.
+    bool isSame(const boundary_condition & other) const
+    {
+        return other.ps == ps && other.unknown() == unknown()
+            && other.unkComponent() == unkComponent() && other.trace() == trace();
+    }
 
     patchSide ps;                ///< Side of a patch for this boundary condition
 
@@ -296,6 +348,8 @@ struct boundary_condition
     short_t m_unkcomp;               ///< Component of unknown to which this boundary condition refers to
 
     bool m_parametric;
+
+    trace_type::type m_trace = trace_type::essential; ///< Part of the field the condition applies to
 };
 
 /**
@@ -606,13 +660,21 @@ public:
     cpliterator coupledEnd()
     { return coupled_boundaries.end(); }
 
-
+    /// Appends a labelled condition without checking for duplicates.
     void add(int p, boxSide s, const std::string & label,
              const function_ptr & f_ptr, short_t unknown = 0,
              int comp = -1, bool parametric = false)
     {
-        m_bc[label].push_back(
-                boundary_condition<T>(p, s, f_ptr, label, unknown, comp, parametric) );
+        add(p,s,label,f_ptr,unknown,comp,parametric,trace_type::essential);
+    }
+
+    /// Appends a labelled condition with an explicit trace, retaining shared ownership.
+    void add(int p, boxSide s, const std::string & label, const function_ptr & f_ptr,
+             short_t unknown, int comp, bool parametric, trace_type::type tr)
+    {
+        boundary_condition<T> bc(p,s,f_ptr,label,unknown,comp,parametric);
+        bc.m_trace = tr;
+        m_bc[label].push_back(bc);
     }
 
     void add(int p, boxSide s, const std::string & label,
@@ -664,14 +726,58 @@ public:
                       const function_ptr & f_shptr, short_t unknown = 0,
                       bool parametric = false, int comp = -1)
     {
-        auto bc = boundary_condition<T>(p,s,f_shptr,t,unknown,comp,parametric);
-        // Every condition type can only be applied once
-        const auto & c = m_bc[bc.ctype()];
+        addCondition(p,s,t,trace_type::essential,f_shptr,unknown,parametric,comp);
+    }
+
+    /** @brief Adds another boundary condition with a trace selector
+     *
+     * Creates an object of type boundary_condition and adds it to
+     * the list of corresponding boundary conditions. A condition is
+     * a duplicate only if patch, side, unknown, component and trace
+     * all agree.
+     *
+     * @param p Index of the patch
+     * @param s Side of the patch
+     * @param t Type of boundary condition (see condition_type::type)
+     * @param tr Part of the field the condition applies to, see
+     * trace_type::type (essential trace, all components, normal or
+     * tangential part)
+     * @param f Function defining the boundary condition
+     * @param unknown Specifies which unknown variable the boundary condition
+     * refers to
+     * @param parametric True if the function data for this boundary condition
+     * is defined in parametric coordinates.
+     * @param comp Cartesian component of an identity space the condition
+     * applies to; -1 means all components.
+     *
+     * A trace other than essential or all selects a part of a vector
+     * field; whether a component makes sense together with it is decided
+     * by the space that consumes the condition.
+     */
+    void addCondition(int p, boxSide s, condition_type::type t, trace_type::type tr,
+                      gsFunctionSet<T> * f, short_t unknown = 0, bool parametric = false,
+                      int comp = -1)
+    {
+        addCondition(p,s,t,tr,memory::make_shared_not_owned(f),unknown,parametric,comp);
+    }
+
+    /// Adds a trace condition with shared ownership of the function.
+    void addCondition(int p, boxSide s, condition_type::type t, trace_type::type tr,
+                      const function_ptr & fun, short_t unknown = 0,
+                      bool parametric = false, int comp = -1)
+    {
+        boundary_condition<T> bc(p,s,fun,t,unknown,comp,parametric);
+        bc.m_trace = tr;
+        auto & c = m_bc[bc.ctype()];
         auto it = std::find_if(c.begin(), c.end(), [&bc](const boundary_condition<T> & b){ return bc.isSame(b); });
         if (it==c.end())
-            m_bc[bc.ctype()].push_back(bc);
-        else // bc of this type is already defined on patch p and side s
-            gsWarn<<"Condition of type "<<bc.ctype()<<" on patch "<<bc.patch()<<" side "<<bc.side()<<" of unknown "<<bc.unknown()<<" with component "<<bc.unkComponent()<<" ignored, because it has already been defined\n";
+            c.push_back(bc);
+        else // bc of this type and trace is already defined on patch p and side s
+        {
+            gsWarn<<"Condition of type "<<bc.ctype()<<" on patch "<<bc.patch()<<" side "<<bc.side()<<" of unknown "<<bc.unknown()
+                  <<" with component "<<bc.unkComponent()<<" and trace "<<bc.trace()
+                  <<" ignored, because it has already been defined\n";
+        }
     }
 
     void addCondition(int p, boxSide s, condition_type::type t,
@@ -763,8 +869,8 @@ public:
       if (verbose) {
         os << "*\n* Summary\n*\n* " << std::right << std::setw(15) << "Type"
            << std::setw(8) << "Patch" << std::setw(7) << "Side" << std::setw(9)
-           << "Unknown" << std::setw(13) << "Components" << std::setw(11)
-           << "Function" << std::endl;
+           << "Unknown" << std::setw(13) << "Components" << std::setw(13)
+           << "Trace" << std::setw(11) << "Function" << std::endl;
         for (auto a = beginAll(); a != endAll(); a++) {
           for (const auto &element : a->second) {
             os << "* " << std::right << std::setw(15) << element.ctype()
@@ -777,6 +883,7 @@ public:
             } else {
               os << std::setw(13) << (element.unkComponent());
             }
+            os << std::setw(13) << element.trace();
             if (element.function()) {
               os << "   " << *element.function();
             } else {
@@ -843,7 +950,7 @@ public:
     /**
      * @brief returns the set of all boundary conditions which refer to patch \a np
      * @param[in] np the patch index
-     * @param[out] result the new set of boundary conditions
+     * @param[out] result the new set of boundary conditions with patch index set to 0
      */
     void getConditionsForPatch(const index_t np, gsBoundaryConditions& result) const
     {
@@ -852,13 +959,17 @@ public:
         for(const_iterator it = bc_all.begin(); it!= bc_all.end();it++)
         {
             if((*it).patch()==np)
-                result.add(0,(*it).side(),it->ctype(),(*it).function(),(*it).unknown());
+            {
+                boundary_condition<T> bc = *it;
+                bc.ps.patch = 0;
+                result.m_bc[bc.ctype()].push_back(bc);
+            }
         }
 
         for(const_citerator it = cornerBegin(); it!= cornerEnd();it++)
         {
             if((*it).patch==np)
-                result.addCornerValue( (*it).corner, (*it).value,  0, (*it).unknown);
+                result.addCornerValue(it->corner, it->value, 0, it->unknown, it->component);
         }
     }
 

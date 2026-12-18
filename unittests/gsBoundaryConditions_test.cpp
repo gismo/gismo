@@ -15,6 +15,7 @@
 #include "gismo_unittest.h"
 #include <typeinfo>
 #include <memory>
+#include <gsAssembler/gsDofMapperCreator.h>
 
 std::string getBoxSideExpectedString(std::string string, int index)
 {
@@ -330,6 +331,288 @@ SUITE(gsBoundaryConditions_test)
         gsBoundaryConditions_saveToFile(path2, sut);
         gsBoundaryConditions<real_t> sut2 = gsBoundaryConditions_loadFromFile(path2);
         checkGsBoundaryCondition(sut2);
+    }
+
+    // Property: a condition built without a trace selector selects the
+    // essential trace. Expected values come from the declaration of
+    // trace_type (essential = 0), not from running the code.
+    TEST(trace_default_is_essential)
+    {
+        CHECK_EQUAL(0, trace_type::essential);
+
+        // Direct construction with the (patch, side, function, type, unknown, parametric) constructor
+        gsFunctionExpr<real_t> g("0", 2);
+        boundary_condition<real_t>::function_ptr fp =
+            memory::make_shared_not_owned(&g);
+        boundary_condition<real_t> bc(0, boundary::west, fp,
+                                      condition_type::dirichlet, 0, false);
+        CHECK_EQUAL(trace_type::essential, bc.trace());
+
+        // Conditions added through the overload that has no trace argument
+        gsBoundaryConditions<real_t> bcs;
+        bcs.addCondition(0, boundary::west, condition_type::dirichlet, &g);
+        bcs.addCondition(0, boundary::east, condition_type::neumann, &g);
+        CHECK_EQUAL(1u, bcs.dirichletSides().size());
+        CHECK_EQUAL(1u, bcs.neumannSides().size());
+        CHECK_EQUAL(trace_type::essential, bcs.dirichletSides()[0].trace());
+        CHECK_EQUAL(trace_type::essential, bcs.neumannSides()[0].trace());
+    }
+
+    // Property: a data file that predates the trace selector (no "trace"
+    // attribute on any <bc>) reads as essential everywhere. bc.xml holds 6
+    // Dirichlet and 2 Neumann conditions (see checkGsBoundaryCondition); the
+    // count check makes sure the loop below is not vacuous.
+    TEST(trace_xml_missing_attribute_reads_essential)
+    {
+        std::string path = gsFileManager::findInDataDir("gsBoundaryConditions/bc.xml");
+        gsBoundaryConditions<real_t> bcs = gsBoundaryConditions_loadFromFile(path);
+        CHECK_EQUAL(6u, bcs.dirichletSides().size());
+        CHECK_EQUAL(2u, bcs.neumannSides().size());
+        for (size_t i = 0; i < bcs.dirichletSides().size(); ++i)
+            CHECK_EQUAL(trace_type::essential, bcs.dirichletSides()[i].trace());
+        for (size_t i = 0; i < bcs.neumannSides().size(); ++i)
+            CHECK_EQUAL(trace_type::essential, bcs.neumannSides()[i].trace());
+    }
+
+    // Property: traces survive a write/read cycle and the "trace" attribute
+    // appears in the file. The traces written are the ones assigned below, so
+    // the reference is the input itself. The west and east conditions share
+    // a function, so only their traces keep the XML nodes separate.
+    TEST(trace_xml_round_trip)
+    {
+        gsFunctionExpr<real_t> g0("0", 2), g1("1", 2), g3("3", 2);
+        gsBoundaryConditions<real_t> bcs;
+        bcs.addCondition(0, boundary::west, condition_type::dirichlet,
+                         trace_type::normal, &g1);
+        bcs.addCondition(0, boundary::east, condition_type::dirichlet,
+                         trace_type::tangential, &g1);
+        bcs.addCondition(0, boundary::south, condition_type::dirichlet, &g0);
+        bcs.addCondition(0, boundary::north, condition_type::neumann,
+                         trace_type::all, &g3);
+
+        const std::string path = gsFileManager::getTempPath() + "/bc_trace.xml";
+        gsBoundaryConditions_saveToFile(path, bcs);
+
+        // Text of the dumped file: a non-essential trace must be written out
+        std::ifstream in(path.c_str());
+        std::stringstream ss;
+        ss << in.rdbuf();
+        CHECK(std::string::npos != ss.str().find("trace="));
+
+        gsBoundaryConditions<real_t> back = gsBoundaryConditions_loadFromFile(path);
+        CHECK_EQUAL(3u, back.dirichletSides().size());
+        CHECK_EQUAL(1u, back.neumannSides().size());
+
+        // Expected (side, trace) pairs are the ones assigned above; the first
+        // three are Dirichlet, the last is Neumann. The trace is looked up by
+        // patch and side because the container order is not part of the contract.
+        const boxSide sides[4] = { boundary::west, boundary::east,
+                                   boundary::south, boundary::north };
+        const int expected[4] = { trace_type::normal, trace_type::tangential,
+                                  trace_type::essential, trace_type::all };
+        for (index_t k = 0; k < 4; ++k)
+        {
+            const gsBoundaryConditions<real_t>::bcContainer & list =
+                (k < 3 ? back.dirichletSides() : back.neumannSides());
+            int found = -1;
+            for (auto it = list.begin(); it != list.end(); ++it)
+                if (it->patch() == 0 && it->side() == sides[k])
+                    found = static_cast<int>(it->trace());
+            CHECK_EQUAL(expected[k], found);
+        }
+    }
+
+    // Property: a set with only default traces writes no "trace" attribute
+    // (files stay readable by older versions) and reads back as essential.
+    // The set is built both through the old overload and through the new one
+    // with trace_type::essential, which must be indistinguishable.
+    TEST(trace_xml_default_not_written)
+    {
+        gsFunctionExpr<real_t> g0("0", 2), g1("1", 2);
+        gsBoundaryConditions<real_t> bcs;
+        bcs.addCondition(0, boundary::west, condition_type::dirichlet, &g0);
+        bcs.addCondition(0, boundary::east, condition_type::dirichlet,
+                         trace_type::essential, &g1);
+        CHECK_EQUAL(2u, bcs.dirichletSides().size());
+
+        const std::string path = gsFileManager::getTempPath() + "/bc_trace_default.xml";
+        gsBoundaryConditions_saveToFile(path, bcs);
+        std::ifstream in(path.c_str());
+        std::stringstream ss;
+        ss << in.rdbuf();
+        CHECK(!ss.str().empty());
+        CHECK(std::string::npos == ss.str().find("trace="));
+
+        gsBoundaryConditions<real_t> back = gsBoundaryConditions_loadFromFile(path);
+        CHECK_EQUAL(2u, back.dirichletSides().size());
+        for (size_t i = 0; i < back.dirichletSides().size(); ++i)
+            CHECK_EQUAL(trace_type::essential, back.dirichletSides()[i].trace());
+    }
+
+    // Property: isSame distinguishes conditions that differ only in the
+    // trace, and still identifies conditions with equal traces. Expected
+    // truth values follow from the definition (same patch side, unknown,
+    // component and trace) and from the duplicate rule of addCondition.
+    TEST(trace_isSame)
+    {
+        gsFunctionExpr<real_t> g("0", 2), h("1", 2);
+        gsBoundaryConditions<real_t> d, n1c, n2c;
+        d  .addCondition(0, boundary::west, condition_type::dirichlet, &g);
+        n1c.addCondition(0, boundary::west, condition_type::dirichlet,
+                         trace_type::normal, &g);
+        n2c.addCondition(0, boundary::west, condition_type::dirichlet,
+                         trace_type::normal, &h);
+
+        const auto & a  = d.dirichletSides()[0];
+        const auto & n1 = n1c.dirichletSides()[0];
+        const auto & n2 = n2c.dirichletSides()[0];
+        CHECK_EQUAL(trace_type::normal, n1.trace());
+        CHECK(a.isSame(a));
+        CHECK(!a.isSame(n1));
+        CHECK(!n1.isSame(a));
+        CHECK(n1.isSame(n2));
+
+        // Default and normal condition on the same side are both kept
+        gsBoundaryConditions<real_t> both;
+        both.addCondition(0, boundary::west, condition_type::dirichlet, &g);
+        both.addCondition(0, boundary::west, condition_type::dirichlet,
+                          trace_type::normal, &g);
+        // Repeating either trace with different data keeps the first function.
+        both.addCondition(0, boundary::west, condition_type::dirichlet,
+                          trace_type::essential, &h);
+        both.addCondition(0, boundary::west, condition_type::dirichlet,
+                          trace_type::normal, &h);
+        CHECK_EQUAL(2u, both.dirichletSides().size());
+        CHECK(both.dirichletSides().at(0).function().get() == &g);
+        CHECK(both.dirichletSides().at(1).function().get() == &g);
+
+        // The verbose summary distinguishes otherwise identical conditions.
+        std::ostringstream summary;
+        both.print(summary, true);
+        CHECK(summary.str().find("Trace") != std::string::npos);
+        CHECK(summary.str().find("essential") != std::string::npos);
+        CHECK(summary.str().find("normal") != std::string::npos);
+    }
+
+    // Patch restriction changes only the patch number, even for custom labels.
+    TEST(trace_patch_restriction)
+    {
+        gsFunctionSet<real_t>::Ptr g(new gsFunctionExpr<real_t>("x", 2));
+        gsBoundaryConditions<real_t> bcs, patch;
+        bcs.add(2, boundary::west, "custom", g, 3, 1, true, trace_type::normal);
+        bcs.add(2, boundary::west, "custom", g, 3, 1, true, trace_type::tangential);
+        bcs.add(1, boundary::west, "custom", g);
+        bcs.addCornerValue(boundary::southwest, 0, 2, 3, 1);
+        bcs.getConditionsForPatch(2, patch);
+
+        const auto & sides = patch.container("custom");
+        CHECK_EQUAL(2u, sides.size());
+        CHECK_EQUAL(trace_type::normal, sides.at(0).trace());
+        CHECK_EQUAL(trace_type::tangential, sides.at(1).trace());
+        CHECK_EQUAL(0, sides.at(0).patch());
+        CHECK_EQUAL(3, sides.at(0).unknown());
+        CHECK_EQUAL(1, sides.at(0).unkComponent());
+        CHECK(sides.at(0).parametric());
+        CHECK(sides.at(0).function() == g);
+        CHECK_EQUAL(1, patch.cornerValues().at(0).component);
+    }
+
+    // Property: the trace overload of addCondition stores the component it is
+    // given (unknown 0, not parametric, component 1) together with the trace,
+    // and keeps -1 (all components) when no component is passed.
+    TEST(trace_with_component)
+    {
+        gsFunctionExpr<real_t> g("0", 2);
+        gsBoundaryConditions<real_t> bcs;
+        bcs.addCondition(0, boundary::west, condition_type::dirichlet,
+                         trace_type::normal, &g, 0, false, 1);
+        bcs.addCondition(0, boundary::east, condition_type::dirichlet,
+                         trace_type::normal, &g);
+        CHECK_EQUAL(2u, bcs.dirichletSides().size());
+        CHECK_EQUAL(trace_type::normal, bcs.dirichletSides()[0].trace());
+        CHECK_EQUAL(1, bcs.dirichletSides()[0].unkComponent());
+        CHECK_EQUAL(trace_type::normal, bcs.dirichletSides()[1].trace());
+        CHECK_EQUAL(-1, bcs.dirichletSides()[1].unkComponent());
+    }
+
+    // Property: the trace is inert for dof numbering and Dirichlet data. Two
+    // condition sets that differ only in the traces (A without, B with
+    // trace_type::normal / tangential on the same sides, function and
+    // unknown) must give the same mapper in createMapper, in the expression
+    // assembler space (mapper and interpolated Dirichlet values) and in
+    // gsPoissonAssembler. The reference is always the set without traces.
+    TEST(trace_inert)
+    {
+        // Two unit-square patches, degree 2, 2 knots inserted per span (3x3
+        // elements, 5x5 functions per patch): small, with boundary dofs on every side.
+        gsMultiPatch<real_t> mp = gsNurbsCreator<real_t>::BSplineSquareGrid(2, 1, 1.0);
+        gsMultiBasis<real_t> mb(mp);
+        mb.degreeElevate(1);
+        mb.uniformRefine(2);
+
+        // Dirichlet data g on (patch 0, west) and (patch 1, east)
+        gsFunctionExpr<real_t> g("x*y", 2), rhs("1", 2);
+        gsBoundaryConditions<real_t> A, B;
+        A.addCondition(0, boundary::west, condition_type::dirichlet, &g);
+        A.addCondition(1, boundary::east, condition_type::dirichlet, &g);
+        B.addCondition(0, boundary::west, condition_type::dirichlet,
+                       trace_type::normal, &g);
+        B.addCondition(1, boundary::east, condition_type::dirichlet,
+                       trace_type::tangential, &g);
+        A.setGeoMap(mp);
+        B.setGeoMap(mp);
+
+        // Guards against a vacuous comparison: B really carries traces
+        CHECK_EQUAL(2u, B.dirichletSides().size());
+        for (size_t i = 0; i < B.dirichletSides().size(); ++i)
+            CHECK(trace_type::essential != B.dirichletSides()[i].trace());
+
+        // createMapper
+        gsDofMapper cA = createMapper(mb, A, 1, 0, true, true);
+        gsDofMapper cB = createMapper(mb, B, 1, 0, true, true);
+        CHECK(cA.boundarySize() > 0);
+        CHECK_EQUAL(cA.size(), cB.size());
+        CHECK_EQUAL(cA.freeSize(), cB.freeSize());
+        CHECK_EQUAL(cA.boundarySize(), cB.boundarySize());
+        CHECK(cA.asVector(0) == cB.asVector(0));
+
+        // Expression-assembler space
+        gsExprAssembler<real_t> eaA(1,1), eaB(1,1);
+        eaA.setIntegrationElements(mb);
+        eaB.setIntegrationElements(mb);
+        auto uA = eaA.getSpace(mb);
+        auto uB = eaB.getSpace(mb);
+        uA.setup(A, dirichlet::interpolation, 0);
+        uB.setup(B, dirichlet::interpolation, 0);
+        CHECK(uA.mapper().boundarySize() > 0);
+        CHECK_EQUAL(uA.mapper().size(), uB.mapper().size());
+        CHECK_EQUAL(uA.mapper().freeSize(), uB.mapper().freeSize());
+        CHECK_EQUAL(uA.mapper().boundarySize(), uB.mapper().boundarySize());
+        CHECK(uA.mapper().asVector(0) == uB.mapper().asVector(0));
+
+        // x*y is not identically zero on the Dirichlet sides, so the
+        // interpolated values are non-trivial; they must agree exactly since
+        // the same data goes through the same code path.
+        const gsMatrix<real_t> & fA = uA.fixedPart();
+        const gsMatrix<real_t> & fB = uB.fixedPart();
+        CHECK_EQUAL(fA.rows(), fB.rows());
+        CHECK_EQUAL(fA.cols(), fB.cols());
+        CHECK(fA.rows() > 0);
+        CHECK(fA.cwiseAbs().maxCoeff() > 0);
+        if (fA.rows() == fB.rows() && fA.cols() == fB.cols())
+            CHECK(fA == fB);
+
+        // gsPoissonAssembler: same number of dofs and same mapper
+        gsPoissonAssembler<real_t> pA(mp, mb, A, rhs);
+        gsPoissonAssembler<real_t> pB(mp, mb, B, rhs);
+        CHECK_EQUAL(pA.numDofs(), pB.numDofs());
+        const gsDofMapper & mA = pA.system().colMapper(0);
+        const gsDofMapper & mB = pB.system().colMapper(0);
+        CHECK(mA.boundarySize() > 0);
+        CHECK_EQUAL(mA.size(), mB.size());
+        CHECK_EQUAL(mA.freeSize(), mB.freeSize());
+        CHECK_EQUAL(mA.boundarySize(), mB.boundarySize());
+        CHECK(mA.asVector(0) == mB.asVector(0));
     }
 
 }
