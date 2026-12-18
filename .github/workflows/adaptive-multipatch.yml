@@ -1,0 +1,45 @@
+name: Adaptive multipatch
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/adaptive-multipatch.yml'
+      - 'optional/gsAdaptiveMultiPatch/**'
+      - 'src/gsDomain/**'
+  push:
+    branches: [dev]
+    paths:
+      - '.github/workflows/adaptive-multipatch.yml'
+      - 'optional/gsAdaptiveMultiPatch/**'
+      - 'src/gsDomain/**'
+
+permissions:
+  contents: read
+
+jobs:
+  module-tests:
+    name: Module tests on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v6
+      - name: Configure with gsAdaptiveMultiPatch enabled
+        run: >-
+          cmake -S . -B build
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_CXX_STANDARD=14
+          -DGISMO_OPTIONAL=gsAdaptiveMultiPatch
+          -DGISMO_BUILD_EXAMPLES=ON
+          -DGISMO_BUILD_UNITTESTS=ON
+          -DNOSNIPPETS=ON
+      - name: Build module tests and examples
+        run: >-
+          cmake --build build --config Release --parallel 2
+          --target unittests rh_poisson_example rh_refinement_example
+      - name: Run module tests and examples
+        run: >-
+          ctest --test-dir build -C Release --output-on-failure --no-tests=error
+          -R "^(unit_gsAdaptiveMultiPatchBuilder_test|rh_poisson_example|rh_refinement_example|rh_refinement_sphere_surface)$"
