@@ -124,9 +124,38 @@ public:
 
 public:
 
+    /// Elevates the degree by \a i in direction \a dir (all directions
+    /// if \a dir = -1). The geometry is reproduced exactly, because the
+    /// elevated space contains the old one. The coefficients come from the
+    /// hierarchical quasi-interpolant (Speleers & Manni, Numer. Math. 132
+    /// (2016) 155-184) for THB bases; HB bases use the level-by-level scheme
+    /// of gsQuasiInterpolate::levelwiseHB_impl. Cost O(n (p+1)^{3d}) for n
+    /// functions of the elevated degree p: per function a (p+1)^d local
+    /// evaluation and a dense LU solve. The operator is local; for HB the
+    /// levels are processed in sequence.
+    void degreeElevate(short_t const i = 1, short_t const dir = -1) override;
+
+    /// Reduces the degree by \a i in direction \a dir (all directions
+    /// if \a dir = -1). The result is the quasi-interpolant of the
+    /// geometry in the lower-degree space, an approximation.
+    void degreeReduce(short_t const i = 1, short_t const dir = -1) override;
+
+    /// Increases the degree by \a i in direction \a dir (all directions
+    /// if \a dir = -1), raising the smoothness with it. Because of the
+    /// raised smoothness the new space in general does not contain the old
+    /// geometry, so the result is a quasi-interpolant of it; it is exact
+    /// only when the geometry already has the higher smoothness.
+    void degreeIncrease(short_t const i = 1, short_t const dir = -1) override;
+
+    /// Decreases the degree by \a i in direction \a dir (all directions
+    /// if \a dir = -1). The result is the quasi-interpolant of the
+    /// geometry in the lower-degree space, an approximation.
+    void degreeDecrease(short_t const i = 1, short_t const dir = -1) override;
+
     /// Constructs an isoparametric slice of this THBSpline by fixing
     /// \a par in direction \a dir_fixed. The resulting THBSpline has
-    /// one less dimension and is given back in \a result.
+    /// one less dimension and is given back in \a result. For d>1 the
+    /// slice is the quasi-interpolant of the restricted geometry.
     void slice(index_t dir_fixed,T par,BoundaryGeometryType & result) const;
 
 }; // class gsTHBSpline

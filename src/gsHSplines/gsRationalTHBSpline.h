@@ -115,6 +115,44 @@ public:
 // Additional members
 // ***********************************************
 
+    /// Elevates the degree by \a i in direction \a dir (all directions
+    /// if \a dir = -1). The weights are transferred by the gsTHBSpline
+    /// degree override; the coefficients are the rational hierarchical
+    /// quasi-interpolant of the geometry. The geometry is reproduced
+    /// exactly, because the elevated space contains f*W (Speleers & Manni,
+    /// Numer. Math. 132 (2016) 155-184).
+    /// Cost O(n (p+1)^{3d}) for n functions of the elevated degree p, for the
+    /// weights and again for the coefficients: per function a (p+1)^d local
+    /// evaluation and a dense LU solve. The operator is local.
+    void degreeElevate(short_t const i = 1, short_t const dir = -1) override;
+
+    /// Reduces the degree by \a i in direction \a dir (all directions
+    /// if \a dir = -1). The weights are transferred by the gsTHBSpline
+    /// degree override. The result is the quasi-interpolant onto the
+    /// lower-degree space, exact only when the geometry lies in it.
+    /// The weights are quasi-interpolated as well and, since this transfer is
+    /// in general not exact, may lose positivity.
+    void degreeReduce(short_t const i = 1, short_t const dir = -1) override;
+
+    /// Increases the degree by \a i in direction \a dir (all directions
+    /// if \a dir = -1), raising the smoothness with it. The weights are
+    /// transferred by the gsTHBSpline degree override. Because of the raised
+    /// smoothness the increased space in general does not contain the
+    /// geometry, so the result is in general a quasi-interpolant of it; it is
+    /// exact when the weight function W and the numerator f*W (f the geometry
+    /// map) already lie in the increased space.
+    /// The weights are quasi-interpolated as well and, since this transfer is
+    /// in general not exact, may lose positivity.
+    void degreeIncrease(short_t const i = 1, short_t const dir = -1) override;
+
+    /// Decreases the degree by \a i in direction \a dir (all directions
+    /// if \a dir = -1). The weights are transferred by the gsTHBSpline
+    /// degree override. The result is the quasi-interpolant onto the
+    /// lower-degree space, exact only when the geometry lies in it.
+    /// The weights are quasi-interpolated as well and, since this transfer is
+    /// in general not exact, may lose positivity.
+    void degreeDecrease(short_t const i = 1, short_t const dir = -1) override;
+
     // /// Inserts knot \a knot at direction \a dir, \a i times
     // void insertKnot( T knot, int dir, int i = 1)
     // {
@@ -178,3 +216,7 @@ protected:
 
 
 } // namespace gismo
+
+#ifndef GISMO_BUILD_LIB
+#include GISMO_HPP_HEADER(gsRationalTHBSpline.hpp)
+#endif

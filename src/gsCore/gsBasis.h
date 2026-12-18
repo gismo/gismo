@@ -932,6 +932,18 @@ public:
 
     /// @brief Applies interpolation given the parameter values \a pts
     /// and values \a vals.
+    ///
+    /// The collocation system is solved with BiCGSTAB-ILUT. If it does not
+    /// converge, a warning is printed and the (possibly inaccurate)
+    /// interpolant is still returned.
+    ///
+    /// An error is raised if a coordinate of \a pts is NaN or infinite.
+    /// Coincident sites make the collocation matrix singular and are not
+    /// detected. The anchors of a hierarchical basis can coincide across
+    /// levels; use gsQuasiInterpolate for such bases.
+    ///
+    /// @param vals values at the sites, one column per site
+    /// @param pts  sites, one column per site and dim() rows
     memory::unique_ptr<gsGeometry<T> > interpolateData(gsMatrix<T> const& vals,
                                     gsMatrix<T> const& pts ) const;
 

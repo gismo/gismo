@@ -247,6 +247,8 @@ memory::unique_ptr<gsGeometry<T> > gsBasis<T>::interpolateData( gsMatrix<T> cons
                   <<") as the basis functions ("<<this->size()<<")." );
     GISMO_ENSURE (this->size() == vals.cols(), "Expecting as many values ("<<vals.cols()
                   <<") as the number of points ("<<this->size()<<")." );
+    GISMO_ENSURE (pts.allFinite(), "interpolateData: the interpolation sites contain"
+                  " a NaN or infinite coordinate.");
 
     gsSparseMatrix<T>  Cmat = collocationMatrix(pts);
     gsMatrix<T> x ( this->size(), vals.rows());
@@ -258,6 +260,11 @@ memory::unique_ptr<gsGeometry<T> > gsBasis<T>::interpolateData( gsMatrix<T> cons
 
     // Solves for many right hand side  columns
     x =  solver.solve( vals.transpose() );
+
+    if ( solver.info() != gsEigen::Success )
+        gsWarn << "interpolateData: the collocation solve did not converge ("
+               << solver.iterations() << " iterations, error " << solver.error()
+               << "); the interpolant may be inaccurate.\n";
 
     // gsDebug <<"gs Interpolate error : " << solver.error() << std::"\n";
     // gsDebug <<"gs Interpolate iters : " << solver.iterations() << std::"\n";

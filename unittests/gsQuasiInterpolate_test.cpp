@@ -171,10 +171,11 @@ SUITE(gsQuasiInterpolate_test)
 
     // Taylor QI is defined for tensor B-spline bases only: the bulk and the
     // per-index localTaylor on a THB basis and the 1-D Taylor wrapper on a 2-D
-    // basis must throw. localIntpl and localL2 do not support non-truncated
-    // hierarchical (HB) bases and must throw; that guard is a type check, so
-    // the HB basis is unrefined. Nothing is evaluated (every call throws
-    // first), so there is no numerical expectation or tolerance.
+    // basis must throw. The per-index localIntpl and localL2 on a non-truncated
+    // hierarchical (HB) basis must throw too (a coefficient needs all coarser
+    // levels); that guard is a type check, so the HB basis is unrefined.
+    // Nothing is evaluated (every call throws first), so there is no numerical
+    // expectation or tolerance.
     TEST(rejects_unsupported)
     {
         // A THB basis refined in [0,1/2]^2, the data x*y and the Taylor order r = 2.
@@ -197,8 +198,92 @@ SUITE(gsQuasiInterpolate_test)
 
         // Non-truncated hierarchical basis, unrefined (the guard is a type check).
         gsHBSplineBasis<2,real_t> hb(tb);
-        // Local interpolation and local L2 QI on the HB basis.
-        CHECK_THROW(gsQuasiInterpolate<real_t>::localIntpl(hb, f, coefs), std::runtime_error);
+        // Per-index local interpolation and local L2 QI on the HB basis.
+        CHECK_THROW(gsQuasiInterpolate<real_t>::localIntpl(static_cast<const gsBasis<real_t>&>(hb), f, index_t(0)), std::runtime_error);
+        CHECK_THROW(gsQuasiInterpolate<real_t>::localL2(static_cast<const gsBasis<real_t>&>(hb), f, index_t(0)), std::runtime_error);
+    }
+
+    // The bulk localIntpl and localL2 on a refined HB basis reproduce a
+    // function of the HB space: the coefficients come back to rounding level.
+    // The quasi-interpolants are projectors onto the HB space, so a function
+    // that already lies in it is reproduced exactly in exact arithmetic.
+    TEST(hb_reproduction)
+    {
+        // 2-D degree-2 HB basis, three levels: [0,1/2]^2 is refined once, then
+        // the nested [0,1/4]^2 again. The level-2 coefficients need the sum of
+        // the contributions of both coarser levels, which two levels cannot test.
+        gsKnotVector<real_t> kv(0.0, 1.0, 3, 3);
+        gsTensorBSplineBasis<2,real_t> tb(kv, kv);
+        gsHBSplineBasis<2,real_t> hb(tb);
+        gsMatrix<real_t> box(2,2);
+        box << 0.0, 0.5, 0.0, 0.5;
+        hb.refine(box);
+        gsMatrix<real_t> box2(2,2);
+        box2 << 0.0, 0.25, 0.0, 0.25;
+        hb.refine(box2);
+        CHECK_EQUAL(2, (index_t)hb.maxLevel());
+
+        // Deterministic, varied coefficients; the geometry lies in the HB space
+        // by construction, so it is its own reference.
+        gsMatrix<real_t> coefs = makeCoefs(hb.size(), 1);
+        gsHBSpline<2,real_t> g(hb, coefs);
+
+        // Exact in exact arithmetic; 1e-10 leaves about three orders over the
+        // round-off of the local solves (observed 5.3e-14 for localIntpl,
+        // 1.4e-13 for localL2).
+        gsMatrix<real_t> qcoefs;
+        gsQuasiInterpolate<real_t>::localIntpl(hb, g, qcoefs);
+        CHECK_CLOSE(0.0, (qcoefs - coefs).cwiseAbs().maxCoeff(), 1e-10);
+        gsQuasiInterpolate<real_t>::localL2(hb, g, qcoefs);
+        CHECK_CLOSE(0.0, (qcoefs - coefs).cwiseAbs().maxCoeff(), 1e-10);
+    }
+
+    // A refinement box given by element indices whose bounds are not level-0
+    // grid lines: the hierarchy stores the box as a union of coarser cells, so
+    // the level-1 region is still a union of level-0 cells and the level-by-level
+    // projector reproduces the HB space. The check also covers refineElements.
+    TEST(hb_reproduction_unalignedBox)
+    {
+        // Degree 2, 8x8 elements. The level-1 box {1, 1,1, 11,11} is the region
+        // [1/16, 11/16]^2 in level-1 knot-line indices (spacing 1/16).
+        gsKnotVector<real_t> kv(0.0, 1.0, 7, 3);
+        gsTensorBSplineBasis<2,real_t> tb(kv, kv);
+        gsHBSplineBasis<2,real_t> hb(tb);
+        hb.refineElements({1, 1,1, 11,11});
+        CHECK_EQUAL(1, (index_t)hb.maxLevel());
+
+        // The tree rounds the box outwards to the level-0 cells [0,3/4]^2:
+        // 10^2 level-0 functions, minus the 6^2 with support inside [0,3/4]^2,
+        // plus the 12^2 level-1 functions with support inside it.
+        CHECK_EQUAL(10*10 - 6*6 + 12*12, hb.size());
+
+        // Deterministic, varied coefficients; the geometry lies in the HB space
+        // by construction, so it is its own reference.
+        gsMatrix<real_t> coefs = makeCoefs(hb.size(), 1);
+        gsHBSpline<2,real_t> g(hb, coefs);
+
+        // Exact in exact arithmetic; 1e-10 leaves two to three orders over
+        // the round-off of the local solves (observed 8.5e-14 for localIntpl,
+        // 4.8e-13 for localL2).
+        gsMatrix<real_t> qcoefs;
+        gsQuasiInterpolate<real_t>::localIntpl(hb, g, qcoefs);
+        CHECK_CLOSE(0.0, (qcoefs - coefs).cwiseAbs().maxCoeff(), 1e-10);
+        gsQuasiInterpolate<real_t>::localL2(hb, g, qcoefs);
+        CHECK_CLOSE(0.0, (qcoefs - coefs).cwiseAbs().maxCoeff(), 1e-10);
+    }
+
+    // The bulk localL2 needs degree >= 1 (Gauss-Lobatto nodes): a degree-0
+    // direction throws. Nothing is evaluated.
+    TEST(hb_l2_degree0_throws)
+    {
+        // Unrefined HB basis, degree 0 in x and degree 2 in y, and a function
+        // to project; the degree check fires before any evaluation.
+        gsKnotVector<real_t> kv0(0.0, 1.0, 3, 1); // degree 0
+        gsKnotVector<real_t> kv2(0.0, 1.0, 3, 3); // degree 2
+        gsTensorBSplineBasis<2,real_t> tb(kv0, kv2);
+        gsHBSplineBasis<2,real_t> hb(tb);
+        gsFunctionExpr<real_t> f("x*y", 2);
+        gsMatrix<real_t> coefs;
         CHECK_THROW(gsQuasiInterpolate<real_t>::localL2(hb, f, coefs), std::runtime_error);
     }
 

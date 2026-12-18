@@ -17,6 +17,8 @@
 #include <gsNurbs/gsBoehm.h>
 
 #include <gsCore/gsConstantFunction.h>
+#include <gsCore/gsGeometrySlice.h>
+#include <gsUtils/gsQuasiInterpolate.h>
 
 namespace gismo
 {
@@ -354,20 +356,67 @@ void gsTHBSpline<d,T,Trunc>::slice(index_t dir_fixed,T par,
     }
     else
     {
-        gsMatrix<T> vals,anchorsSlice,anchorsInGeom;
-        bBasis->anchors_into(anchorsSlice);
-        anchorsInGeom.resize(anchorsSlice.rows()+1,anchorsSlice.cols());
-        anchorsInGeom.topRows(dir_fixed)=anchorsSlice.topRows(dir_fixed);
-        anchorsInGeom.row(dir_fixed)=gsVector<T>::Constant(anchorsSlice.cols(),par);
-        anchorsInGeom.bottomRows(anchorsSlice.rows()-dir_fixed)=anchorsSlice.bottomRows(anchorsSlice.rows()-dir_fixed);
-        this->eval_into(anchorsInGeom,vals);
-        THBBoundary* geom =
-            dynamic_cast<THBBoundary*>(bBasis->interpolateData(vals,anchorsSlice).release());
+        // The slice is quasi-interpolated onto the slice basis; the geometry
+        // is only evaluated, so no square collocation system is solved.
+        gsGeometrySlice<T> sliceFun(this, dir_fixed, par);
+        gsMatrix<T> coefs;
+        gsQuasiInterpolate<T>::localIntpl(*bBasis, sliceFun, coefs);
+        typename gsGeometry<T>::uPtr g = bBasis->makeGeometry(give(coefs));
+        THBBoundary * geom = dynamic_cast<THBBoundary*>(g.get());
         GISMO_ASSERT(geom!=NULL,"bBasis should have BoundaryGeometryType.");
         result = *geom;
-        delete geom;
     }
     delete bBasis;
+}
+
+template<short_t d, class T, bool Trunc>
+void gsTHBSpline<d,T,Trunc>::degreeElevate(short_t const i, short_t const dir)
+{
+    typename gsBasis<T>::uPtr b = this->m_basis->clone();
+    b->degreeElevate(i, dir);
+    gsMatrix<T> coefs;
+    // Quasi-interpolation evaluates *this in the old basis, hence before the
+    // new basis is installed.
+    gsQuasiInterpolate<T>::localIntpl(*b, *this, coefs);
+    delete this->m_basis;
+    this->m_basis = b.release();
+    this->m_coefs.swap(coefs);
+}
+
+template<short_t d, class T, bool Trunc>
+void gsTHBSpline<d,T,Trunc>::degreeReduce(short_t const i, short_t const dir)
+{
+    typename gsBasis<T>::uPtr b = this->m_basis->clone();
+    b->degreeReduce(i, dir);
+    gsMatrix<T> coefs;
+    gsQuasiInterpolate<T>::localIntpl(*b, *this, coefs);
+    delete this->m_basis;
+    this->m_basis = b.release();
+    this->m_coefs.swap(coefs);
+}
+
+template<short_t d, class T, bool Trunc>
+void gsTHBSpline<d,T,Trunc>::degreeIncrease(short_t const i, short_t const dir)
+{
+    typename gsBasis<T>::uPtr b = this->m_basis->clone();
+    b->degreeIncrease(i, dir);
+    gsMatrix<T> coefs;
+    gsQuasiInterpolate<T>::localIntpl(*b, *this, coefs);
+    delete this->m_basis;
+    this->m_basis = b.release();
+    this->m_coefs.swap(coefs);
+}
+
+template<short_t d, class T, bool Trunc>
+void gsTHBSpline<d,T,Trunc>::degreeDecrease(short_t const i, short_t const dir)
+{
+    typename gsBasis<T>::uPtr b = this->m_basis->clone();
+    b->degreeDecrease(i, dir);
+    gsMatrix<T> coefs;
+    gsQuasiInterpolate<T>::localIntpl(*b, *this, coefs);
+    delete this->m_basis;
+    this->m_basis = b.release();
+    this->m_coefs.swap(coefs);
 }
 
 
