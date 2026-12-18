@@ -50,6 +50,10 @@ struct dirichlet
         /// Dirichlet side on any other basis raises an error
         /// (use quasiInterpolation for hierarchical bases, otherwise l2Projection); homogeneous
         /// sides are set to zero on any basis.
+        /// On a one-dimensional patch the end-point rule applies (see
+        /// internal::dirichletSideQuasiInterpolation): the side is a point whose dof is the data
+        /// value there. It then accepts the bases of quasiInterpolation (B-spline, NURBS, THB,
+        /// rational THB) and needs an open (clamped) knot vector.
         interpolation = 101,
 
         l2Projection  = 102, ///< Compute Dirichlet DoFs by using L2 projection on the boundary
@@ -60,15 +64,16 @@ struct dirichlet
         /// boundary basis (gsQuasiInterpolate::localIntpl), for the bases of
         /// internal::dirichletQuasiInterpolationSupported: tensor-product B-spline
         /// (gsTensorBSplineBasis), NURBS, truncated hierarchical (THB) and rational THB of
-        /// parametric dimension 2 or 3 (H. Speleers, C. Manni, Numer. Math. 132 (2016) 155-184).
+        /// parametric dimension 1, 2 or 3 (H. Speleers, C. Manni, Numer. Math. 132 (2016) 155-184).
         /// It reproduces exactly any data in the span of the boundary basis (physical conditions:
         /// the data composed with the geometry map on the side), but it is not interpolatory: a
         /// DoF shared by two Dirichlet sides, or by Dirichlet sides of two patches at an interface,
         /// takes the value of the side processed last, on tensor-product patches too; for data
-        /// outside the span the sides differ at the approximation-error level. A patch with a
-        /// non-homogeneous Dirichlet side needs parametric dimension >= 2. The data is evaluated
-        /// concurrently (OpenMP), so a user gsFunction must be thread-safe (gsFunctionExpr
-        /// is). A non-homogeneous Dirichlet side on another basis (non-truncated hierarchical (HB),
+        /// outside the span the sides differ at the approximation-error level. On a
+        /// one-dimensional patch the end-point rule applies (see
+        /// internal::dirichletSideQuasiInterpolation). On patches of dimension >= 2 the data is
+        /// evaluated concurrently (OpenMP), so a user gsFunction must be thread-safe
+        /// (gsFunctionExpr is). A non-homogeneous Dirichlet side on another basis (non-truncated hierarchical (HB),
         /// rational HB, mapped, ...) raises an error (use l2Projection); homogeneous sides are set
         /// to zero on any basis.
         quasiInterpolation = 104

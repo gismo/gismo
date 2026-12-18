@@ -346,6 +346,30 @@ void gsAssembler<T>::computeDirichletDofsIntpl(const gsDofMapper & mapper,
             continue;
         }
 
+        // A 1-D side is an end point: end-point rule of internal::dirichletSideQuasiInterpolation
+        if ( 1 == basis.domainDim() )
+        {
+            const index_t nPc = it->function()->nPieces();
+            GISMO_ENSURE(1 == nPc || k < nPc, "Dirichlet data has " << nPc
+                         << " pieces, but patch " << k << " was requested.");
+            const gsFunctionSet<T> & data = it->function()->piece(1 == nPc ? 0 : k);
+            const gsFunction<T> * fun = dynamic_cast<const gsFunction<T>*>( &data );
+            GISMO_ENSURE(nullptr != fun, "Dirichlet data on patch " << k << " is not a gsFunction.");
+            GISMO_ENSURE(fun->targetDim() == m_ddof[unk_].cols(),
+                         "Given Dirichlet boundary function does not match problem dimension: "
+                         << fun->targetDim() << " != " << m_system.unkSize(unk_)
+                         << " * " << m_pde_ptr->numRhs());
+            const gsFunction<T> * geo = it->parametric() ? nullptr : &m_pde_ptr->domain()[k];
+            gsMatrix<T> dVals;
+            internal::dirichletSideQuasiInterpolation(basis, it->side(), *fun, geo, dVals);
+            for (index_t l=0; l!= boundary.size(); ++l)
+            {
+                const index_t ii = mapper.bindex( boundary.at(l) , k );
+                m_ddof[unk_].row(ii) = dVals.row(l);
+            }
+            continue;
+        }
+
         GISMO_ENSURE((dynamic_cast<const gsTensorBasis<1,T>*>(&basis.source()) ||
                       dynamic_cast<const gsTensorBasis<2,T>*>(&basis.source()) ||
                       dynamic_cast<const gsTensorBasis<3,T>*>(&basis.source()) ||

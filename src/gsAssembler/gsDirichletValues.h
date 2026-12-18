@@ -32,9 +32,10 @@ namespace internal {
 ///
 /// - Tensor-product B-spline bases gsTensorBSplineBasis<d,T>, d = 1..4, and rational
 ///   bases over one (NURBS), through basis.source().
-/// - Truncated hierarchical B-splines (THB) and rational THB of parametric dimension 2 or 3
-///   (the boundary slice of a hierarchical basis goes through gsHTree::getBoxesInLevelIndex,
-///   which supports only d = 2, 3), through basis.source(). With Q^l a local interpolant
+/// - Truncated hierarchical B-splines (THB) and rational THB of parametric dimension 1, 2 or 3,
+///   through basis.source(). The boundary slice of a hierarchical basis goes through
+///   gsHTree::getBoxesInLevelIndex, which supports only d = 2, 3; it is not needed for d = 1,
+///   where a side is a point. With Q^l a local interpolant
 ///   reproducing the level-l tensor space and supported in one level-l element of
 ///   \f$\Omega^l\setminus\Omega^{l+1}\f$,
 ///   \f$Q(f)=\sum_l\sum_{i\in I_l}\lambda_{i,l}(f)\,T_{i,l}\f$ reproduces the
@@ -44,7 +45,8 @@ namespace internal {
 /// Non-truncated hierarchical (HB) bases, rational HB, mapped bases and any other
 /// basis are excluded. The boundary basis is quasi-interpolated, and
 /// every listed type has a boundaryBasis of a listed type.
-/// dirichletSideQuasiInterpolation requires d >= 2.
+/// On a one-dimensional patch dirichletSideQuasiInterpolation applies the end-point rule
+/// and does not use the boundary basis.
 template<class T>
 bool dirichletQuasiInterpolationSupported(const gsBasis<T> & basis);
 
@@ -61,15 +63,23 @@ void ensureDirichletGeoMap(const gsBoundaryConditions<T> & bc);
 ///
 /// The data on the side is \a fun (parametric condition, \a geo == nullptr) or
 /// \a fun composed with the geometry map \a geo (condition in physical
-/// coordinates). The patch needs parametric dimension d >= 2.
+/// coordinates).
+///
+/// End-point rule (parametric dimension d = 1), shared by dirichlet::interpolation and
+/// dirichlet::quasiInterpolation: the side is an end point. With an open (clamped) knot
+/// vector exactly one function is non-zero there, and it equals 1. Its coefficient is
+/// therefore the data value at the end point: \a fun at the end point for a parametric
+/// condition, \a fun at \a geo(end point) for a condition in physical coordinates.
+/// A basis that is not open at the end point throws.
 ///
 /// @param[out] coefs basis.boundary(side).size() x fun.targetDim(); row l is
 /// the coefficient of the patch function basis.boundary(side)(l).
 ///
-/// \a fun (and \a geo) are evaluated concurrently inside the OpenMP loop
-/// of gsQuasiInterpolate::localIntpl, so they must be thread-safe.
+/// For d >= 2, \a fun (and \a geo) are evaluated concurrently inside the OpenMP loop
+/// of gsQuasiInterpolate::localIntpl, so they must be thread-safe. The end-point rule
+/// evaluates serially.
 ///
-/// Cost O(n (p+1)^{3(d-1)}) for n side functions of degree p (one dense
+/// For d >= 2 the cost is O(n (p+1)^{3(d-1)}) for n side functions of degree p (one dense
 /// (p+1)^{d-1} LU per function), OpenMP-parallel over the functions.
 /// Evaluations of gsFunctionExpr data are serialized (named critical section
 /// gsFunctionExpr_run in gsFunctionExpr::eval_into); the local solves still
@@ -197,6 +207,13 @@ void gsDirichletValuesByTPInterpolation(const expr::gsFeSpace<T> & u,
                 for (index_t i=0; i!= boundary.size(); ++i)
                     fixedDofs.at( u.mapper().bindex( boundary.at(i) , k, r ) ) = 0;
             }
+            continue;
+        }
+
+        // A 1-D side is an end point: end-point rule of internal::dirichletSideQuasiInterpolation
+        if ( 1 == basis.domainDim() )
+        {
+            internal::dirichletSideQuasiInterpolationDofs(u, bc, *it, fixedDofs);
             continue;
         }
 

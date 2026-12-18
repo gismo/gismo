@@ -30,6 +30,7 @@ bool dirichletQuasiInterpolationSupported(const gsBasis<T> & basis)
            dynamic_cast<const gsTensorBSplineBasis<2,T>*>(&src)      ||
            dynamic_cast<const gsTensorBSplineBasis<3,T>*>(&src)      ||
            dynamic_cast<const gsTensorBSplineBasis<4,T>*>(&src)      ||
+           dynamic_cast<const gsTHBSplineBasis<1,T,true>*>(&src)     ||
            dynamic_cast<const gsTHBSplineBasis<2,T,true>*>(&src)     ||
            dynamic_cast<const gsTHBSplineBasis<3,T,true>*>(&src);
 }
@@ -39,7 +40,7 @@ void ensureDirichletQuasiInterpolationSupported(const gsBasis<T> & basis, const 
 {
     GISMO_ENSURE(dirichletQuasiInterpolationSupported(basis),
                  "Dirichlet quasi-interpolation is not implemented for the basis of patch "
-                 << patch << " (supported: tensor-product B-spline, NURBS, THB and rational THB (d = 2, 3)). "
+                 << patch << " (supported: tensor-product B-spline, NURBS, THB and rational THB of dimension 1, 2 or 3). "
                  "Use `dirichlet::l2Projection` instead.");
 }
 
@@ -60,9 +61,8 @@ void dirichletSideQuasiInterpolation(const gsBasis<T> & basis,
 {
     // gsQuasiInterpolate::localIntpl runs an OpenMP parallel loop, where an exception terminates the process: all checks come first.
     GISMO_ENSURE(dirichletQuasiInterpolationSupported(basis),
-                 "Dirichlet quasi-interpolation is not implemented for this basis (supported: tensor-product B-spline, NURBS, THB and rational THB (d = 2, 3)). Use `dirichlet::l2Projection` instead.");
+                 "Dirichlet quasi-interpolation is not implemented for this basis (supported: tensor-product B-spline, NURBS, THB and rational THB of dimension 1, 2 or 3). Use `dirichlet::l2Projection` instead.");
     const short_t d = basis.domainDim();
-    GISMO_ENSURE(d >= 2, "Dirichlet quasi-interpolation needs a patch of parametric dimension >= 2, got " << d << ". Use `dirichlet::interpolation` or `dirichlet::l2Projection`.");
     if ( nullptr == geo )
     {
         GISMO_ENSURE(fun.domainDim() == d, "Parametric Dirichlet function has domain dimension "
@@ -75,6 +75,23 @@ void dirichletSideQuasiInterpolation(const gsBasis<T> & basis,
         GISMO_ENSURE(fun.domainDim() == geo->targetDim(), "Dirichlet function has domain dimension "
                      << fun.domainDim() << ", but the geometry map has target dimension "
                      << geo->targetDim() << ".");
+    }
+
+    if ( 1 == d )
+    {
+        // End-point rule, see the doxygen above.
+        const gsMatrix<index_t> bnd = basis.boundary(side);
+        GISMO_ENSURE(1 == bnd.size(), "Boundary of side " << side << " of a 1-D patch has "
+                     << bnd.size() << " functions, but exactly one is expected.");
+        gsMatrix<T> pt(1,1);
+        pt(0,0) = basis.support()(0, side.parameter() ? 1 : 0);
+        // The end function of an open knot vector is 1 at the end point up to round-off
+        const T endPointTol = (T)1000 * std::numeric_limits<T>::epsilon();
+        GISMO_ENSURE(math::abs(basis.evalSingle(bnd(0,0), pt)(0,0) - (T)1) <= endPointTol,
+                     "Dirichlet values on a 1-D patch need an open (clamped) knot vector: the end "
+                     "function is not 1 at the end point.");
+        coefs = (nullptr == geo ? fun.eval(pt) : fun.eval(geo->eval(pt))).transpose();   // 1 x targetDim
+        return;
     }
 
     const index_t dir = side.direction();
