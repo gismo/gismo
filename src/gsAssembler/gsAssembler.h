@@ -543,13 +543,21 @@ public:  /* Dirichlet degrees of freedom computation */
 
 protected:  /* Helpers for Dirichlet degrees of freedom computation */
 
-    /// @brief calculates the values of the eliminated dofs based on Interpolation.
+    /// @brief calculates the values of the eliminated dofs for dirichlet::interpolation (see there).
     /// \param[in] mapper the dofMapper for the considered unknown
     /// \param[in] mbasis the multipabasis for the considered unknown
     /// \param[in] unk_ the considered unknown
     void computeDirichletDofsIntpl(const gsDofMapper     & mapper,
                                    const gsMultiBasis<T> & mbasis,
                                    const short_t unk_ = 0);
+
+    /// @brief calculates the values of the eliminated dofs for dirichlet::quasiInterpolation (see there).
+    /// @param[in] mapper the dofMapper for the considered unknown
+    /// @param[in] mbasis the multipabasis for the considered unknown
+    /// @param[in] unk_ the considered unknown
+    void computeDirichletDofsQuasiIntpl(const gsDofMapper     & mapper,
+                                        const gsMultiBasis<T> & mbasis,
+                                        const short_t unk_ = 0);
 
     /// @brief calculates the values of the eliminated dofs based on L2 Projection.
     /// \param[in] mapper the dofMapper for the considered unknown

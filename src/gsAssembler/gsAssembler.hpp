@@ -14,6 +14,7 @@
 #include <gsAssembler/gsAssembler.h>
 #include <gsAssembler/gsGaussRule.h>
 #include <gsAssembler/gsDofMapperCreator.h>
+#include <gsAssembler/gsDirichletValues.h>
 #include <gsCore/gsMultiBasis.h>
 #include <gsDomain/gsDomainIterator.h>
 #include <gsCore/gsField.h>
@@ -32,7 +33,7 @@ gsOptionList gsAssembler<T>::defaultOptions()
 {
     gsOptionList opt;
     opt.addInt("DirichletStrategy", "Method for enforcement of Dirichlet BCs [11..14]", 11 );
-    opt.addInt("DirichletValues"  , "Method for computation of Dirichlet DoF values [100..103]", 101);
+    opt.addInt("DirichletValues"  , "Method for computation of Dirichlet DoF values [100..104]", 101);
     opt.addInt("InterfaceStrategy", "Method of treatment of patch interfaces [0..3]", 1  );
     opt.addReal("quA", "Number of quadrature points: quA*deg + quB", 1.0  );
     opt.addInt ("quB", "Number of quadrature points: quA*deg + quB", 1    );
@@ -267,6 +268,9 @@ void gsAssembler<T>::computeDirichletDofs(short_t unk)
     case dirichlet::interpolation:
         computeDirichletDofsIntpl(mapper, mbasis,unk);
         break;
+    case dirichlet::quasiInterpolation:
+        computeDirichletDofsQuasiIntpl(mapper, mbasis,unk);
+        break;
     case dirichlet::l2Projection:
         computeDirichletDofsL2Proj(mapper, mbasis,unk);
         break;
@@ -342,6 +346,12 @@ void gsAssembler<T>::computeDirichletDofsIntpl(const gsDofMapper & mapper,
             continue;
         }
 
+        GISMO_ENSURE((dynamic_cast<const gsTensorBasis<1,T>*>(&basis.source()) ||
+                      dynamic_cast<const gsTensorBasis<2,T>*>(&basis.source()) ||
+                      dynamic_cast<const gsTensorBasis<3,T>*>(&basis.source()) ||
+                      dynamic_cast<const gsTensorBasis<4,T>*>(&basis.source())   ),
+                     "Dirichlet interpolation only implemented for tensor bases. Use `dirichlet::quasiInterpolation` (hierarchical bases) or `dirichlet::l2Projection` instead.");
+
         // Get the side information
         short_t dir = it->side().direction( );
         index_t param = (it->side().parameter() ? 1 : 0);
@@ -384,6 +394,68 @@ void gsAssembler<T>::computeDirichletDofsIntpl(const gsDofMapper & mapper,
         for (index_t l=0; l!= boundary.size(); ++l)
         {
             const index_t ii = mapper.bindex( boundary.at(l) , it->patch() );
+            m_ddof[unk_].row(ii) = dVals.row(l);
+        }
+    }
+}
+
+// Dirichlet values of the unknown unk_ for dirichlet::quasiInterpolation, see there.
+template<class T>
+void gsAssembler<T>::computeDirichletDofsQuasiIntpl(const gsDofMapper & mapper,
+                                                    const gsMultiBasis<T> & mbasis,
+                                                    const short_t unk_)
+{
+    // Support checked before any parallel loop, see internal::dirichletSideQuasiInterpolation
+    for ( typename gsBoundaryConditions<T>::const_iterator
+          it = m_pde_ptr->bc().dirichletBegin();
+          it != m_pde_ptr->bc().dirichletEnd(); ++it )
+    {
+        if ( it->unknown()==unk_ && !it->isHomogeneous() )
+            internal::ensureDirichletQuasiInterpolationSupported(mbasis[it->patch()], it->patch());
+    }
+
+    m_ddof[unk_].resize(mapper.boundarySize(), m_system.unkSize(unk_) * m_pde_ptr->numRhs() );
+    // Iterate over all patch-sides with Dirichlet-boundary conditions
+    for ( typename gsBoundaryConditions<T>::const_iterator
+          it = m_pde_ptr->bc().dirichletBegin();
+          it != m_pde_ptr->bc().dirichletEnd(); ++it )
+    {
+        const index_t k   = it->patch();
+        if(it->unknown()!=unk_)
+            continue;
+        const gsBasis<T> & basis = mbasis[k];
+
+        // Get dofs on this boundary
+        const gsMatrix<index_t> boundary = basis.boundary(it->side());
+
+        // If the condition is homogeneous then fill with zeros
+        if ( it->isHomogeneous() )
+        {
+            for (index_t i=0; i!= boundary.size(); ++i)
+            {
+                const index_t ii= mapper.bindex( boundary.at(i) , k );
+                m_ddof[unk_].row(ii).setZero();
+            }
+            continue;
+        }
+
+        // Data of patch k as documented at dirichlet::values; gsFunction::piece accepts only k == 0.
+        const index_t nPc = it->function()->nPieces();
+        GISMO_ENSURE(1 == nPc || k < nPc, "Dirichlet data has " << nPc
+                     << " pieces, but patch " << k << " was requested.");
+        const gsFunctionSet<T> & data = it->function()->piece(1 == nPc ? 0 : k);
+        const gsFunction<T> * fun = dynamic_cast<const gsFunction<T>*>( &data );
+        GISMO_ENSURE(nullptr != fun, "Dirichlet data on patch " << k << " is not a gsFunction.");
+        GISMO_ENSURE(fun->targetDim() == m_ddof[unk_].cols(),
+                     "Given Dirichlet boundary function does not match problem dimension: "
+                     << fun->targetDim() << " != " << m_system.unkSize(unk_)
+                     << " * " << m_pde_ptr->numRhs());
+        const gsFunction<T> * geo = it->parametric() ? nullptr : &m_pde_ptr->domain()[k];
+        gsMatrix<T> dVals;
+        internal::dirichletSideQuasiInterpolation(basis, it->side(), *fun, geo, dVals);
+        for (index_t l=0; l!= boundary.size(); ++l)
+        {
+            const index_t ii = mapper.bindex( boundary.at(l) , k );
             m_ddof[unk_].row(ii) = dVals.row(l);
         }
     }
@@ -452,7 +524,9 @@ void gsAssembler<T>::computeDirichletDofsL2Proj(const gsDofMapper & mapper,
             // the values of the boundary condition are stored
             // to rhsVals. Here, "rhs" refers to the right-hand-side
             // of the L2-projection, not of the PDE.
-            rhsVals = iter->function()->eval( m_pde_ptr->domain()[patchIdx].eval( md.points ) );
+            rhsVals = iter->parametric()
+                    ? iter->function()->eval( md.points )
+                    : iter->function()->eval( m_pde_ptr->domain()[patchIdx].eval( md.points ) );
 
             basis.eval_into( md.points, basisVals);
 

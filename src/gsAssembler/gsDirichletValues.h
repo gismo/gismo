@@ -11,6 +11,8 @@
     Author(s): A. Mantzaflaris, H.M. Verhelst
 */
 
+#pragma once
+
 #include <gsUtils/gsPointGrid.h>
 #include <gsCore/gsDofMapper.h>
 #include <gsAssembler/gsAssemblerOptions.h>
@@ -24,10 +26,85 @@ namespace expr
 template<class T> class gsFeSpace;
 };
 
+namespace internal {
+
+/// @brief Whether dirichlet::quasiInterpolation applies to \a basis.
+///
+/// - Tensor-product B-spline bases gsTensorBSplineBasis<d,T>, d = 1..4, and rational
+///   bases over one (NURBS), through basis.source().
+/// - Truncated hierarchical B-splines (THB) and rational THB of parametric dimension 2 or 3
+///   (the boundary slice of a hierarchical basis goes through gsHTree::getBoxesInLevelIndex,
+///   which supports only d = 2, 3), through basis.source(). With Q^l a local interpolant
+///   reproducing the level-l tensor space and supported in one level-l element of
+///   \f$\Omega^l\setminus\Omega^{l+1}\f$,
+///   \f$Q(f)=\sum_l\sum_{i\in I_l}\lambda_{i,l}(f)\,T_{i,l}\f$ reproduces the
+///   THB space (preservation of coefficients),
+///   see H. Speleers, C. Manni, Numer. Math. 132 (2016) 155-184.
+///
+/// Non-truncated hierarchical (HB) bases, rational HB, mapped bases and any other
+/// basis are excluded. The boundary basis is quasi-interpolated, and
+/// every listed type has a boundaryBasis of a listed type.
+/// dirichletSideQuasiInterpolation requires d >= 2.
+template<class T>
+bool dirichletQuasiInterpolationSupported(const gsBasis<T> & basis);
+
+/// Throws unless dirichletQuasiInterpolationSupported(\a basis); \a patch names the patch in the message.
+template<class T>
+void ensureDirichletQuasiInterpolationSupported(const gsBasis<T> & basis, const index_t patch);
+
+/// Throws unless \a bc carries a geometry map, needed by Dirichlet conditions in physical coordinates.
+template<class T>
+void ensureDirichletGeoMap(const gsBoundaryConditions<T> & bc);
+
+/// @brief Coefficients of the quasi-interpolant of Dirichlet data on side
+/// \a side of the basis \a basis, see dirichlet::quasiInterpolation.
+///
+/// The data on the side is \a fun (parametric condition, \a geo == nullptr) or
+/// \a fun composed with the geometry map \a geo (condition in physical
+/// coordinates). The patch needs parametric dimension d >= 2.
+///
+/// @param[out] coefs basis.boundary(side).size() x fun.targetDim(); row l is
+/// the coefficient of the patch function basis.boundary(side)(l).
+///
+/// \a fun (and \a geo) are evaluated concurrently inside the OpenMP loop
+/// of gsQuasiInterpolate::localIntpl, so they must be thread-safe.
+///
+/// Cost O(n (p+1)^{3(d-1)}) for n side functions of degree p (one dense
+/// (p+1)^{d-1} LU per function), OpenMP-parallel over the functions.
+/// Evaluations of gsFunctionExpr data are serialized (named critical section
+/// gsFunctionExpr_run in gsFunctionExpr::eval_into); the local solves still
+/// run in parallel.
+template<class T>
+void dirichletSideQuasiInterpolation(const gsBasis<T> & basis,
+                                     const boxSide side,
+                                     const gsFunction<T> & fun,
+                                     const gsFunction<T> * geo,
+                                     gsMatrix<T> & coefs);
+
+/// @brief Quasi-interpolation of the Dirichlet condition \a cond of \a u; writes the
+/// entries of \a fixedDofs belonging to the dofs on cond.side(), see
+/// dirichlet::quasiInterpolation.
+/// A homogeneous condition is zero-filled before any basis-specific call, so only a
+/// non-homogeneous one needs a basis that passed dirichletQuasiInterpolationSupported;
+/// the caller checks that.
+template<class T>
+void dirichletSideQuasiInterpolationDofs(const expr::gsFeSpace<T> & u,
+                                         const gsBoundaryConditions<T> & bc,
+                                         const boundary_condition<T> & cond,
+                                         gsMatrix<T> & fixedDofs);
+
+} // namespace internal
+
+/// @brief Computes the Dirichlet dofs of \a u (its fixedPart()) by the method
+/// \a dir_values (a dirichlet::values) and applies the corner values of \a bc.
+/// The data of a condition without a component must have target dimension u.dim(), that of a
+/// condition on one component target dimension 1: dirichlet::interpolation and
+/// dirichlet::quasiInterpolation raise an error otherwise (dirichlet::l2Projection checks it in
+/// debug builds only).
 /// \param sameElement asserts that each boundary quadrature batch lies in a single Bezier element of
 /// the geometry map; passing false evaluates the map per point. Read from no option list.
-/// Applies to the \c dirichlet::l2Projection branch only: \c dirichlet::interpolation does not
-/// evaluate the geometry map this way and ignores the argument.
+/// Applies to the \c dirichlet::l2Projection branch only: \c dirichlet::interpolation and
+/// \c dirichlet::quasiInterpolation do not evaluate the geometry map this way and ignore the argument.
 template<class T>
 void gsDirichletValues(
     const gsBoundaryConditions<T> & bc,
@@ -49,6 +126,9 @@ void gsDirichletValues(
         break;
     case dirichlet::interpolation:
         gsDirichletValuesByTPInterpolation(u,bc);
+        break;
+    case dirichlet::quasiInterpolation:
+        gsDirichletValuesByQuasiInterpolation(u,bc);
         break;
     case dirichlet::l2Projection:
         gsDirichletValuesByL2Projection(u, bc, sameElement);
@@ -77,6 +157,8 @@ void gsDirichletValues(
     }
 }
 
+/// @brief Computes the Dirichlet dofs of \a u by interpolation at the anchors of the
+/// boundary bases; the semantics are those of dirichlet::interpolation.
 template<class T>
 void gsDirichletValuesByTPInterpolation(const expr::gsFeSpace<T> & u,
                                         const gsBoundaryConditions<T> & bc)
@@ -103,14 +185,26 @@ void gsDirichletValuesByTPInterpolation(const expr::gsFeSpace<T> & u,
         const int k = it->patch();
         const gsBasis<T> & basis = u.source().basis(k);
 
-        GISMO_ENSURE((dynamic_cast<const gsTensorBasis<1,T>*>(&basis) ||
-                      dynamic_cast<const gsTensorBasis<2,T>*>(&basis) ||
-                      dynamic_cast<const gsTensorBasis<3,T>*>(&basis) ||
-                      dynamic_cast<const gsTensorBasis<4,T>*>(&basis)   ),
-                      "Dirichlet interpolation only implemented for tensor bases. Use `dirichlet::l2Projection` instead.");
-
         // Get dofs on this boundary
         boundary = basis.boundary(it->side());
+
+        // A homogeneous condition fills the side dofs with zeros, on any basis
+        if ( it->isHomogeneous() )
+        {
+            for (index_t r = 0; r!=u.dim(); ++r)
+            {
+                if (com!=-1 && r!=com) continue;
+                for (index_t i=0; i!= boundary.size(); ++i)
+                    fixedDofs.at( u.mapper().bindex( boundary.at(i) , k, r ) ) = 0;
+            }
+            continue;
+        }
+
+        GISMO_ENSURE((dynamic_cast<const gsTensorBasis<1,T>*>(&basis.source()) ||
+                      dynamic_cast<const gsTensorBasis<2,T>*>(&basis.source()) ||
+                      dynamic_cast<const gsTensorBasis<3,T>*>(&basis.source()) ||
+                      dynamic_cast<const gsTensorBasis<4,T>*>(&basis.source())   ),
+                      "Dirichlet interpolation only implemented for tensor bases. Use `dirichlet::quasiInterpolation` (hierarchical bases) or `dirichlet::l2Projection` instead.");
 
         // Get the side information
         const int dir = it->side().direction( );
@@ -119,21 +213,19 @@ void gsDirichletValuesByTPInterpolation(const expr::gsFeSpace<T> & u,
         // Get basis on the boundary
         typename gsBasis<T>::uPtr h = basis.boundaryBasis(it->side());
 
-        //
+        // Data of patch k as documented at dirichlet::values.
+        const index_t nPc = it->function()->nPieces();
+        GISMO_ENSURE(1 == nPc || k < nPc, "Dirichlet data has " << nPc
+                     << " pieces, but patch " << k << " was requested.");
+        const gsFunctionSet<T> & data = it->function()->piece(1 == nPc ? 0 : k);
+
         for (index_t r = 0; r!=u.dim(); ++r)
         {
             if (com!=-1 && r!=com) continue;
 
-            // If the condition is homogeneous then fill with zeros
-            if ( it->isHomogeneous() )
-            {
-                for (index_t i=0; i!= boundary.size(); ++i)
-                {
-                    const int ii = u.mapper().bindex( boundary.at(i) , k, r );
-                    fixedDofs.at(ii) = 0;
-                }
-                continue;
-            }
+            GISMO_ENSURE(data.targetDim() == (-1==com ? u.dim() : 1),
+                         "Dirichlet function has target dimension " << data.targetDim()
+                         << ", but " << (-1==com ? u.dim() : 1) << " is expected.");
 
             // Compute grid of points on the face ("face anchors")
             rr.clear();
@@ -152,17 +244,14 @@ void gsDirichletValuesByTPInterpolation(const expr::gsFeSpace<T> & u,
                 }
             }
 
-            // GISMO_ASSERT(it->function()->targetDim() == u.dim(),
-            //              "Given Dirichlet boundary function does not match problem dimension."
-            //              <<it->function()->targetDim()<<" != "<<u.dim()<<"\n");
-
             // Compute dirichlet values
             if ( it->parametric() )
-                fpts = it->function()->piece(it->patch()).eval( gsPointGrid<T>( rr ) );
+                fpts = data.eval( gsPointGrid<T>( rr ) );
             else
             {
+                internal::ensureDirichletGeoMap(bc);
                 const gsFunctionSet<T> & gmap = bc.geoMap();
-                fpts = it->function()->piece(it->patch()).eval(  gmap.piece(it->patch()).eval(  gsPointGrid<T>( rr ) )  );
+                fpts = data.eval(  gmap.piece(it->patch()).eval(  gsPointGrid<T>( rr ) )  );
             }
 
             // Interpolate dirichlet boundary
@@ -170,14 +259,26 @@ void gsDirichletValuesByTPInterpolation(const expr::gsFeSpace<T> & u,
             const gsMatrix<T> & dVals = geo->coefs();
 
             // Save corresponding boundary dofs
+            const index_t cc = (-1==com ? r : 0);
             for (index_t l=0; l!= boundary.size(); ++l)
             {
                 const int ii = u.mapper().bindex( boundary.at(l) , k, r );
-                fixedDofs.at(ii) = dVals.at(l);
+                fixedDofs.at(ii) = dVals(l, cc);
             }
         }
     }
 }
+
+/// @brief Computes the Dirichlet dofs of \a u (its fixedPart()) for dirichlet::quasiInterpolation.
+///
+/// Per Dirichlet side of \a u, the side data is quasi-interpolated in the boundary basis
+/// (internal::dirichletSideQuasiInterpolation), see dirichlet::quasiInterpolation.
+/// Throws if a non-homogeneous Dirichlet side of \a u lies on a patch with an unsupported basis
+/// (use dirichlet::l2Projection); the support of all such patches is checked before any dof is
+/// written. Homogeneous sides are set to zero on any basis.
+template<class T>
+void gsDirichletValuesByQuasiInterpolation(const expr::gsFeSpace<T> & u,
+                                           const gsBoundaryConditions<T> & bc);
 
 // Not called and used, todo
 template<class T> void
@@ -272,8 +373,6 @@ void gsDirichletValuesByL2Projection( const expr::gsFeSpace<T> & u,
                                       const gsBoundaryConditions<T> & bc,
                                       const bool sameElement = true)
 {
-    const gsFunctionSet<T> & gmap = bc.geoMap();
-
     const gsDofMapper & mapper = u.mapper();
     gsMatrix<T> & fixedDofs = const_cast<expr::gsFeSpace<T>& >(u).fixedPart();
 
@@ -305,6 +404,11 @@ void gsDirichletValuesByL2Projection( const expr::gsFeSpace<T> & u,
     {
         const int unk = iter->unknown();
         if(unk != u.id()) continue;
+
+        GISMO_ENSURE(bc.hasGeoMap(), "gsDirichletValuesByL2Projection: the boundary conditions "
+                     "carry no geometry map, which the projection needs for the boundary "
+                     "measure; call bc.setGeoMap(...).");
+        const gsFunctionSet<T> & gmap = bc.geoMap();
 
         const index_t com = iter->unkComponent();
         const int patchIdx   = iter->patch();
@@ -458,3 +562,5 @@ void gsDirichletValuesByL2Projection( const expr::gsFeSpace<T> & u,
 
 
 }; // namespace gismo
+
+#include GISMO_HPP_HEADER(gsDirichletValues.hpp)

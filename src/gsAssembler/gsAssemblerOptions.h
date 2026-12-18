@@ -35,15 +35,43 @@ struct dirichlet
         none         = 0 ///<< Do absolutely nothing for Dirichlet boundary conditions.
     };
 
+    /// Methods to compute the Dirichlet DoFs. On patch k, quasiInterpolation (both assemblers)
+    /// and interpolation in the expression assembler (gsDirichletValues) evaluate piece(k) of
+    /// Dirichlet data with several pieces (gsMultiPatch, gsPiecewiseFunction) and piece(0) of
+    /// data with one piece, which then serves every patch; data with several pieces but no
+    /// piece k raises an error before any evaluation.
     enum values
     {
         homogeneous   = 100, ///< Assume homogeneous Dirichlet conditions
 
-        interpolation = 101, ///< Compute Dirichlet DoFs by using interpolation on the boundary
+        /// Compute Dirichlet DoFs by interpolation at the anchors (Greville points) of the
+        /// boundary basis, for tensor-product B-spline bases (gsTensorBSplineBasis, including
+        /// gsBSplineBasis) and NURBS (gsTensorNurbsBasis, gsNurbsBasis). A non-homogeneous
+        /// Dirichlet side on any other basis raises an error
+        /// (use quasiInterpolation for hierarchical bases, otherwise l2Projection); homogeneous
+        /// sides are set to zero on any basis.
+        interpolation = 101,
 
         l2Projection  = 102, ///< Compute Dirichlet DoFs by using L2 projection on the boundary
 
-        user          = 103 ///< User will provide values of the Dirichlet dofs
+        user          = 103, ///< User will provide values of the Dirichlet dofs
+
+        /// Compute Dirichlet DoFs by local quasi-interpolation of the data on each Dirichlet side, in the
+        /// boundary basis (gsQuasiInterpolate::localIntpl), for the bases of
+        /// internal::dirichletQuasiInterpolationSupported: tensor-product B-spline
+        /// (gsTensorBSplineBasis), NURBS, truncated hierarchical (THB) and rational THB of
+        /// parametric dimension 2 or 3 (H. Speleers, C. Manni, Numer. Math. 132 (2016) 155-184).
+        /// It reproduces exactly any data in the span of the boundary basis (physical conditions:
+        /// the data composed with the geometry map on the side), but it is not interpolatory: a
+        /// DoF shared by two Dirichlet sides, or by Dirichlet sides of two patches at an interface,
+        /// takes the value of the side processed last, on tensor-product patches too; for data
+        /// outside the span the sides differ at the approximation-error level. A patch with a
+        /// non-homogeneous Dirichlet side needs parametric dimension >= 2. The data is evaluated
+        /// concurrently (OpenMP), so a user gsFunction must be thread-safe (gsFunctionExpr
+        /// is). A non-homogeneous Dirichlet side on another basis (non-truncated hierarchical (HB),
+        /// rational HB, mapped, ...) raises an error (use l2Projection); homogeneous sides are set
+        /// to zero on any basis.
+        quasiInterpolation = 104
     };
 };
 

@@ -142,26 +142,6 @@ SUITE(gsQuasiInterpolate_test)
         }
     }
 
-    // Hierarchical (THB) dispatch path: gsHTensorBasis + tensorLevel(lvl) +
-    // flatTensorIndexOf. Whole-domain refinement promotes every function to
-    // level 1 (a pure tensor level), exercising the lvl>0 dispatch. Bilinear
-    // source keeps derivatives analytically available.
-    TEST(taylor_reproduction_THB_2D)
-    {
-        gsKnotVector<real_t> kv(0.0, 1.0, 3, 2); // deg 1
-        gsTensorBSplineBasis<2,real_t> tbasis(kv, kv);
-        gsTHBSplineBasis<2,real_t> basis(tbasis);
-        gsMatrix<real_t> box(2,2);
-        box.col(0) << 0.0, 0.0;
-        box.col(1) << 1.0, 1.0;
-        basis.refine(box);
-
-        gsFunctionExpr<real_t> ffull("1 - 2*x + 3*y + 4*x*y", 2);
-        gsMatrix<real_t> coefs;
-        gsQuasiInterpolate<real_t>::localTaylor(basis, ffull, basis.degree(0), coefs);
-        CHECK_CLOSE(0.0, errVsFun(basis, ffull, coefs), tol);
-    }
-
     // Whole-basis 1D Taylor (the dedicated Taylor(...) overload): reproduce a
     // quadratic on a deg-2 basis.
     TEST(taylor_1D_wholebasis)
@@ -175,8 +155,8 @@ SUITE(gsQuasiInterpolate_test)
         CHECK_CLOSE(0.0, errVsFun(basis, f, coefs), tol);
     }
 
-    // Taylor2D (now delegating to the dimension-independent localTaylor):
-    // reproduce an arbitrary 2D tensor B-spline.
+    // Taylor2D, which delegates to the dimension-independent localTaylor,
+    // reproduces an arbitrary 2D tensor B-spline.
     TEST(taylor2d_reproduction_spline)
     {
         gsKnotVector<real_t> kv(0.0, 1.0, 4, 3); // deg 2
@@ -187,6 +167,39 @@ SUITE(gsQuasiInterpolate_test)
         gsMatrix<real_t> qcoefs;
         gsQuasiInterpolate<real_t>::Taylor2D(basis, g, basis.degree(0), qcoefs);
         CHECK_CLOSE(0.0, (qcoefs - coefs).cwiseAbs().maxCoeff(), tol);
+    }
+
+    // Taylor QI is defined for tensor B-spline bases only: the bulk and the
+    // per-index localTaylor on a THB basis and the 1-D Taylor wrapper on a 2-D
+    // basis must throw. localIntpl and localL2 do not support non-truncated
+    // hierarchical (HB) bases and must throw; that guard is a type check, so
+    // the HB basis is unrefined. Nothing is evaluated (every call throws
+    // first), so there is no numerical expectation or tolerance.
+    TEST(rejects_unsupported)
+    {
+        // A THB basis refined in [0,1/2]^2, the data x*y and the Taylor order r = 2.
+        gsKnotVector<real_t> kv(0.0, 1.0, 3, 3); // deg 2
+        gsTensorBSplineBasis<2,real_t> tb(kv, kv);
+        gsTHBSplineBasis<2,real_t> thb(tb);
+        gsMatrix<real_t> box(2,2);
+        box << 0.0, 0.5, 0.0, 0.5;
+        thb.refine(box);
+
+        gsFunctionExpr<real_t> f("x*y", 2);
+        const index_t r = 2;
+        gsMatrix<real_t> coefs;
+        // Bulk Taylor QI on a THB basis.
+        CHECK_THROW(gsQuasiInterpolate<real_t>::localTaylor(thb, f, r, coefs), std::runtime_error);
+        // The same through the gsBasis overload, one coefficient index.
+        CHECK_THROW(gsQuasiInterpolate<real_t>::localTaylor(static_cast<const gsBasis<real_t>&>(thb), f, r, index_t(0)), std::runtime_error);
+        // The 1-D Taylor wrapper applied to a 2-D basis.
+        CHECK_THROW(gsQuasiInterpolate<real_t>::Taylor(tb, f, r, coefs), std::runtime_error);
+
+        // Non-truncated hierarchical basis, unrefined (the guard is a type check).
+        gsHBSplineBasis<2,real_t> hb(tb);
+        // Local interpolation and local L2 QI on the HB basis.
+        CHECK_THROW(gsQuasiInterpolate<real_t>::localIntpl(hb, f, coefs), std::runtime_error);
+        CHECK_THROW(gsQuasiInterpolate<real_t>::localL2(hb, f, coefs), std::runtime_error);
     }
 
     // ============================= localIntpl ==============================
@@ -219,6 +232,42 @@ SUITE(gsQuasiInterpolate_test)
         CHECK_CLOSE(0.0, errVsFun(basis, f, coefs), tol);
     }
 
+    // localIntpl is a projector on THB spaces (Speleers & Manni, Numer. Math. 132
+    // (2016) 155-184): it returns the coefficients of a spline; checked on a corner
+    // THB, its mixed-level west boundary basis and a strip THB. Tolerance 1e-11:
+    // round-off of one small dense (p+1)^d solve per coefficient (about 7e-13 here).
+    TEST(intpl_projector_THB)
+    {
+        // Cubic 4x4-element tensor basis on the unit square; 'corner' is refined in
+        // [0,1/2]^2, 'strip' in [0,1/8]x[0,1] (a full-height strip one level finer
+        // along the west side); 'west' is the boundary basis of 'corner' on the west side.
+        gsKnotVector<real_t> kv(0.0, 1.0, 3, 4); // deg 3, 4 elements
+        gsTensorBSplineBasis<2,real_t> tb(kv, kv);
+        gsTHBSplineBasis<2,real_t> corner(tb), strip(tb);
+        gsMatrix<real_t> box(2,2);
+        box << 0.0, 0.5, 0.0, 0.5;
+        corner.refine(box);
+        box << 0.0, 0.125, 0.0, 1.0;
+        strip.refine(box);
+        gsBasis<real_t>::uPtr west = corner.boundaryBasis(boundary::west);
+        // Premise: the corner refinement reaches the west side, so its boundary basis is
+        // mixed-level; otherwise it would be the plain tensor case.
+        CHECK(west->size() > tb.boundaryBasis(boundary::west)->size());
+
+        const gsBasis<real_t> * bases[3] = { &corner, west.get(), &strip };
+        for (index_t b = 0; b != 3; ++b)
+        {
+            // A spline of basis b with distinct coefficients sin(0.7 i + 0.3) is quasi-interpolated
+            // and compared coefficient-wise with the data.
+            gsMatrix<real_t> c(bases[b]->size(), 1), res;
+            for (index_t i = 0; i != c.rows(); ++i)
+                c(i,0) = math::sin(0.7*(real_t)i + 0.3);
+            gsGeometry<real_t>::uPtr f = bases[b]->makeGeometry(c);
+            gsQuasiInterpolate<real_t>::localIntpl(*bases[b], *f, res);
+            CHECK_CLOSE(0.0, (res - c).cwiseAbs().maxCoeff(), 1e-11);
+        }
+    }
+
     // ============================== localL2 ================================
 
     // Local L2 projection reproduces polynomials up to the basis degree.
@@ -247,6 +296,44 @@ SUITE(gsQuasiInterpolate_test)
         gsMatrix<real_t> coefs;
         gsQuasiInterpolate<real_t>::localL2(basis, f, coefs);
         CHECK_CLOSE(0.0, errVsFun(basis, f, coefs), tol);
+    }
+
+    // localL2 on a rational THB basis with genuine weights reproduces a spline of
+    // the basis coefficient-wise, in 2-D and on its west boundary basis. Tolerance
+    // 1e-8: the Gram system's condition number is the square of the collocation
+    // matrix's (round-off about 3.5e-11 here, at p=3).
+    TEST(l2_projector_rationalTHB)
+    {
+        gsKnotVector<real_t> kv(0.0, 1.0, 3, 4); // deg 3, 4 elements
+        gsTensorBSplineBasis<2,real_t> tb(kv, kv);
+        gsTHBSplineBasis<2,real_t> thb(tb);
+        // Cubic 4x4-element basis on the unit square, THB-refined in [0,1/2]^2.
+        gsMatrix<real_t> box(2,2);
+        box << 0.0, 0.5, 0.0, 0.5;
+        thb.refine(box);
+        // Weights 1.25 + 0.75 sin(1.3 i + 0.1), so in [0.5, 2].
+        gsMatrix<real_t> w(thb.size(), 1);
+        for (index_t i = 0; i != w.rows(); ++i)
+            w(i,0) = 1.25 + 0.75*math::sin(1.3*(real_t)i + 0.1);
+        // Premise: the weights are genuinely non-constant (constant weights reduce the rational
+        // basis to the polynomial THB basis, which would test the rational path only trivially).
+        // The formula bounds the spread by 1.5; 0.5 is a third of that and far from the constant case 0.
+        CHECK(w.maxCoeff() - w.minCoeff() > 0.5);
+        gsRationalTHBSplineBasis<2,real_t> rb(thb.clone().release(), w);
+        gsBasis<real_t>::uPtr west = rb.boundaryBasis(boundary::west);
+
+        const gsBasis<real_t> * bases[2] = { &rb, west.get() };
+        for (index_t b = 0; b != 2; ++b)
+        {
+            // A spline of basis b with distinct coefficients sin(0.7 i + 0.3) is projected
+            // and compared coefficient-wise with the data.
+            gsMatrix<real_t> c(bases[b]->size(), 1), res;
+            for (index_t i = 0; i != c.rows(); ++i)
+                c(i,0) = math::sin(0.7*(real_t)i + 0.3);
+            gsGeometry<real_t>::uPtr f = bases[b]->makeGeometry(c);
+            gsQuasiInterpolate<real_t>::localL2(*bases[b], *f, res);
+            CHECK_CLOSE(0.0, (res - c).cwiseAbs().maxCoeff(), 1e-8);
+        }
     }
 
     // ============================= Schoenberg ==============================
