@@ -70,4 +70,34 @@ SUITE(gsGeometry_test)                 // The suite should have the same name as
         }
     }
 
+    // closestPointTo converges with either minimizer (Newton, or L-BFGS with HLBFGS).
+    TEST(closestPointTo_converges)
+    {
+        gsGeometry<>::uPtr sq = gsNurbsCreator<>::BSplineSquare();
+        gsVector<> pt(2), res(2);
+        pt << 0.3, 0.6;
+
+        res << 0.1, 0.1;
+        sq->closestPointTo(pt, res, 1e-6, true, 100, 0.5);
+        CHECK_CLOSE(0.0, (res - pt).norm(), 1e-10);
+    }
+
+    // max_loop and damping_factor of the Newton iteration, which does not
+    // depend on HLBFGS. On the identity map the Jacobian is I: one step damped by 0.5 (0.755 at iteration 1) stops
+    // 0.245*||pt-x0|| ~ 0.13 short; 100 steps converge to pt.
+    TEST(newtonRaphson_maxIter_damping)
+    {
+        gsGeometry<>::uPtr sq = gsNurbsCreator<>::BSplineSquare();
+        gsVector<> pt(2), arg(2);
+        pt << 0.3, 0.6;
+
+        arg << 0.1, 0.1;
+        sq->newtonRaphson(pt, arg, true, 1e-12, 1, 0.5);
+        CHECK((arg - pt).norm() > 1e-2);
+
+        arg << 0.1, 0.1;
+        sq->newtonRaphson(pt, arg, true, 1e-12, 100, 0.5);
+        CHECK_CLOSE(0.0, (arg - pt).norm(), 1e-10);
+    }
+
 }

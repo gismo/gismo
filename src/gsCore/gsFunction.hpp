@@ -476,9 +476,10 @@ gsMatrix<T> gsFunction<T>::argMin(const T accuracy,
     // gsIpOpt<T> solver( &fmin );
     //gsGradientDescent<T> solver( &fmin );
     gsHLBFGS<T> solver( &fmin );
-    solver.options().setInt("MaxIterations",100);
+    // L-BFGS chooses its step by line search, so damping_factor applies to Newton only
+    solver.options().setInt("MaxIterations",max_loop);
+    solver.options().setReal("MinGradLen",accuracy);
     solver.options().setInt("Verbose",0);
-    //MinStep..1e-12
     solver.solve(result);
     result = solver.currentDesign();
     return result;
