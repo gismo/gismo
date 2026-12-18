@@ -80,7 +80,7 @@ struct gsQuasiInterpolate
      * Tensor, NURBS, THB and rational THB bases use the per-index local
      * interpolation (for THB: Speleers & Manni, Numer. Math. 132 (2016) 155-184),
      * evaluated in parallel over the indices. A non-truncated hierarchical (HB)
-     * basis uses the level-by-level scheme of localHBLevels; a rational basis
+     * basis uses the level-by-level scheme of levelwiseHB_impl; a rational basis
      * over HB throws.
      * The basis is checked before the parallel loop: an exception thrown
      * inside an OpenMP parallel region cannot propagate and terminates the
@@ -180,7 +180,7 @@ struct gsQuasiInterpolate
      * - rational THB: localL2Rational.
      *
      * A non-truncated hierarchical (HB) basis uses the level-by-level scheme
-     * of localHBLevels (every direction needs degree >= 1); a rational basis
+     * of levelwiseHB_impl (every direction needs degree >= 1); a rational basis
      * over HB throws. Checked before the parallel loops (see the bulk localIntpl).
      *
      * The local functional is a discrete L2 projection with a Gauss-Lobatto
@@ -373,8 +373,13 @@ protected:
     static bool isNonTruncatedHierarchical(const gsBasis<T> & b);
 
     /// Bulk HB quasi-interpolation (interpolation, or local L2 if \a L2): rejects a rational basis, then
-    /// dispatches on the dimension d = 1..4 to localHBLevels.
-    static void localHB(const gsBasis<T> & b, const gsFunction<T> & fun, gsMatrix<T> & result, bool L2);
+    /// dispatches on the dimension d = 1..4 to levelwiseHB_impl.
+    /// HB needs its own scheme because the THB one relies on truncation: by preservation of
+    /// coefficients (Giannelli, Juettler, Speleers, Adv. Comput. Math. 40 (2014) 459-490) a THB
+    /// coefficient is the level-l tensor coefficient on one level-l cell, so each coefficient
+    /// is computed independently. Without truncation, active coarser functions do not vanish
+    /// on finer cells; their part must be subtracted first, so the levels run in sequence.
+    static void levelwiseHB(const gsBasis<T> & b, const gsFunction<T> & fun, gsMatrix<T> & result, bool L2);
 
     /**
      * @brief Level-by-level quasi-interpolation on a non-truncated hierarchical (HB) basis.
@@ -396,7 +401,7 @@ protected:
      * with one makeGeometry per level.
      */
     template<short_t d>
-    static void localHBLevels(const gsHTensorBasis<d,T> & b, const gsFunction<T> & fun,
+    static void levelwiseHB_impl(const gsHTensorBasis<d,T> & b, const gsFunction<T> & fun,
                               gsMatrix<T> & result, bool L2);
 
     /**

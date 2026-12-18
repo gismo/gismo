@@ -15,9 +15,59 @@
 
 #include <gsIO/gsXml.h>
 #include <gsIO/gsXmlGenericUtils.hpp>
+#include <gsUtils/gsQuasiInterpolate.h>
 
 namespace gismo
 {
+
+template<short_t d, class T>
+void gsRationalTHBSpline<d,T>::degreeElevate(short_t const i, short_t const dir)
+{
+    typename Basis::uPtr b = this->basis().clone();
+    b->degreeElevate(i, dir);
+    gsMatrix<T> coefs;
+    gsQuasiInterpolate<T>::localIntpl(*b, *this, coefs);
+    delete this->m_basis;
+    this->m_basis = b.release();
+    this->m_coefs.swap(coefs);
+}
+
+template<short_t d, class T>
+void gsRationalTHBSpline<d,T>::degreeReduce(short_t const i, short_t const dir)
+{
+    typename Basis::uPtr b = this->basis().clone();
+    b->degreeReduce(i, dir);
+    gsMatrix<T> coefs;
+    gsQuasiInterpolate<T>::localIntpl(*b, *this, coefs);
+    delete this->m_basis;
+    this->m_basis = b.release();
+    this->m_coefs.swap(coefs);
+}
+
+template<short_t d, class T>
+void gsRationalTHBSpline<d,T>::degreeIncrease(short_t const i, short_t const dir)
+{
+    typename Basis::uPtr b = this->basis().clone();
+    b->degreeIncrease(i, dir);
+    gsMatrix<T> coefs;
+    gsQuasiInterpolate<T>::localIntpl(*b, *this, coefs);
+    delete this->m_basis;
+    this->m_basis = b.release();
+    this->m_coefs.swap(coefs);
+}
+
+template<short_t d, class T>
+void gsRationalTHBSpline<d,T>::degreeDecrease(short_t const i, short_t const dir)
+{
+    typename Basis::uPtr b = this->basis().clone();
+    b->degreeDecrease(i, dir);
+    gsMatrix<T> coefs;
+    gsQuasiInterpolate<T>::localIntpl(*b, *this, coefs);
+    delete this->m_basis;
+    this->m_basis = b.release();
+    this->m_coefs.swap(coefs);
+}
+
 namespace internal
 {
 

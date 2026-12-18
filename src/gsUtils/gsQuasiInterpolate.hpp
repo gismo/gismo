@@ -224,25 +224,25 @@ gsMatrix<T> gsQuasiInterpolate<T>::localL2(const gsBasis<T> &bb,
 }
 
 template<typename T>
-void gsQuasiInterpolate<T>::localHB(const gsBasis<T> &bb, const gsFunction<T> &fun,
+void gsQuasiInterpolate<T>::levelwiseHB(const gsBasis<T> &bb, const gsFunction<T> &fun,
                                     gsMatrix<T> & result, bool L2)
 {
     // All checks precede the OpenMP regions: an exception inside one terminates the process
     GISMO_ENSURE(!bb.isRational(), "gsQuasiInterpolate: a rational basis over a non-truncated hierarchical (HB) basis is not supported. Use a rational THB basis instead.");
     if (const gsHTensorBasis<1,T>* b = dynamic_cast<const gsHTensorBasis<1,T>*>(&bb))
-        return localHBLevels(*b, fun, result, L2);
+        return levelwiseHB_impl(*b, fun, result, L2);
     if (const gsHTensorBasis<2,T>* b = dynamic_cast<const gsHTensorBasis<2,T>*>(&bb))
-        return localHBLevels(*b, fun, result, L2);
+        return levelwiseHB_impl(*b, fun, result, L2);
     if (const gsHTensorBasis<3,T>* b = dynamic_cast<const gsHTensorBasis<3,T>*>(&bb))
-        return localHBLevels(*b, fun, result, L2);
+        return levelwiseHB_impl(*b, fun, result, L2);
     if (const gsHTensorBasis<4,T>* b = dynamic_cast<const gsHTensorBasis<4,T>*>(&bb))
-        return localHBLevels(*b, fun, result, L2);
+        return levelwiseHB_impl(*b, fun, result, L2);
     GISMO_ERROR("gsQuasiInterpolate: unsupported hierarchical basis.");
 }
 
 template<typename T>
 template<short_t d>
-void gsQuasiInterpolate<T>::localHBLevels(const gsHTensorBasis<d,T> &b, const gsFunction<T> &fun,
+void gsQuasiInterpolate<T>::levelwiseHB_impl(const gsHTensorBasis<d,T> &b, const gsFunction<T> &fun,
                                           gsMatrix<T> & result, bool L2)
 {
     using Real = gsQuadrature::Real;
@@ -301,7 +301,7 @@ void gsQuasiInterpolate<T>::localL2(const gsBasis<T> &b,
     GISMO_ASSERT(b.domainDim()==fun.domainDim(),"Domain dimensions should be equal");
     if (isNonTruncatedHierarchical(b))
     {
-        localHB(b, fun, result, true);
+        levelwiseHB(b, fun, result, true);
         return;
     }
     //assert b.domainDim()==fun.domainDim()
@@ -797,7 +797,7 @@ void gsQuasiInterpolate<T>::localIntpl(const gsBasis<T> &b,
     GISMO_ASSERT(b.domainDim()==fun.domainDim(),"Domain dimensions should be equal");
     if (isNonTruncatedHierarchical(b))
     {
-        localHB(b, fun, result, false);
+        levelwiseHB(b, fun, result, false);
         return;
     }
     //assert b.domainDim()==fun.domainDim()

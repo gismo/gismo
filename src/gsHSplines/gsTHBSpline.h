@@ -129,7 +129,7 @@ public:
     /// elevated space contains the old one. The coefficients come from the
     /// hierarchical quasi-interpolant (Speleers & Manni, Numer. Math. 132
     /// (2016) 155-184) for THB bases; HB bases use the level-by-level scheme
-    /// of gsQuasiInterpolate::localHBLevels. Cost O(n (p+1)^{3d}) for n
+    /// of gsQuasiInterpolate::levelwiseHB_impl. Cost O(n (p+1)^{3d}) for n
     /// functions of the elevated degree p: per function a (p+1)^d local
     /// evaluation and a dense LU solve. The operator is local; for HB the
     /// levels are processed in sequence.

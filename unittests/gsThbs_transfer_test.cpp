@@ -2,7 +2,7 @@
 
     @brief Tests the degree change of hierarchical (THB, HB, rational THB)
     geometries by quasi-interpolation, the slice of a THB geometry, and the
-    coincident-site and non-finite-site checks of gsBasis::interpolateData.
+    non-finite-site check of gsBasis::interpolateData.
 
     Exactness argument of the hierarchical tests: a quasi-interpolant that is
     a projector onto the target space reproduces a geometry that already lies
@@ -10,7 +10,7 @@
     hierarchical quasi-interpolant is such a projector (H. Speleers, C. Manni,
     "Effortless quasi-interpolation in hierarchical spaces", Numer. Math. 132
     (2016) 155-184). For HB bases the level-by-level scheme is a projector by
-    the argument in the doxygen of gsQuasiInterpolate::localHBLevels, which is
+    the argument in the doxygen of gsQuasiInterpolate::levelwiseHB_impl, which is
     derived there and claims no literature reference. The tensor-product
     controls give their own argument in their comments. The reference is always
     a copy of the geometry taken before the transfer, never the smooth map the
@@ -130,9 +130,9 @@ SUITE(gsThbs_transfer_test)
     // degreeIncrease raises the smoothness along with the degree, so the new
     // space in general does not contain the old geometry and the transfer is a
     // genuine quasi-interpolant: bounded but not exact. At degree 3 with C^2
-    // (simple knots) the hierarchical anchors of two levels coincide, which
-    // makes anchor collocation singular; interpolateData must refuse such sites.
-    TEST(thb_degreeIncrease_bounded_collocationRefused)
+    // (simple knots) the hierarchical anchors of two levels coincide, so anchor
+    // collocation would be singular; quasi-interpolation does not use them.
+    TEST(thb_degreeIncrease_bounded)
     {
         // Degree 2, 4x4 elements, lower-left quarter refined once.
         gsKnotVector<real_t> kv(0.0, 1.0, 3, 3);
@@ -181,19 +181,6 @@ SUITE(gsThbs_transfer_test)
         for (index_t j = 0; j < v0.cols(); ++j)
             maxDist = (std::max)(maxDist, (v1.col(j) - v0.col(j)).norm());
         CHECK(maxDist <= 1e-2 * D);
-
-        // Anchor collocation on the increased basis: evaluate the old geometry
-        // at the anchors; the anchors contain coincident pairs between levels.
-        const gsBasis<real_t> & b = geo.basis();
-        gsMatrix<real_t> an = b.anchors(), vals;
-        g0.eval_into(an, vals);
-        // Guard against the throw coming from a size check instead of the
-        // coincidence check: the data and sites must be consistent.
-        CHECK_EQUAL(b.size(), an.cols());
-        CHECK_EQUAL(an.cols(), vals.cols());
-        CHECK_EQUAL(2, an.rows());
-        // GISMO_ERROR throws std::runtime_error in every build type.
-        CHECK_THROW(b.interpolateData(vals, an), std::runtime_error);
     }
 
     // The same exactness argument for the hierarchical B-spline basis without
@@ -560,44 +547,8 @@ SUITE(gsThbs_transfer_test)
         CHECK_CLOSE(0.0, (v1 - v0).cwiseAbs().maxCoeff(), 1e-10);
     }
 
-    // Control: tensor-product anchors are distinct, so interpolateData must not
-    // throw, and interpolating the values of a geometry at its own anchors
-    // (unisolvent collocation) returns that geometry.
-    TEST(tensor_interpolateData_control)
-    {
-        // Degree 2, 4x4 elements, tensor-product basis without refinement.
-        gsKnotVector<real_t> kv(0.0, 1.0, 3, 3);
-        gsTensorBSplineBasis<2,real_t> tb(kv, kv);
-
-        // Smooth map sampled by quasi-interpolation.
-        gsFunctionExpr<real_t> map("x + 0.1*sin(pi*x)*sin(pi*y)",
-                                   "y - 0.1*sin(pi*x)*sin(pi*y)", 2);
-        gsMatrix<real_t> coefs;
-        gsQuasiInterpolate<real_t>::localIntpl(tb, map, coefs);
-        gsTensorBSpline<2,real_t> g(tb, coefs);
-
-        // Collocate the geometry at its own anchors.
-        gsMatrix<real_t> an = tb.anchors(), vals;
-        g.eval_into(an, vals);
-        gsGeometry<real_t>::uPtr h = tb.interpolateData(vals, an);
-
-        // Compare the collocated geometry with g on a 50x50 grid.
-        gsMatrix<real_t> supp = g.basis().support();
-        gsVector<real_t> lo = supp.col(0), up = supp.col(1);
-        gsMatrix<real_t> pts = uniformPointGrid(lo, up, 2500);
-        gsMatrix<real_t> v0, v1;
-        g.eval_into(pts, v0);
-        h->eval_into(pts, v1);
-
-        // Exact in exact arithmetic (the collocation matrix is nonsingular and
-        // g lies in the space); 1e-10 leaves several orders over the round-off of
-        // the collocation solve (observed 4.4e-16 here).
-        CHECK_EQUAL(v0.cols(), v1.cols());
-        CHECK_CLOSE(0.0, (v1 - v0).cwiseAbs().maxCoeff(), 1e-10);
-    }
-
     // A NaN coordinate in the sites is refused with an error rather than fed
-    // to the coincidence check or the solver.
+    // to the solver.
     TEST(interpolateData_nonFiniteSite_refused)
     {
         // Degree 2, 4x4 elements, tensor basis: its anchors are unisolvent, so

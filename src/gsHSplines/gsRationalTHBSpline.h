@@ -16,7 +16,6 @@
 #include <gsCore/gsGeometry.h>
 #include <gsHSplines/gsRationalTHBSplineBasis.h>
 #include <gsCore/gsForwardDeclarations.h>
-#include <gsUtils/gsQuasiInterpolate.h>
 
 
 namespace gismo
@@ -125,16 +124,7 @@ public:
     /// Cost O(n (p+1)^{3d}) for n functions of the elevated degree p, for the
     /// weights and again for the coefficients: per function a (p+1)^d local
     /// evaluation and a dense LU solve. The operator is local.
-    void degreeElevate(short_t const i = 1, short_t const dir = -1) override
-    {
-        typename Basis::uPtr b = this->basis().clone();
-        b->degreeElevate(i, dir);
-        gsMatrix<T> coefs;
-        gsQuasiInterpolate<T>::localIntpl(*b, *this, coefs);
-        delete this->m_basis;
-        this->m_basis = b.release();
-        this->m_coefs.swap(coefs);
-    }
+    void degreeElevate(short_t const i = 1, short_t const dir = -1) override;
 
     /// Reduces the degree by \a i in direction \a dir (all directions
     /// if \a dir = -1). The weights are transferred by the gsTHBSpline
@@ -142,16 +132,7 @@ public:
     /// lower-degree space, exact only when the geometry lies in it.
     /// The weights are quasi-interpolated as well and, since this transfer is
     /// in general not exact, may lose positivity.
-    void degreeReduce(short_t const i = 1, short_t const dir = -1) override
-    {
-        typename Basis::uPtr b = this->basis().clone();
-        b->degreeReduce(i, dir);
-        gsMatrix<T> coefs;
-        gsQuasiInterpolate<T>::localIntpl(*b, *this, coefs);
-        delete this->m_basis;
-        this->m_basis = b.release();
-        this->m_coefs.swap(coefs);
-    }
+    void degreeReduce(short_t const i = 1, short_t const dir = -1) override;
 
     /// Increases the degree by \a i in direction \a dir (all directions
     /// if \a dir = -1), raising the smoothness with it. The weights are
@@ -162,16 +143,7 @@ public:
     /// map) already lie in the increased space.
     /// The weights are quasi-interpolated as well and, since this transfer is
     /// in general not exact, may lose positivity.
-    void degreeIncrease(short_t const i = 1, short_t const dir = -1) override
-    {
-        typename Basis::uPtr b = this->basis().clone();
-        b->degreeIncrease(i, dir);
-        gsMatrix<T> coefs;
-        gsQuasiInterpolate<T>::localIntpl(*b, *this, coefs);
-        delete this->m_basis;
-        this->m_basis = b.release();
-        this->m_coefs.swap(coefs);
-    }
+    void degreeIncrease(short_t const i = 1, short_t const dir = -1) override;
 
     /// Decreases the degree by \a i in direction \a dir (all directions
     /// if \a dir = -1). The weights are transferred by the gsTHBSpline
@@ -179,16 +151,7 @@ public:
     /// lower-degree space, exact only when the geometry lies in it.
     /// The weights are quasi-interpolated as well and, since this transfer is
     /// in general not exact, may lose positivity.
-    void degreeDecrease(short_t const i = 1, short_t const dir = -1) override
-    {
-        typename Basis::uPtr b = this->basis().clone();
-        b->degreeDecrease(i, dir);
-        gsMatrix<T> coefs;
-        gsQuasiInterpolate<T>::localIntpl(*b, *this, coefs);
-        delete this->m_basis;
-        this->m_basis = b.release();
-        this->m_coefs.swap(coefs);
-    }
+    void degreeDecrease(short_t const i = 1, short_t const dir = -1) override;
 
     // /// Inserts knot \a knot at direction \a dir, \a i times
     // void insertKnot( T knot, int dir, int i = 1)
@@ -253,3 +216,7 @@ protected:
 
 
 } // namespace gismo
+
+#ifndef GISMO_BUILD_LIB
+#include GISMO_HPP_HEADER(gsRationalTHBSpline.hpp)
+#endif

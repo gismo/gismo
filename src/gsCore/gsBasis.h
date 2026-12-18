@@ -937,22 +937,10 @@ public:
     /// converge, a warning is printed and the (possibly inaccurate)
     /// interpolant is still returned.
     ///
-    /// An error is raised if
-    /// - a coordinate of \a pts is NaN or infinite, or
-    /// - two sites coincide (the collocation matrix would be singular).
-    ///
-    /// Two sites coincide when their max-norm distance is at most
-    /// tol = 1000 * eps * max(1, D), with eps = std::numeric_limits<T>::epsilon()
-    /// and D the max-norm extent of the bounding box of \a pts, i.e.
-    /// (pts.rowwise().maxCoeff() - pts.rowwise().minCoeff()).maxCoeff().
-    /// The tolerance scales with the extent D of the sites, not with their
-    /// distance from the origin.
-    ///
-    /// For T = double, tol is about 2.2e-13 * max(1, D), which is not a
-    /// practical limit. For T = float (eps ~ 1.19e-7), tol is about
-    /// 1.2e-4 * max(1, D): sites closer than that are refused, so Greville
-    /// sites of a degree-p basis on [0,1] are rejected when it has more than
-    /// roughly 8000/p elements per direction.
+    /// An error is raised if a coordinate of \a pts is NaN or infinite.
+    /// Coincident sites make the collocation matrix singular and are not
+    /// detected. The anchors of a hierarchical basis can coincide across
+    /// levels; use gsQuasiInterpolate for such bases.
     ///
     /// @param vals values at the sites, one column per site
     /// @param pts  sites, one column per site and dim() rows
