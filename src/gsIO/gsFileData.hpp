@@ -168,6 +168,9 @@ template<class T>
 bool gsFileData<T>::read(String const & fn, bool recursive)
 {
     m_lastPath = gsFileManager::find(fn);
+    if ( m_lastPath.empty() ) // try to find compressed file
+        m_lastPath = gsFileManager::find(fn  + ".gz" );
+
     if ( m_lastPath.empty() )
     {
         gsWarn<<"gsFileData: Problem with file "<<fn<<": File not found.\n";
@@ -176,7 +179,7 @@ bool gsFileData<T>::read(String const & fn, bool recursive)
     }
 
     // Identify filetype by extension
-    String ext = gsFileManager::getExtension(fn);
+    String ext = gsFileManager::getExtension(m_lastPath);
 
     if (ext== "xml")
         return readXmlFile(m_lastPath, recursive);
