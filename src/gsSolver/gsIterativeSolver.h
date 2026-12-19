@@ -220,7 +220,7 @@ public:
     void setMaxIterations(index_t max_iters)                   { m_max_iters = max_iters; }
 
     /// Set the tolerance for the error criteria on the relative residual error (default: 1e-10)
-    void setTolerance(T tol)                                   { m_tol = tol; }
+    void setTolerance(gsOptionList::Real tol)                   { m_tol = tol; }
 
     /// The number of iterations needed to reach the error criteria
     index_t iterations() const                                 { return m_num_iter; }

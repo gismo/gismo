@@ -32,7 +32,7 @@ inline T garanzhaChi(const T D, const T eps) {
   const T root = math::sqrt(D * D + eps * eps);
   // For D < 0, D + root suffers from cancellation; use the equivalent form
   // (D + root) = eps^2 / (root - D)
-  return (D < 0 ? 0.5 * eps * eps / (root - D) : 0.5 * (D + root));
+  return (D < 0 ? T(0.5 * eps * eps / (root - D)) : T(0.5 * (D + root)));
 }
 
 /// Cofactor matrix cof(J) = det(J) J^{-T} of a 2x2 or 3x3 matrix; it is
@@ -1863,7 +1863,7 @@ gsMultiPatch<T> gsBarrierCore<d, T>::chordScaled(const gsMultiPatch<T> &mp) {
   // intervals longer than 1e-5)
   T longest = 0;
   for (size_t i = 0; i != np * d; ++i) {
-    if (count[i] > 0) { longest = std::max(longest, sum[i] / count[i]); }
+    if (count[i] > 0) { longest = math::max(longest, sum[i] / count[i]); }
   }
   gsMultiPatch<T> result = mp;
   for (size_t ip = 0; ip != np; ++ip) {
@@ -3305,7 +3305,7 @@ class gsRegularizedStage {
   /// search; once unfolded, no step folds again. final = false: untangling
   /// (stops once unfolded and settled); final = true: to convergence
   /// (PDE.EnergyTol), with eps <= epsShrink * min det(J) once unfolded.
-  void minimizeEnergy(gsVector<T> &x, T &Dmin, const bool final);
+  void minimizeEnergy(gsVector<T> &x, T &Dmin, const bool _final);
 
   /// Regularized H1 stage (Anderson acceleration with the Jacobian as
   /// preconditioner and the step control) from the unfolded \a x; returns
@@ -3500,7 +3500,7 @@ void gsRegularizedStage<d, T>::linearSolve(NewtonSolver &solver,
       hessian.template selfadjointView<gsEigen::Lower>();
   solver.amg->compute(full);
   gsConjugateGradient<T> cg(full, solver.amg);
-  cg.setTolerance(forcing);
+  cg.setTolerance(cast<T, gsOptionList::Real>(forcing));
   cg.setMaxIterations(m_constants.maxCGIterations);
   gsMatrix<T> solution = gsMatrix<T>::Zero(gradient.size(), 1);
   cg.solve(gradient, solution);
@@ -3510,23 +3510,23 @@ void gsRegularizedStage<d, T>::linearSolve(NewtonSolver &solver,
 
 template<short_t d, typename T>
 void gsRegularizedStage<d, T>::minimizeEnergy(gsVector<T> &x, T &Dmin,
-                                              const bool final) {
+                                              const bool _final) {
   // Hessian: as set by PDE.EnergyHessian; automatic: projected Newton for the
   // final minimization of volumes, Gauss-Newton otherwise
   index_t hessianType = m_options.getInt("PDE.EnergyHessian");
   if (hessianType < Core::EnergyHessian::GaussNewton
       || hessianType > Core::EnergyHessian::ProjectedNewton) {
-    hessianType = (final && 3 == d) ? Core::EnergyHessian::ProjectedNewton
+    hessianType = (_final && 3 == d) ? Core::EnergyHessian::ProjectedNewton
                                     : Core::EnergyHessian::GaussNewton;
   }
-  const index_t maxIterations = final ? m_constants.maxFinalIterations
+  const index_t maxIterations = _final ? m_constants.maxFinalIterations
                                       : m_constants.maxUntangleIterations;
-  const T tolerance = final ? T(m_options.getReal("PDE.EnergyTol"))
+  const T tolerance = _final ? T(m_options.getReal("PDE.EnergyTol"))
                             : m_constants.untangleTol;
-  verboseLog(final ? std::string("\nMinimizing the regularized Winslow "
+  verboseLog(_final ? std::string("\nMinimizing the regularized Winslow "
                                  "energy (final stage)...")
                    : "\nThe starting point is folded (min det(J) / mean det(J) = "
-                         + std::to_string(Dmin / m_meanDet)
+                         + util::to_string(Dmin / m_meanDet)
                          + "). Start untangling...", m_verbose);
 
   T eps = m_epsMin;
@@ -3548,7 +3548,7 @@ void gsRegularizedStage<d, T>::minimizeEnergy(gsVector<T> &x, T &Dmin,
     // to convergence, once unfolded: chi ~ det(J) everywhere, so that the
     // energy acts as a barrier against degenerate cells (with eps > det(J)
     // it is bounded there)
-    if (final && Dmin > 0) { eps = std::min(eps, m_constants.epsShrink * Dmin); }
+    if (_final && Dmin > 0) { eps = math::min(eps, m_constants.epsShrink * Dmin); }
 
     timer.restart();
     const T W0 = energy(x);
@@ -3589,7 +3589,7 @@ void gsRegularizedStage<d, T>::minimizeEnergy(gsVector<T> &x, T &Dmin,
     x = trial;
     Dmin = D1;
     if (m_verbose > 1) {
-      gsInfo << (final ? "  energy iter " : "  untangling iter ") << iter
+      gsInfo << (_final ? "  energy iter " : "  untangling iter ") << iter
              << ": energy = " << W1
              << ", min det(J) / mean det(J) = " << Dmin / m_meanDet << "\n";
     }
@@ -3604,12 +3604,12 @@ void gsRegularizedStage<d, T>::minimizeEnergy(gsVector<T> &x, T &Dmin,
       break;
     }
   }
-  verboseLog((final ? "Energy minimization finished after " : "Untangling finished after ")
-                 + std::to_string(iter)
+  verboseLog((_final ? "Energy minimization finished after " : "Untangling finished after ")
+                 + util::to_string(iter)
                  + " iterations, min det(J) / mean det(J) = "
-                 + std::to_string(Dmin / m_meanDet), m_verbose);
+                 + util::to_string(Dmin / m_meanDet), m_verbose);
   if (m_verbose > 0) {
-    gsInfo << (final ? "[PDE] energy minimization: " : "[PDE] untangling: ")
+    gsInfo << (_final ? "[PDE] energy minimization: " : "[PDE] untangling: ")
            << iter << " iterations, " << numEnergyEvaluations
            << " energy evaluations";
     if (m_iterative) {
@@ -5823,7 +5823,8 @@ void AndersonAcceleration<Scalar>::updateGWithPreconditioning(const Residual_t &
       } else {
         m_iterativeSolver.reset(
             new gsGMRes<Scalar>(m_preconditioner, preconditioner));
-        m_iterativeSolver->setTolerance(m_param.innerTolerance);
+        m_iterativeSolver->setTolerance(
+            cast<Scalar, gsOptionList::Real>(m_param.innerTolerance));
         m_iterativeSolver->setMaxIterations(m_param.innerMaxIterations);
       }
     }

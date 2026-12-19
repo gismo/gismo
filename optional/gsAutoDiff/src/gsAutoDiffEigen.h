@@ -48,11 +48,12 @@
 #pragma GCC diagnostic pop
 #endif
 
-// Eigen's numext::sqrt deduces its return type from the argument. For an
-// unevaluated autodiff expression (e.g. residualNorm2 / rhsNorm2 in
-// ConjugateGradient) that type is the expression itself, and the lazy
-// SqrtExpr returned by autodiff's sqrt cannot convert to it. Evaluate the
-// expression into its Dual type first.
+// Eigen's numext functions (sqrt, abs2) deduce their return type from the
+// argument. For an unevaluated autodiff expression (e.g. residualNorm2 /
+// rhsNorm2 in ConjugateGradient, or the scaled entries in stable_norm) that
+// type is the expression itself, and the lazy expression returned by
+// autodiff's operators cannot convert to it. Evaluate the expression into its
+// Dual type first.
 namespace Eigen {
 namespace internal {
 
@@ -64,6 +65,14 @@ namespace internal {
         typedef autodiff::detail::DualType<EXPR> DualT;                 \
         static inline DualT run(const EXPR & x)                         \
         { return DualT(autodiff::detail::sqrt(DualT(x))); }             \
+    };                                                                  \
+    template<TPARAMS> struct abs2_retval<EXPR>                          \
+    { typedef autodiff::detail::DualType<EXPR> type; };                 \
+    template<TPARAMS> struct abs2_impl<EXPR>                            \
+    {                                                                   \
+        typedef autodiff::detail::DualType<EXPR> DualT;                 \
+        static inline DualT run(const EXPR & x)                         \
+        { const DualT v(x); return DualT(v * v); }                      \
     };
 
 #define GISMO_COMMA ,
@@ -77,6 +86,30 @@ GISMO_AUTODIFF_EIGEN_SQRT(typename Op GISMO_COMMA typename L GISMO_COMMA typenam
 #undef GISMO_AUTODIFF_EIGEN_SQRT
 
 } // namespace internal
+
+// numext::maxi/mini take both arguments as the same type T. Mixing a Dual with
+// an unevaluated autodiff expression (e.g. maxi(m_initialShift, RealScalar(2) *
+// m_shift) in IncompleteCholesky) makes the deduction fail. Evaluate the
+// expression into the Dual type first.
+namespace numext {
+
+#define GISMO_AUTODIFF_EIGEN_MINMAX(NAME, CMP)                                \
+    template<typename X, typename Y, typename std::enable_if<                 \
+        autodiff::detail::isDual<X> && autodiff::detail::isExpr<Y> &&        \
+        !std::is_same<X, Y>::value, int>::type = 0>                           \
+    EIGEN_ALWAYS_INLINE X NAME(const X & x, const Y & y)                      \
+    { const X v(y); return (x CMP v) ? v : x; }                               \
+    template<typename X, typename Y, typename std::enable_if<                 \
+        !autodiff::detail::isDual<X> && autodiff::detail::isExpr<X> &&       \
+        autodiff::detail::isDual<Y>, int>::type = 0>                          \
+    EIGEN_ALWAYS_INLINE Y NAME(const X & x, const Y & y)                      \
+    { const Y u(x); return (u CMP y) ? y : u; }
+
+GISMO_AUTODIFF_EIGEN_MINMAX(maxi, <)
+GISMO_AUTODIFF_EIGEN_MINMAX(mini, >)
+#undef GISMO_AUTODIFF_EIGEN_MINMAX
+
+} // namespace numext
 } // namespace Eigen
 
 #ifdef GISMO_AUTODIFF_DEFINED_EIGEN
