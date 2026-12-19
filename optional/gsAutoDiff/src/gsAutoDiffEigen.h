@@ -48,6 +48,37 @@
 #pragma GCC diagnostic pop
 #endif
 
+// Eigen's numext::sqrt deduces its return type from the argument. For an
+// unevaluated autodiff expression (e.g. residualNorm2 / rhsNorm2 in
+// ConjugateGradient) that type is the expression itself, and the lazy
+// SqrtExpr returned by autodiff's sqrt cannot convert to it. Evaluate the
+// expression into its Dual type first.
+namespace Eigen {
+namespace internal {
+
+#define GISMO_AUTODIFF_EIGEN_SQRT(TPARAMS, EXPR)                         \
+    template<TPARAMS> struct sqrt_retval<EXPR>                          \
+    { typedef autodiff::detail::DualType<EXPR> type; };                 \
+    template<TPARAMS> struct sqrt_impl<EXPR>                            \
+    {                                                                   \
+        typedef autodiff::detail::DualType<EXPR> DualT;                 \
+        static inline DualT run(const EXPR & x)                         \
+        { return DualT(autodiff::detail::sqrt(DualT(x))); }             \
+    };
+
+#define GISMO_COMMA ,
+GISMO_AUTODIFF_EIGEN_SQRT(typename Op GISMO_COMMA typename R,
+                          autodiff::detail::UnaryExpr<Op GISMO_COMMA R>)
+GISMO_AUTODIFF_EIGEN_SQRT(typename Op GISMO_COMMA typename L GISMO_COMMA typename R,
+                          autodiff::detail::BinaryExpr<Op GISMO_COMMA L GISMO_COMMA R>)
+GISMO_AUTODIFF_EIGEN_SQRT(typename Op GISMO_COMMA typename L GISMO_COMMA typename C GISMO_COMMA typename R,
+                          autodiff::detail::TernaryExpr<Op GISMO_COMMA L GISMO_COMMA C GISMO_COMMA R>)
+#undef GISMO_COMMA
+#undef GISMO_AUTODIFF_EIGEN_SQRT
+
+} // namespace internal
+} // namespace Eigen
+
 #ifdef GISMO_AUTODIFF_DEFINED_EIGEN
 #undef Eigen
 #undef GISMO_AUTODIFF_DEFINED_EIGEN
