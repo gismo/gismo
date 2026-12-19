@@ -456,7 +456,7 @@ class gsObjVHPt : public gsOptProblem<T> {
   gsObjVHPt(const gsMultiPatch<T> &patches,
             gsDofMapper mapper);
 
-  T evalObj(const gsAsConstVector<T> &u) const final;
+  T evalObj(const gsAsConstVector<T> &u) const GISMO_FINAL;
 
   void gradObj2_into(const gsAsConstVector<T> &u,
                      gsAsVector<T> &result) const;
@@ -524,10 +524,10 @@ class gsObjPenaltyPt : public gsOptProblem<T> {
   gsObjPenaltyPt(const gsMultiPatch<T> &patches,
                  gsDofMapper mapper);
 
-  T evalObj(const gsAsConstVector<T> &u) const final;
+  T evalObj(const gsAsConstVector<T> &u) const GISMO_FINAL;
 
   void gradObj_into(const gsAsConstVector<T> &u,
-                    gsAsVector<T> &result) const final;
+                    gsAsVector<T> &result) const GISMO_FINAL;
 
   gsOptionList &options() { return m_options; }
 
@@ -580,7 +580,7 @@ class gsObjPenaltyPt2 : public gsOptProblem<T> {
   gsObjPenaltyPt2(const gsMultiPatch<T> &patches,
                   gsDofMapper mapper);
 
-  T evalObj(const gsAsConstVector<T> &u) const final;
+  T evalObj(const gsAsConstVector<T> &u) const GISMO_FINAL;
 
   void gradObj_into(const gsAsConstVector<T> &u,
                     gsAsVector<T> &result) const;
