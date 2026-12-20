@@ -600,10 +600,20 @@ public:
 
     /// Returns the parameters of closest point to \a pt as an argument, and the
     /// Euclidean distance as a return value
+    ///
+    /// @param pt query point
+    /// @param result parameters of the closest point (output); also the starting point if \a useInitialPoint
+    /// @param accuracy tolerance of the minimization (squared distance gradient below accuracy^2)
+    /// @param useInitialPoint start the iteration from the given \a result
+    /// @param maxIter maximum number of iterations (Newton, or L-BFGS with HLBFGS)
+    /// @param dampingFactor damping of the Newton step (ignored with HLBFGS, whose line search sets the step)
     T closestPointTo(const gsVector<T> & pt,
                         gsVector<T> & result,
                         const T accuracy = 1e-6,
-                        const bool useInitialPoint = false) const;
+                        const bool useInitialPoint = false,
+                        const index_t maxIter = 100,
+                        const T dampingFactor = 1.0
+                        ) const;
 
     /// Computes the Hausdorff distance in a single direction from *this to \a other.
     /// The Hausdorff distance is computed by taking the maximum of the shortest distances
