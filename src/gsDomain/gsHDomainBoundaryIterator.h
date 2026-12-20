@@ -58,7 +58,7 @@ public:
                               const gsHTensorBasis<d,T> & basis,
                               const boxSide & s)
     :
-    gsDomainIterator<T>(),
+    gsDomainIterator<T>(0, s),
     m_tree(tree),
     m_basis(basis)
     {
@@ -99,6 +99,10 @@ public:
         }
     }
 
+    /// @brief Returns an independent copy that continues from the current element.
+    ///
+    /// The copy refers to the same hierarchical basis as the original and is
+    /// valid only while that basis (its THB tree) is alive.
     typename gsDomainIterator<T>::uPtr clone() const override
     { return typename gsDomainIterator<T>::uPtr(new gsHDomainBoundaryIterator(*this)); }
 
