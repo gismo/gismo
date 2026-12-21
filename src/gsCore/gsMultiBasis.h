@@ -94,6 +94,10 @@ public:
     /// Copy constructor (makes deep copy)
     gsMultiBasis( const gsMultiBasis& other );
 
+    /// @brief Returns the composite domain of the bases, one piece per basis.
+    ///
+    /// The element lookups of the returned domain (elementIndex(), globalElementId())
+    /// do not follow later refinement of the bases: call domain() again after refining.
     memory::shared_ptr<gsDomain<T> > domain() const;
 
     /// Move constructor
