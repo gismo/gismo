@@ -536,4 +536,59 @@ TEST(WriteTPgrid_declaredWithPrecision)
     std::remove((fn3 + ".vts").c_str());
 }
 
+TEST(CollectionExprField)
+{
+    // A gsField built from a gsFunctionExpr, which has no support of its own,
+    // is written as one piece per patch, sampled over the parameter domain of
+    // the patch.
+    // Oracle: x+2y is linear, so its extrema on a patch are attained at the
+    // corners, which gsGridIterator samples exactly. On the physical patches
+    // [0,1]x[0,1] and [1,2]x[0,1] the ranges are [0,3] and [1,4]; as a
+    // parametric field, u+2v on [0,1]^2 has the range [0,3] on both.
+    // Tolerance: the ascii writer prints 5 decimals (default "precision"),
+    // so each value is rounded by at most 5e-6.
+    const std::string tmp = gsFileManager::getTempPath();
+    if (tmp.empty()) return;
+
+    gsMultiPatch<> mp;
+    mp.addPatch(gsNurbsCreator<>::BSplineSquare());
+    mp.addPatch(gsNurbsCreator<>::BSplineSquare(1, 1, 0));
+    gsFunctionExpr<> f("x + 2*y", 2);
+
+    const real_t lo[2][2] = {{0, 1}, {0, 0}}; // [parametric][patch]
+    const real_t hi[2][2] = {{3, 4}, {3, 3}};
+    for (index_t p = 0; p != 2; ++p)
+    {
+        const std::string base = "gsParaview_exprField" + util::to_string(p);
+        gsField<> field(mp, f, 1 == p);
+        gsParaviewCollection<real_t> collection(tmp + base);
+        collection.options().setInt("numPoints", 64);
+        collection.newTimeStep(mp, 0.0);
+        collection.addField(field, "exprField");
+        collection.saveTimeStep();
+        collection.save();
+
+        for (index_t k = 0; k != 2; ++k)
+        {
+            const std::string piece = tmp + base + "_pvd/" + base +
+                "_t0.000000_patch" + util::to_string(k) + ".vts";
+            std::ifstream file(piece.c_str());
+            const std::string s((std::istreambuf_iterator<char>(file)),
+                                std::istreambuf_iterator<char>());
+            // The values follow the opening tag of the DataArray named "exprField"
+            std::istringstream iss(s.substr(s.find('>', s.find("Name=\"exprField\"")) + 1));
+            real_t x, vmin = std::numeric_limits<real_t>::max(), vmax = -vmin;
+            index_t n = 0;
+            for (; iss >> x; ++n) { vmin = math::min(vmin, x); vmax = math::max(vmax, x); }
+            // numPoints 64 gives the 8x8 grid of gsGridIterator
+            CHECK_EQUAL(64, n);
+            CHECK_CLOSE(lo[p][k], vmin, 1e-5);
+            CHECK_CLOSE(hi[p][k], vmax, 1e-5);
+            std::remove(piece.c_str());
+        }
+        std::remove((tmp + base + ".pvd").c_str());
+        std::remove((tmp + base + "_pvd").c_str());
+    }
+}
+
 } // SUITE
