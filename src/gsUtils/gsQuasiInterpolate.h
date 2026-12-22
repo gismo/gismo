@@ -60,16 +60,38 @@ struct gsQuasiInterpolate
                                   index_t i,
                                   const gsMatrix<T> &ab);
 
+    /// Per-index local interpolation. Handles tensor, THB (exact reproduction)
+    /// and rational THB bases. Throws on a non-truncated hierarchical (HB)
+    /// basis, plain or as the source of a rational basis.
     static gsMatrix<T> localIntpl(const gsBasis<T> &b,
                                   const gsFunction<T> &fun,
                                   index_t i);
 
+    /// Per-index local interpolation on a hierarchical basis. Throws for a
+    /// non-truncated hierarchical (HB) basis.
     template<short_t d>
     static gsMatrix<T> localIntpl(const gsHTensorBasis<d,T> &b,
                                   const gsFunction<T> &fun,
                                   index_t i);
 
-
+    /**
+     * @brief Local-interpolation quasi-interpolant of \a fun on the whole basis \a b.
+     *
+     * Tensor, NURBS, THB and rational THB bases use the per-index local
+     * interpolation (for THB: Speleers & Manni, Numer. Math. 132 (2016) 155-184),
+     * evaluated in parallel over the indices. Throws on a non-truncated
+     * hierarchical (HB) basis, plain or as the source of a rational basis.
+     * The basis is checked before the parallel loop: an exception thrown
+     * inside an OpenMP parallel region cannot propagate and terminates the
+     * process.
+     *
+     * \a fun is evaluated concurrently from several OpenMP threads, so it must
+     * be thread-safe.
+     *
+     * @param b      the basis
+     * @param fun    the function to approximate
+     * @param result the coefficients, size b.size() x fun.targetDim()
+     */
     static void localIntpl(const gsBasis<T> &b,
                            const gsFunction<T> &fun,
                            gsMatrix<T> &result);
@@ -78,6 +100,23 @@ struct gsQuasiInterpolate
     /// tensor B-spline basis. Computes the \a j-th coefficient as the
     /// tensor product of the univariate Taylor quasi-interpolants (see
     /// \ref Taylor). \tparam d is the parameter-domain dimension.
+    ///
+    /// The supported bases are the tensor B-spline bases
+    /// gsTensorBSplineBasis<d,T>, d = 1..4 (including gsBSplineBasis). The
+    /// per-coefficient Taylor functional of Lyche-Morken Thm 8.5 is defined for a
+    /// single tensor knot vector; applied to the level-l tensor basis of a
+    /// hierarchical function it is not a dual functional of the hierarchical
+    /// basis and gives a wrong result. Every other basis therefore throws, in
+    /// the per-index overloads and in the bulk overload below (which throws
+    /// before its parallel loop); the gsHTensorBasis overload always throws. Use
+    /// localIntpl for hierarchical and rational bases.
+    ///
+    /// Trap: needs derivatives of \a fun of total order
+    /// \f$\sum_{\mathrm{dir}}\min(r,p_{\mathrm{dir}})\f$ at the anchor;
+    /// gsFunctionExpr provides only up to order 2.
+    ///
+    /// Cost per coefficient: one evalAllDers_into at one point plus
+    /// \f$\prod_{\mathrm{dir}}(\min(r,p_{\mathrm{dir}})+1)\f$ terms.
     template<short_t d>
     static gsMatrix<T> localTaylor(const gsTensorBSplineBasis<d,T> &b,
                                   const gsFunction<T> &fun,
@@ -95,27 +134,72 @@ struct gsQuasiInterpolate
                                 const index_t &r,
                                 index_t i);
 
+    /// @brief Bulk Taylor QI on a tensor B-spline basis, d = 1..4; throws on
+    /// any other basis before the parallel loop (see the per-coefficient
+    /// overload above for the supported bases, the reason and the cost).
     static void localTaylor(const gsBasis<T> &b,
                         const gsFunction<T>  &fun,
                         const index_t &r,
                         gsMatrix<T> & result);    
     
     
+    /// @brief Local L2 projection coefficient of function \a i on the element
+    /// \a ab, with the active functions of \a b.
     static gsMatrix<T> localL2(const gsBasis<T> &b,   
                                 const gsFunction<T>  &source,                                              
                                 index_t i,
                                 const gsMatrix<T> &ab);
 
     
+    /// @brief Local L2 projection coefficient of function \a i, dispatching on
+    /// the basis type (tensor, NURBS, THB, rational THB). Throws on a
+    /// non-truncated hierarchical (HB) basis, plain or as the source of a
+    /// rational basis.
     static gsMatrix<T> localL2(const gsBasis<T> &b,
                                 const gsFunction<T>  &source,
                                 index_t i);
 
+    /// @brief Local L2 projection coefficient of function \a i of a
+    /// hierarchical basis, with the level-l tensor basis on
+    /// elementInSupportOf(i). Throws on a non-truncated hierarchical (HB) basis.
     template<short_t d>
     static gsMatrix<T> localL2(const gsHTensorBasis<d,T> &b,
                                 const gsFunction<T>  &source,
                                 index_t i);
 
+    /**
+     * @brief Quasi-interpolation by local L2 projection.
+     *
+     * Supported bases and their paths:
+     * - tensor and NURBS: local projection with the active functions on
+     *   elementInSupportOf(i);
+     * - THB: level-l tensor basis on elementInSupportOf(i), as in
+     *   Speleers & Manni, Numer. Math. 132 (2016) 155-184 for the
+     *   interpolation variant;
+     * - rational THB: localL2Rational.
+     *
+     * Throws on a non-truncated hierarchical (HB) basis, plain or as the
+     * source of a rational basis, checked before the parallel loop (see the
+     * bulk localIntpl).
+     *
+     * The local functional is a discrete L2 projection with a Gauss-Lobatto
+     * rule of p+1 nodes per direction. That rule is exact only to degree 2p-1,
+     * so the local mass matrix is not exactly integrated. Reproduction of the
+     * space holds because the \f$(p+1)^d\f$ tensor Lobatto nodes are unisolvent
+     * for the \f$(p+1)^d\f$ local tensor functions: the collocation matrix B is
+     * square and invertible, so \f$M^{-1}BW f^T\f$ equals interpolation at the
+     * Lobatto nodes.
+     *
+     * Cost: per function one dense LU of a \f$(p+1)^d\times(p+1)^d\f$ matrix,
+     * \f$O((p+1)^{3d})\f$.
+     *
+     * \a source is evaluated concurrently from several OpenMP threads, so it
+     * must be thread-safe.
+     *
+     * @param b      the basis
+     * @param source the function to approximate
+     * @param[out] result the coefficients, size b.size() x source.targetDim()
+     */
     static void localL2(const gsBasis<T> &b,
                         const gsFunction<T>  &source,
                         gsMatrix<T> & result);
@@ -138,6 +222,9 @@ struct gsQuasiInterpolate
      * \param b     the B-spline basis of the interpolant (knots and degree)
      * \param fun   a function to approximate
      * \param r     an integer in [0,deg] (order of maximal derivatives of the function)
+     *
+     * 1-D gsBSplineBasis only; throws otherwise.
+     *
      * \param[out] result   a B-spline function, that approximates the given function
      */
     static void Taylor(const gsBasis<T> &bb, const gsFunction<T> &fun, const index_t &r, gsMatrix<T> &result);
@@ -159,6 +246,9 @@ struct gsQuasiInterpolate
      * \param b     the B-spline basis of the interpolant (knots and degree)
      * \param fun   a function to approximate
      * \param r     an integer in [0,deg] (order of maximal derivatives of the function)
+     *
+     * Forwards to localTaylor(bb, fun, r, result): tensor B-spline bases only.
+     *
      * \param[out] result   a B-spline function, that approximates the given function
      */
     static void Taylor2D(const gsBasis<T> &bb, const gsFunction<T> &fun, const index_t &r, gsMatrix<T> &result);
@@ -242,6 +332,44 @@ struct gsQuasiInterpolate
     */
 
 protected:
+
+    /**
+     * @brief Local interpolation coefficient on a rational THB-spline basis.
+     *
+     * A rational THB spline is \f$s = \sum_k c_k w_k T_k / W\f$ with
+     * \f$W = \sum_k w_k T_k\f$ and T_k the source THB functions. Hence
+     * \f$g = sW = \sum_k (c_k w_k) T_k\f$ is a THB spline, and by preservation of
+     * coefficients its level-l coefficient on a cell in \f$\Omega^l\setminus\Omega^{l+1}\f$
+     * of active function i equals \f$c_i w_i\f$. The function \a fun times \f$W\f$ is
+     * interpolated on that cell with the level-l tensor basis (as in the hierarchical
+     * quasi-interpolant of Speleers & Manni, Numer. Math. 132 (2016) 155-184; see also
+     * Giannelli, Juettler, Speleers 2014) and the result is divided by \f$w_i\f$.
+     * Weights are assumed nonzero.
+     * The error grows with the max/min weight ratio, since the coefficient is
+     * obtained by dividing by \f$w_i\f$.
+     */
+    template<short_t d>
+    static gsMatrix<T> localIntplRational(const gsRationalBasis<gsTHBSplineBasis<d,T> > & b,
+                                          const gsFunction<T> & fun,
+                                          index_t i);
+
+    /**
+     * @brief Local L2 projection coefficient on a rational THB-spline basis.
+     *
+     * As in localIntplRational, the level-l coefficient of \f$g = sW\f$ on a
+     * cell in \f$\Omega^l\setminus\Omega^{l+1}\f$ of active function i is
+     * \f$c_i w_i\f$. \a fun times \f$W\f$ is projected on that cell with the
+     * level-l tensor basis (local L2 functional of localL2) and the result is
+     * divided by \f$w_i\f$. Weights must be nonzero; accuracy degrades with the
+     * weight spread, since the coefficient is obtained by dividing by \f$w_i\f$.
+     */
+    template<short_t d>
+    static gsMatrix<T> localL2Rational(const gsRationalBasis<gsTHBSplineBasis<d,T> > & b,
+                                       const gsFunction<T> & fun,
+                                       index_t i);
+
+    /// True for a non-truncated hierarchical (HB) basis, plain or as the source of a rational basis.
+    static bool isNonTruncatedHierarchical(const gsBasis<T> & b);
 
     /**
      * @brief Compute the derivative of a certain order of a normalized polynomial (leading coefficient is 1) defined by its roots at a given point.
