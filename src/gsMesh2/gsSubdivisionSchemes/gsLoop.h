@@ -23,6 +23,12 @@ template <class Scalar=real_t>
 class GISMO_EXPORT gsLoop : public gsSubdivisionScheme<Scalar>
 {
 
+public:
+
+    typedef gsSubdivisionScheme<Scalar> Base;
+    typedef typename gsSurfMesh<Scalar>::Point Point;
+    typedef typename gsSurfMesh<Scalar>::Halfedge Halfedge;
+
 public: // Constructors
 
     /// \brief Constructor with a mesh to target.
@@ -43,6 +49,11 @@ public:
     void subdivide_impl() GISMO_OVERRIDE;
 
 private: // Helper functions
+
+    Point vertex_point(typename gsSurfMesh<Scalar>::Vertex v, index_t mask) const;
+
+    Point edge_point(typename gsSurfMesh<Scalar>::Edge e) const;
+
 
 };//namespace internal
 
