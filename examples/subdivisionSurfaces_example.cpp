@@ -35,9 +35,16 @@ int main(int argc, char** argv)
     cmd.addPlainString("filename", "File containing mesh", fn);
     cmd.addSwitch("plot", "Plot the results", plot);
     cmd.addSwitch("dual", "Create the dual mesh (graph)", dm);
-    cmd.addString("s", "scheme", "Choice of Subdivision Scheme", scheme_name);
+    cmd.addString("s", "scheme",
+                  "Subdivision scheme: Catmull-Clark (default), Doo-Sabin, Loop",
+                  scheme_name);
     cmd.addInt("r", "ref", "Number of refinement steps", r);
-    cmd.addInt("o","option","Option on subdivision scheme", option);
+    cmd.addInt("o", "option",
+               "Option of the chosen scheme (default: 0)\n"
+               "- Catmull-Clark: not used\n"
+               "- Doo-Sabin: 0 = Chaikin on the boundary, 1 = trimmed boundary\n"
+               "- Loop: 0 = simplified scheme, 1 = original scheme",
+               option);
     cmd.addSwitch("normalize", "Normalize limit normals and tangents", normalize);
     try { cmd.getValues(argc,argv); } catch (int rv) { return rv; }
       
@@ -49,8 +56,7 @@ int main(int argc, char** argv)
     gsInfo << "Input: " << mesh.n_vertices() << " vertices, "
         << mesh.n_edges() << " edges, " << mesh.n_faces() << " faces. \n";
 
-    // Currently, Catmull-Clark is always chosen.
-    // TODO: Fit other schemes into this class hierarchy and implement the example properly.
+    // Currently, Catmull-Clark is the default scheme choice.
     gsSubdivisionScheme<>* scheme;
 
     if (scheme_name == "Catmull-Clark"){
@@ -67,6 +73,8 @@ int main(int argc, char** argv)
             gsInfo << "Loop subdivision "<< r <<" times.\n";
     }
     else {
+            gsWarn << "Unknown scheme \"" << scheme_name
+                   << "\", using Catmull-Clark. See -h for the choices.\n";
             scheme = new gsCatmullClark<>();
             gsInfo << "Catmull-Clark subdivision "<< r <<" times.\n";
     }

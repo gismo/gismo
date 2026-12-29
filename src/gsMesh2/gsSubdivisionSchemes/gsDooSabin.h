@@ -1,12 +1,13 @@
 /** @file gsDooSabin.h
 
-    @brief Doo-Sabin subdivision on a  mesh.
-
-    This file is part of the G+Smo library.
-
-    This Source Code Form is subject to the terms of the Mozilla Public
-    License, v. 2.0. If a copy of the MPL was not distributed with this
-    file, You can obtain one at http://mozilla.org/MPL/2.0/.
+    @brief Doo-Sabin subdivision scheme for polygonal meshes.
+    
+    Dual scheme generalizing uniform biquadratic B-splines
+    (D. Doo, M. Sabin 1978). Every vertex, face and interior edge of the mesh
+    creates a new V-, F- and E-face, respectively. A boundary vertex creates
+    a V-face only if it belongs to at least 3 faces.
+    
+    The mesh is rebuilt at every step, so user-defined properties are lost.
 
     Author(s): A. Mantzaflaris, D. Tolis, L. Mussmaecher
 */
@@ -31,17 +32,28 @@ public: // Constructors
 
     /// \brief Constructor with a mesh to target.
     ///
-    /// Constructor that accepts a mesh to be targeted by this constructor.
-    /// Creates the 'ds.boundaryMask' option and initializes it with value `0`.
+    /// Creates the option `ds.boundaryMask` (default `0`), which sets the
+    /// boundary treatment:
     ///
-    /// ds.boundaryMask (Boundary treatment):
-    ///  * 0 - interpolatory case (cf. Chaikin 1974).
-    ///  * 1 - trimmed boundary (cf. Doo-Sabin 1978).
-    /// 
-    /// General scheme properties for current implmentation:
-    ///  1. Each non-boundary halfedge in the step k corresponds to a new vertex in step k+1 (Equality in IDs when mesh is closed).
-    ///  2. In a closed mesh the id of vertex in subdivision step/level k is the same with the id of V-Face in step k+1.
-    ///  3. The #vertices in k+1 step is 2*(# edges) in k step.
+    ///  * 0 - Chaikin rule (Chaikin 1974) along the boundary edges. Corners,
+    ///        i.e. vertices that belong to one face only, are interpolated. 
+    ///
+    ///  * 1 - Trimmed boundary: the regular Doo-Sabin mask is used everywhere,
+    ///        so the boundary shrinks at every step.
+    ///
+    /// Properties of the implementation (step k to k+1):
+    ///
+    ///     1. Each non-boundary halfedge creates one new vertex, so the number of
+    ///     new vertices is 2*(#edges) - (#boundary edges).
+    ///     
+    ///    2. In a closed mesh, the new vertex has the
+    ///     same id as its halfedge.
+    ///
+    ///     3. If all vertices have valence >= 3, the new faces are
+    ///     ordered as V-, F- and E-faces: vertex v, face f and edge e create
+    ///     the faces v, nV + f and nV + nF + e respectively. When we have boundary vertices,
+    ///     the counting is slightly modified since in the boundary we are not having necessery 
+    ///     V-faces for regular boundary and corner.  
     explicit gsDooSabin(gsSurfMesh<Scalar>* mesh = nullptr) : gsSubdivisionScheme<Scalar>()
     {
         this->m_options.addInt("ds.boundaryMask", "Option for boundary masks in Doo-Sabin subdivision scheme",0);
@@ -65,18 +77,39 @@ public:
 
 private: // Helper functions
 
-    /// Doo-Sabin Image point calculation per halfedge in a face (vanila - trimmed)
+    /// \brief Image of a vertex in a face, using the regular Doo-Sabin mask.
     ///
-    /// \param hf: Given halfedge. Its start will be the vertex from which we will compute
-    /// the image.
+    /// \param hf Halfedge of the face, starting at the vertex, whose image will be computed.
     Point ds_image_point_calc(Halfedge hf);
 
-    /// Doo-Sabin Image point calculation per halfedge in a face (boundary interpolation - Chaikin scheme)
+    /// \brief Image of a vertex in a face, with the Chaikin rule on the boundary.
     ///
-    /// \param hf: Given halfedge. Its start will be the vertex from which we will compute
-    /// the image.
+    /// A vertex has one image in each of its faces, and the rule is chosen
+    /// separately for each face. It depends on how many of the two edges of
+    /// the face that meet at the vertex are boundary edges. 
+    /// So we have the following cases:
+    ///  
+    ///  * 0 - regular Doo-Sabin mask.
+    ///
+    ///  * 1 - Chaikin rule along the boundary edge,
+    ///
+    ///  * 2 - corner: the position is kept,
+    ///
+    /// Hence, for a boundary vertex the images are computed as follows:
+    ///
+    ///  * valence 2 (one face): corner, case 2.
+    ///
+    ///  * valence 3 (two faces): case 1 in both faces.
+    ///
+    ///  * valence >= 4 (three or more faces): case 1 in the first and the last
+    ///    face, which contain the boundary edges of the vertex, and case 0 in
+    ///    the faces between them, which have no boundary edge at the vertex.
+    ///
+    /// For an interior vertex, case 0 applies in all faces.
+    ///
+    /// \param hf Halfedge of the face, starting at the vertex.
     Point ds_image_point_calc_interpolation(Halfedge hf);
-};//namespace internal
+}; // class gsDooSabin
 
 } // namespace gismo
 

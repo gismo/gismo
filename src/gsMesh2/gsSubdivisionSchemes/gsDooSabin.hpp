@@ -47,7 +47,7 @@ void gsDooSabin<Scalar>::subdivide_impl()
             {
                 Map[he] = new_mesh.add_vertex(ds_image_point_calc(he));
             }
-            else // interpolatory case (option = 0).
+            else // Chaikin boundary (option = 0)
             {
                 Map[he] = new_mesh.add_vertex(ds_image_point_calc_interpolation(he));
             }
@@ -67,7 +67,7 @@ void gsDooSabin<Scalar>::subdivide_impl()
             }
         }
 
-        if (ffv.size() <= 2) // avoid boundary it will be created from F and E faces
+        if (ffv.size() <= 2) // boundary vertex with 1 or 2 faces: no V-face
             continue;
 
         new_mesh.add_face(ffv); // V-face
@@ -110,34 +110,28 @@ gsDooSabin<Scalar>::ds_image_point_calc_interpolation(Halfedge hf)
 {
     typedef typename gsSurfMesh<Scalar>::Vertex Vertex;
 
-    Point coords;
-    coords.setZero();
-    Vertex oldv = this->m_mesh->from_vertex(hf);
+    const Vertex   oldv = this->m_mesh->from_vertex(hf);
+    const Halfedge hp   = this->m_mesh->prev_halfedge(hf);
 
-    if (this->m_mesh->is_boundary(oldv))
-    {
+    // The two edges of this face that meet at oldv
+    const bool outBoundary = this->m_mesh->touches_boundary(hf); // oldv -> next
+    const bool inBoundary  = this->m_mesh->touches_boundary(hp); // prev -> oldv
 
-        if (this->m_mesh->valence(oldv) == 2) // Corner's case (same position because it will go to limit)
-        {
-            coords = this->m_mesh->position(oldv);
-        }
-        else // Chaikin method for the boundary
-        {
-            if (this->m_mesh->is_boundary(this->m_mesh->to_vertex(hf)))
-            {
-                coords = 0.75 * this->m_mesh->position(oldv) + 0.25 * this->m_mesh->position(this->m_mesh->to_vertex(hf));
-            }
-            else
-            {
-                coords = 0.25 * this->m_mesh->position(this->m_mesh->from_vertex(this->m_mesh->prev_halfedge(hf))) + 0.75 * this->m_mesh->position(oldv);
-            }
-        }
-    }
-    else
-    {
-        coords = ds_image_point_calc(hf);
-    }
-    return coords;
+    // Corner (oldv belongs to one face only): the position is kept
+    if (outBoundary && inBoundary)
+        return this->m_mesh->position(oldv);
+
+    // One boundary edge: Chaikin rule along that edge
+    if (outBoundary)
+        return 0.75 * this->m_mesh->position(oldv)
+             + 0.25 * this->m_mesh->position(this->m_mesh->to_vertex(hf));
+    if (inBoundary)
+        return 0.75 * this->m_mesh->position(oldv)
+             + 0.25 * this->m_mesh->position(this->m_mesh->from_vertex(hp));
+
+    // No boundary edge at oldv in this face (interior vertex, or middle
+    // face of a boundary vertex): regular Doo-Sabin mask
+    return ds_image_point_calc(hf);
 }
 
 
@@ -158,7 +152,7 @@ gsDooSabin<Scalar>::ds_image_point_calc(Halfedge hf)
     Scalar sum_val = val;
     Halfedge next_he = this->m_mesh->next_halfedge(hf);
 
-    // Creating the mask (image vertice coefficients) by looping to the number
+    // Creating the mask (image vertex coefficients) by looping to the number
     // of halfedges until I reach the initial half-edge (case i!=j).
     while (next_he != hf)
     {
