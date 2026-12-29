@@ -108,11 +108,28 @@ public:
     /// \param label Name of the face property; existing values are overwritten.
     typename gsSurfMesh<Scalar>::template Face_property<Point> face_normal_limits(std::string label = "f:normal");
 
-    /// Compute face limit tangent
-    typename gsSurfMesh<Scalar>::template Face_property<Point> face_tangent_limits(std::string label = "f:tanvec")
-    {GISMO_NO_IMPLEMENTATION}
-
-
+    /// \brief Compute face limit tangents.
+    ///
+    /// Computes two directions that span the limit tangent plane of each face.
+    /// The first one is returned, and the second one is stored in the face
+    /// property with the same label followed by "2". Their cross product has
+    /// the direction of the limit normal, but in general they are not
+    /// perpendicular to each other.
+    ///
+    /// For faces with boundary edges when `ds.boundaryMask` is 0:
+    ///
+    ///  * Single boundary edge: the first tangent is the direction of the edge,
+    ///    and the second one points into the face.
+    ///
+    ///  * Corner: the directions of the two boundary edges at the corner.
+    ///
+    /// In all other cases, they depend on the first vertex of the face.
+    ///
+    /// The tangents have unit length if the option `normalize` is true (default).
+    ///
+    /// \param label Name of the first face property; existing values are
+    /// overwritten.
+    typename gsSurfMesh<Scalar>::template Face_property<Point> face_tangent_limits(std::string label = "f:tanvec");
 
 private: // Helper functions
 
@@ -148,6 +165,10 @@ private: // Helper functions
     ///
     /// \param hf Halfedge of the face, starting at the vertex.
     Point ds_image_point_calc_interpolation(Halfedge hf);
+
+    void face_limit_plane(typename gsSurfMesh<Scalar>::Face f, bool trimmed, Point& t1, Point& t2);
+
+                                          
 }; // class gsDooSabin
 
 } // namespace gismo
