@@ -172,29 +172,44 @@ template <class Scalar>
 typename gsSurfMesh<Scalar>::template Face_property<typename gsSurfMesh<Scalar>::Point>
 gsDooSabin<Scalar>::face_limits(std::string label)
 {
-    Halfedge hb;
-    auto limits = this->m_mesh->template add_face_property<Point>((label), Point(0, 0, 0));
+    const bool trimmed = this->m_options.askInt("ds.boundaryMask") > 0;
+    auto limits = this->m_mesh->template face_property<Point>(label, Point(0, 0, 0));
+
 #   pragma omp parallel for default(shared)
     for (auto fit = this->m_mesh->faces_begin(); fit < this->m_mesh->faces_end(); ++fit)
     {
-        if (this->m_mesh->is_boundary(*fit)) // Chaikin: middle edge point in the boundary
-        {
-            for (auto hit : this->m_mesh->halfedges(*fit))
-                if (this->m_mesh->touches_boundary(hit))
-                    hb = hit;
-            if (this->m_mesh->touches_boundary(this->m_mesh->next_halfedge(hb))) // Corner case
-                limits[*fit] = this->m_mesh->position(this->m_mesh->to_vertex(hb));
-            else if (this->m_mesh->valence(this->m_mesh->from_vertex(hb)) == 2) // Corner case
-                limits[*fit] = this->m_mesh->position(this->m_mesh->from_vertex(hb));
-            else // Normal boundary
-            {
-                limits[*fit] = 0.5 * (this->m_mesh->position(this->m_mesh->from_vertex(hb)) +
-                    this->m_mesh->position(this->m_mesh->to_vertex(hb)));
-            }
+        // Fixed points of the face: corners and midpoints of single boundary edges
+        Point sum;
+        sum.setZero();
+        index_t k = 0;
 
-            continue;
+        if (!trimmed)
+        {
+            for (auto h : this->m_mesh->halfedges(*fit))
+            {
+                if (!this->m_mesh->touches_boundary(h))
+                    continue;
+
+                if (this->m_mesh->touches_boundary(this->m_mesh->next_halfedge(h)))
+                {
+                    // Corner between h and the next boundary edge
+                    sum += this->m_mesh->position(this->m_mesh->to_vertex(h));
+                    ++k;
+                }
+                else if (!this->m_mesh->touches_boundary(this->m_mesh->prev_halfedge(h)))
+                {
+                    // Single boundary edge: its midpoint is fixed (Chaikin)
+                    sum += 0.5 * (this->m_mesh->position(this->m_mesh->from_vertex(h)) +
+                                  this->m_mesh->position(this->m_mesh->to_vertex(h)));
+                    ++k;
+                }
+            }
         }
-        limits[*fit] = this->m_mesh->face_barycenter(*fit);
+
+        if (k > 0)
+            limits[*fit] = sum / (real_t)(k);
+        else // Interior face or trimmed boundary
+            limits[*fit] = this->m_mesh->face_barycenter(*fit);
     }
 
     return limits;
@@ -204,40 +219,86 @@ template <class Scalar>
 typename gsSurfMesh<Scalar>::template Face_property<typename gsSurfMesh<Scalar>::Point>
 gsDooSabin<Scalar>::face_normal_limits(std::string label)
 {
-    bool normalize = this->m_options.askSwitch("normalize");
+    const bool normalize = this->m_options.askSwitch("normalize");
+    const bool trimmed   = this->m_options.askInt("ds.boundaryMask") > 0;
     auto points = this->m_mesh->points();
-    auto limits = this->m_mesh->template add_face_property<Point>((label), Point(0, 0, 0));
-    unsigned int n;
-    Halfedge he, hh;
-    int i;
-    Point t1, t2;
-#   pragma omp parallel for default(shared) private(n,he,hh,i,t1,t2)
+    auto limits = this->m_mesh->template face_property<Point>(label, Point(0, 0, 0));
+
+#   pragma omp parallel for default(shared)
     for (auto fit = this->m_mesh->faces_begin(); fit < this->m_mesh->faces_end(); ++fit)
     {
-        n = this->m_mesh->valence(*fit);
-        if (this->m_mesh->is_boundary(*fit)) // TODO: Deprecate this feature by using middle edge point
+        const index_t n = this->m_mesh->valence(*fit);
+
+        // Find the fixed points of the face (see face_limits)
+        Halfedge hb;
+        bool corner = false;
+        index_t k = 0;
+        if (!trimmed)
         {
-            gsWarn << "Boundary face is ignored.\n";
-            continue;
+            for (auto h : this->m_mesh->halfedges(*fit))
+            {
+                if (!this->m_mesh->touches_boundary(h))
+                    continue;
+                if (this->m_mesh->touches_boundary(this->m_mesh->next_halfedge(h)))
+                {
+                    hb = h; corner = true; ++k;
+                }
+                else if (!this->m_mesh->touches_boundary(this->m_mesh->prev_halfedge(h)))
+                {
+                    hb = h; corner = false; ++k;
+                }
+            }
         }
 
-        auto& pt = limits[*fit];
-        he = this->m_mesh->halfedge(*fit);
-        hh = he;
+        // Limit tangents: eigenvectors of the subdivision matrix of the face
+        Point t1, t2;
         t1.setZero();
         t2.setZero();
-        i = 0;
-        do
-        {
-            t1 += math::cos(2 * i * EIGEN_PI / n) * points[this->m_mesh->from_vertex(hh)];
-            t2 += math::sin(2 * i * EIGEN_PI / n) * points[this->m_mesh->from_vertex(hh)];
-            hh = this->m_mesh->next_halfedge(hh);
-            i++;
-        } while (hh != he);
-        pt = t1.cross(t2);
 
+        if (k == 1 && corner) // corner: directions of the two boundary edges
+        {
+            const Point c = points[this->m_mesh->to_vertex(hb)];
+            t1 = points[this->m_mesh->to_vertex(this->m_mesh->next_halfedge(hb))] - c;
+            t2 = points[this->m_mesh->from_vertex(hb)] - c;
+        }
+        else if (k == 1) // single boundary edge p0 -> p1
+        {
+            const Point p0 = points[this->m_mesh->from_vertex(hb)];
+            const Point p1 = points[this->m_mesh->to_vertex(hb)];
+            const Point m  = 0.5 * (p0 + p1);
+
+            const Scalar c   = math::cos(EIGEN_PI / n);
+            const Scalar c1  = -2 * c;
+            const Scalar c2  = (Scalar)(n) / 2 - 2 * c * c;
+            const Scalar tr  = 3 * (n - 2) + 2 * c2;
+            const Scalar det = 6 * ((n - 2) * c2 - c1 * c1);
+            const Scalar nu  = (tr + math::sqrt(tr * tr - 4 * det)) / 2;
+            const Scalar beta = (nu - 3 * (n - 2)) / (3 * c1);
+
+            t1 = p1 - p0;
+            Halfedge h = this->m_mesh->next_halfedge(this->m_mesh->next_halfedge(hb));
+            for (index_t i = 2; i < n; ++i)
+            {
+                const Scalar w = 1 + beta * math::cos((2 * i - 1) * EIGEN_PI / n);
+                t2 += w * (points[this->m_mesh->from_vertex(h)] - m);
+                h = this->m_mesh->next_halfedge(h);
+            }
+        }
+        else // interior face, trimmed boundary or several fixed points
+        {
+            index_t i = 0;
+            for (auto h : this->m_mesh->halfedges(*fit))
+            {
+                t1 += math::cos(2 * i * EIGEN_PI / n) * points[this->m_mesh->from_vertex(h)];
+                t2 += math::sin(2 * i * EIGEN_PI / n) * points[this->m_mesh->from_vertex(h)];
+                ++i;
+            }
+        }
+
+        Point nrm = t1.cross(t2);
         if (normalize)
-            pt = pt.normalized();
+            nrm.normalize();
+        limits[*fit] = nrm;
     }
 
     return limits;

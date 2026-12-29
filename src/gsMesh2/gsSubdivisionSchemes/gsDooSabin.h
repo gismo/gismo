@@ -63,10 +63,49 @@ public: // Constructors
 public:
     void subdivide_impl() GISMO_OVERRIDE;
 
-    /// Compute face limit positions
+    /// \brief Compute face limit positions.
+    ///
+    /// The limit is the barycenter of the face, except for faces with boundary
+    /// edges when `ds.boundaryMask` is 0. The limit of these faces is given by
+    /// their fixed points, i.e. the points that keep their position at every
+    /// subdivision step:
+    ///  * the corners (both edges of the face at the vertex are boundary edges),
+    ///  * the midpoints of single boundary edges (both neighbouring edges in
+    ///    the face are interior).
+    ///
+    /// With one fixed point, the face shrinks to it. With more, the face does
+    /// not shrink to a point, and the average of the fixed points is returned.
+    ///
+    /// \param label Name of the face property; existing values are overwritten.
     typename gsSurfMesh<Scalar>::template Face_property<Point> face_limits(std::string label = "f:limit");
 
-    /// Compute face limit normals
+    /// \brief Compute face limit normals.
+    ///
+    /// The normal is the cross product of two limit tangents of the face. These
+    /// are the directions that dominate when the face shrinks to its limit
+    /// point, and are given by the eigenvectors of its subdivision matrix.
+    ///
+    /// For interior faces, and for all faces when `ds.boundaryMask` is 1, the
+    /// eigenvectors of the regular Doo-Sabin mask are used. 
+    ///
+    /// When `ds.boundaryMask` is 0, the tangents of a face with boundary edges depend
+    /// on its fixed points (see face_limits):
+    ///
+    ///  * Single boundary edge: the direction of the edge, and a weighted
+    ///    average of the directions from its midpoint to the other vertices.
+    ///
+    ///  * Corner: the directions of the two boundary edges at the corner.
+    ///
+    ///  * Several fixed points: the limit normal is not unique, and the rule of
+    ///    the interior faces is used.
+    ///
+    /// The normals are exact, except for faces with several fixed points and for
+    /// corners of faces with more than valence = 6, which have no unique normal.
+    ///
+    /// The normals follow the orientation of the faces, and
+    /// have unit length if the option `normalize` is true (default).
+    ///
+    /// \param label Name of the face property; existing values are overwritten.
     typename gsSurfMesh<Scalar>::template Face_property<Point> face_normal_limits(std::string label = "f:normal");
 
     /// Compute face limit tangent
