@@ -35,6 +35,22 @@ void gsLoop<Scalar>::subdivide_impl()
         if (mesh.valence(f) > 3)
             mesh.triangulate(f);
 
+    // Corners: detected only once, and then passed to the next subdivision steps
+    const bool keepCorners = this->m_options.askInt("loop.boundaryMask", 0) == 1;
+    typename gsSurfMesh<Scalar>::template Vertex_property<bool> corner;
+    if (keepCorners)
+    {
+        corner = mesh.template get_vertex_property<bool>("v:corner");
+        if (!corner)
+        {
+            const Scalar angle    = this->m_options.askReal("loop.cornerAngle", 110);
+            const Scalar cosAngle = math::cos(angle * EIGEN_PI / 180);
+            corner = mesh.template add_vertex_property<bool>("v:corner", false);
+            for (auto v : mesh.vertices())
+                corner[v] = is_corner(v, cosAngle);
+        }
+    }
+
     const index_t nv = mesh.n_vertices();
     const index_t ne = mesh.n_edges();
     const index_t nf = mesh.n_faces();
@@ -45,9 +61,22 @@ void gsLoop<Scalar>::subdivide_impl()
     for (index_t i = 0; i < nv + ne; ++i)
         nm.add_vertex(Point(0, 0, 0));
 
+    if (keepCorners)
+    {
+        auto newCorner = nm.template add_vertex_property<bool>("v:corner", false);
+        for (index_t i = 0; i < nv; ++i)
+            newCorner[Vertex(i)] = corner[Vertex(i)];
+    }
+
 #   pragma omp parallel for default(shared)
     for (index_t i = 0; i < nv; ++i)
-        nm.position(Vertex(i)) = vertex_point(Vertex(i), mask);
+    {
+        const Vertex v(i);
+        if (keepCorners && corner[v])
+            nm.position(v) = mesh.position(v);
+        else
+            nm.position(v) = vertex_point(v, mask);
+    }
 
 #   pragma omp parallel for default(shared)
     for (index_t i = 0; i < ne; ++i)
@@ -141,5 +170,18 @@ gsLoop<Scalar>::edge_point(typename gsSurfMesh<Scalar>::Edge e) const
                      + mesh.position(mesh.to_vertex(mesh.next_halfedge(o)))) / 8;
 }
 
+template <class Scalar>
+bool gsLoop<Scalar>::is_corner(typename gsSurfMesh<Scalar>::Vertex v, Scalar cosAngle) const
+{
+    const gsSurfMesh<Scalar>& mesh = *this->m_mesh;
+    if (mesh.is_isolated(v) || !mesh.is_boundary(v))
+        return false;
+
+    // Directions of the two boundary edges
+    const Halfedge h = mesh.halfedge(v);
+    const Point a = mesh.position(mesh.to_vertex(h)) - mesh.position(v);
+    const Point b = mesh.position(mesh.from_vertex(mesh.prev_halfedge(h))) - mesh.position(v);
+    return a.dot(b) > cosAngle * a.norm() * b.norm();
+}
 
 } // namespace gismo
