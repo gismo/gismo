@@ -80,7 +80,7 @@ public: // Subdivision method
     /// Runs subdivision algorithm defined in `subdivide` multiple times.
     /// Operates on the targeted mesh and mutates it.
     ///
-    /// \param repetitions How often to repeath the subdivision algorithm.
+    /// \param repetitions How often to repeats the subdivision algorithm.
     void subdivide(size_t repetitions)
     {
         for (size_t i = 0; i < repetitions; ++i)
@@ -91,7 +91,7 @@ protected:
     /// \brief Subdivides the targeted mesh based on the chosen algorithm.
     ///
     /// The main subdivision method. Mutates the mesh `m_mesh` managed by this
-    /// by sudividing it. Has to be overriden by implementors.
+    /// by subdividing it. Has to be overridden by implementors.
     virtual void subdivide_impl() = 0;
 
 public:
@@ -167,7 +167,7 @@ public: // Validity
         return gsSubdivisionMeshValidity::UNDETERMINED;
     }
 
-}; // namespace internal
+}; // class gsSubdivisionScheme
 
 /// \brief Zero-Op Subdivision
 ///
