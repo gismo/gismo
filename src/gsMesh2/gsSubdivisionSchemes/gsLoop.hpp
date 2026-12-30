@@ -22,10 +22,9 @@ namespace gismo
 template <class Scalar>
 void gsLoop<Scalar>::subdivide_impl()
 {
-    typedef typename gsSurfMesh<Scalar>::Point Point;
+    
     typedef typename gsSurfMesh<Scalar>::Vertex Vertex;
     typedef typename gsSurfMesh<Scalar>::Edge Edge;
-    typedef typename gsSurfMesh<Scalar>::Halfedge Halfedge;
 
     gsSurfMesh<Scalar>& mesh = *this->m_mesh;
     const index_t mask = this->m_options.askInt("loop.maskType", 1);
@@ -36,20 +35,8 @@ void gsLoop<Scalar>::subdivide_impl()
             mesh.triangulate(f);
 
     // Corners: detected only once, and then passed to the next subdivision steps
-    const bool keepCorners = this->m_options.askInt("loop.boundaryMask", 0) == 1;
-    typename gsSurfMesh<Scalar>::template Vertex_property<bool> corner;
-    if (keepCorners)
-    {
-        corner = mesh.template get_vertex_property<bool>("v:corner");
-        if (!corner)
-        {
-            const Scalar angle    = this->m_options.askReal("loop.cornerAngle", 110);
-            const Scalar cosAngle = math::cos(angle * EIGEN_PI / 180);
-            corner = mesh.template add_vertex_property<bool>("v:corner", false);
-            for (auto v : mesh.vertices())
-                corner[v] = is_corner(v, cosAngle);
-        }
-    }
+    auto corner = corner_property();
+    const bool keepCorners = corner;
 
     const index_t nv = mesh.n_vertices();
     const index_t ne = mesh.n_edges();
@@ -106,8 +93,6 @@ template <class Scalar>
 typename gsSurfMesh<Scalar>::Point
 gsLoop<Scalar>::vertex_point(typename gsSurfMesh<Scalar>::Vertex v, index_t mask) const
 {
-    typedef typename gsSurfMesh<Scalar>::Point Point;
-    typedef typename gsSurfMesh<Scalar>::Halfedge Halfedge;
 
     const gsSurfMesh<Scalar>& mesh = *this->m_mesh;
     const Point p = mesh.position(v);
@@ -134,18 +119,7 @@ gsLoop<Scalar>::vertex_point(typename gsSurfMesh<Scalar>::Vertex v, index_t mask
         ++n;
     }
 
-    Scalar a; // weight of each neighbour
-    if (n == 6)         // regular vertex (same for both masks)
-        a = (Scalar)1 / 16;
-    else if (n == 3)    // same for both masks
-        a = (Scalar)3 / 16;
-    else if (mask == 0) // simplified mask (Warren, Weimer 2002)
-        a = (Scalar)3 / (8 * n);
-    else // original mask (Loop 1987)
-    {
-        const Scalar c = 0.375 + 0.25 * math::cos(2 * EIGEN_PI / n);
-        a = (0.625 - c * c) / n;
-    }
+    const Scalar a = neighbour_weight(n, mask); // weight of each neighbor
 
     return (1 - n * a) * p + a * sum;
 }
@@ -154,9 +128,6 @@ template <class Scalar>
 typename gsSurfMesh<Scalar>::Point
 gsLoop<Scalar>::edge_point(typename gsSurfMesh<Scalar>::Edge e) const
 {
-    typedef typename gsSurfMesh<Scalar>::Point Point;
-    typedef typename gsSurfMesh<Scalar>::Halfedge Halfedge;
-
     const gsSurfMesh<Scalar>& mesh = *this->m_mesh;
     const Halfedge h = mesh.halfedge(e, 0);
     const Point ends = mesh.position(mesh.from_vertex(h)) + mesh.position(mesh.to_vertex(h));
@@ -182,6 +153,209 @@ bool gsLoop<Scalar>::is_corner(typename gsSurfMesh<Scalar>::Vertex v, Scalar cos
     const Point a = mesh.position(mesh.to_vertex(h)) - mesh.position(v);
     const Point b = mesh.position(mesh.from_vertex(mesh.prev_halfedge(h))) - mesh.position(v);
     return a.dot(b) > cosAngle * a.norm() * b.norm();
+}
+
+template <class Scalar>
+Scalar gsLoop<Scalar>::neighbour_weight(index_t n, index_t mask) const
+{
+    if (n == 6)    // regular vertex (same for both masks)
+        return (Scalar)1 / 16;
+    if (n == 3)    // same for both masks
+        return (Scalar)3 / 16;
+    if (mask == 0) // simplified mask (Warren, Weimer 2002)
+        return (Scalar)3 / (8 * n);
+    // original mask (Loop 1987)
+    const Scalar c = 0.375 + 0.25 * math::cos(2 * EIGEN_PI / n);
+    return (0.625 - c * c) / n;
+}
+
+template <class Scalar>
+typename gsSurfMesh<Scalar>::template Vertex_property<bool>
+gsLoop<Scalar>::corner_property()
+{
+    gsSurfMesh<Scalar>& mesh = *this->m_mesh;
+    typename gsSurfMesh<Scalar>::template Vertex_property<bool> corner;
+    if (this->m_options.askInt("loop.boundaryMask", 0) != 1)
+        return corner; // invalid: all corners are rounded
+
+    corner = mesh.template get_vertex_property<bool>("v:corner");
+    if (!corner)
+    {
+        const Scalar angle    = this->m_options.askReal("loop.cornerAngle", 110);
+        const Scalar cosAngle = math::cos(angle * EIGEN_PI / 180);
+        corner = mesh.template add_vertex_property<bool>("v:corner", false);
+        for (auto v : mesh.vertices())
+            corner[v] = is_corner(v, cosAngle);
+    }
+    return corner;
+}
+
+template <class Scalar>
+typename gsSurfMesh<Scalar>::template Vertex_property<typename gsSurfMesh<Scalar>::Point>
+gsLoop<Scalar>::vertex_limits(std::string label)
+{
+    typedef typename gsSurfMesh<Scalar>::Vertex Vertex;
+
+    gsSurfMesh<Scalar>& mesh = *this->m_mesh;
+    GISMO_ENSURE(mesh.is_triangle_mesh(), "Loop limits need a triangle mesh.");
+    GISMO_ENSURE(label != "v:point", "The limits cannot overwrite the vertex positions.");
+
+    const index_t mask = this->m_options.askInt("loop.maskType", 1);
+    auto corner = corner_property();
+    auto limits = mesh.template vertex_property<Point>(label, Point(0, 0, 0));
+
+    const index_t nv = mesh.n_vertices();
+#   pragma omp parallel for default(shared)
+    for (index_t i = 0; i < nv; ++i)
+    {
+        const Vertex v(i);
+        const Point p = mesh.position(v);
+
+        if (mesh.is_isolated(v) || (corner && corner[v]))
+            limits[v] = p;
+        else if (mesh.is_boundary(v)) // cubic B-spline curve
+        {
+            const Halfedge h = mesh.halfedge(v);
+            limits[v] = (4 * p + mesh.position(mesh.to_vertex(h))
+                               + mesh.position(mesh.from_vertex(mesh.prev_halfedge(h)))) / 6;
+        }
+        else
+        {
+            Point sum;
+            sum.setZero();
+            index_t n = 0;
+            for (auto h : mesh.halfedges(v))
+            {
+                sum += mesh.position(mesh.to_vertex(h));
+                ++n;
+            }
+            const Scalar a = neighbour_weight(n, mask);
+            limits[v] = (3 * p + 8 * a * sum) / (3 + 8 * n * a);
+        }
+    }
+    return limits;
+}
+
+template <class Scalar>
+typename gsSurfMesh<Scalar>::template Vertex_property<typename gsSurfMesh<Scalar>::Point>
+gsLoop<Scalar>::vertex_normal_limits(std::string label)
+{
+    typedef typename gsSurfMesh<Scalar>::Vertex Vertex;
+
+    gsSurfMesh<Scalar>& mesh = *this->m_mesh;
+    GISMO_ENSURE(mesh.is_triangle_mesh(), "Loop limits need a triangle mesh.");
+
+    const bool normalize = this->m_options.askSwitch("normalize");
+    auto corner = corner_property();
+    auto limits = mesh.template vertex_property<Point>(label, Point(0, 0, 0));
+
+    const index_t nv = mesh.n_vertices();
+#   pragma omp parallel for default(shared)
+    for (index_t i = 0; i < nv; ++i)
+    {
+        const Vertex v(i);
+        Point t1, t2;
+        vertex_limit_plane(v, corner && corner[v], t1, t2);
+        Point nrm = t1.cross(t2);
+        if (normalize)
+            nrm.normalize();
+        limits[v] = nrm;
+    }
+    return limits;
+}
+
+template <class Scalar>
+void gsLoop<Scalar>::vertex_limit_plane(typename gsSurfMesh<Scalar>::Vertex v, bool corner,
+                                        Point& t1, Point& t2) const
+{
+    const gsSurfMesh<Scalar>& mesh = *this->m_mesh;
+    t1.setZero();
+    t2.setZero();
+    if (mesh.is_isolated(v))
+        return;
+
+    const index_t n = mesh.valence(v);
+    Halfedge h = mesh.halfedge(v);
+
+    if (!mesh.is_boundary(v))
+    {
+        for (index_t i = 0; i < n; ++i)
+        {
+            const Point q = mesh.position(mesh.to_vertex(h));
+            t1 += math::cos(2 * i * EIGEN_PI / n) * q;
+            t2 += math::sin(2 * i * EIGEN_PI / n) * q;
+            h = mesh.ccw_rotated_halfedge(h);
+        }
+        return;
+    }
+
+    // Boundary: first and last neighbour in counter-clockwise order
+    const Point p = mesh.position(v);
+    const Point a = mesh.position(mesh.from_vertex(mesh.prev_halfedge(h))) - p;
+    const Point b = mesh.position(mesh.to_vertex(h)) - p;
+
+    t1 = a - b;      // along the boundary
+    if (n == 2)      // one triangle
+        t2 = a + b;
+    else             // eigenvector of the largest eigenvalue across the boundary
+    {
+        const Scalar theta = EIGEN_PI / (n - 1);
+        const Scalar c = math::cos(theta);
+        const Scalar s = math::sin(theta);
+        t2 = ((s - (1 + c) / s) / (1 + 2 * c)) * (a + b);
+
+        h = mesh.ccw_rotated_halfedge(mesh.ccw_rotated_halfedge(h)); // second neighbour
+        for (index_t j = 1; j < n - 1; ++j)
+        {
+            t2 += math::sin(j * theta) * (mesh.position(mesh.to_vertex(h)) - p);
+            h = mesh.ccw_rotated_halfedge(h);
+        }
+    }
+
+    if (corner)
+    {
+        // The two boundary edges, unless they are parallel. At a concave corner
+        // they are swapped, to keep the orientation of the surface
+        const Point e = a.cross(b);
+        if (e.norm() > 1e-8 * a.norm() * b.norm())
+        {
+            const bool concave = e.dot(t1.cross(t2)) < 0;
+            t1 = concave ? b : a;
+            t2 = concave ? a : b;
+        }
+    }
+}
+
+template <class Scalar>
+typename gsSurfMesh<Scalar>::template Vertex_property<typename gsSurfMesh<Scalar>::Point>
+gsLoop<Scalar>::vertex_tangent_limits(std::string label)
+{
+    typedef typename gsSurfMesh<Scalar>::Vertex Vertex;
+
+    gsSurfMesh<Scalar>& mesh = *this->m_mesh;
+    GISMO_ENSURE(mesh.is_triangle_mesh(), "Loop limits need a triangle mesh.");
+
+    const bool normalize = this->m_options.askSwitch("normalize");
+    auto corner = corner_property();
+    auto tangents1 = mesh.template vertex_property<Point>(label, Point(0, 0, 0));
+    auto tangents2 = mesh.template vertex_property<Point>(label + "2", Point(0, 0, 0));
+
+    const index_t nv = mesh.n_vertices();
+#   pragma omp parallel for default(shared)
+    for (index_t i = 0; i < nv; ++i)
+    {
+        const Vertex v(i);
+        Point t1, t2;
+        vertex_limit_plane(v, corner && corner[v], t1, t2);
+        if (normalize)
+        {
+            t1.normalize();
+            t2.normalize();
+        }
+        tangents1[v] = t1;
+        tangents2[v] = t2;
+    }
+    return tangents1;
 }
 
 } // namespace gismo

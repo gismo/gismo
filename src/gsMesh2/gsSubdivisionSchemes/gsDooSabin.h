@@ -69,7 +69,9 @@ public:
     /// edges when `ds.boundaryMask` is 0. The limit of these faces is given by
     /// their fixed points, i.e. the points that keep their position at every
     /// subdivision step:
+    ///
     ///  * the corners (both edges of the face at the vertex are boundary edges),
+    ///
     ///  * the midpoints of single boundary edges (both neighbouring edges in
     ///    the face are interior).
     ///
