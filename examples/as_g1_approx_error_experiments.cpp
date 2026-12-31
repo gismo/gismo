@@ -886,6 +886,7 @@ int main(int argc, char* argv[])
     std::string exactName("sincos");
     std::string csvPath("");
     std::string geomLabel("");
+    std::string outDir("");
     index_t degree = 3;
     index_t smoothness = -1; // -1 => k = p - 2
     index_t minRef = 1;
@@ -898,6 +899,8 @@ int main(int argc, char* argv[])
     T x0 = T(0), y0 = T(0);
     bool singVertex = false;
     bool homogeneousBC = false;
+    bool plot = false;
+    bool plotDomainOnly = false;
 
     gsCmdLine cmd("AS-G1 approximation error experiments (h2proj, biharmonic, pi_as).");
     cmd.addString("f", "file", "Geometry XML file or 'two_patch_distorted'.", geometry);
@@ -905,6 +908,7 @@ int main(int argc, char* argv[])
     cmd.addString("", "mode", "Mode: 'h2proj', 'biharmonic', 'pi_as', or 'all'.", mode);
     cmd.addString("", "exact", "Exact solution: 'sincos', 'bubble', 'sin_bubble', 'r25', 'r35', 'poly'.", exactName);
     cmd.addString("", "csv", "Append CSV rows to this file.", csvPath);
+    cmd.addString("o", "outDir", "Output directory for ParaView (.pvd/.vtu) files.", outDir);
     cmd.addInt("p", "degree", "Spline degree p >= 3.", degree);
     cmd.addInt("k", "smoothness", "Interior smoothness k (1..p-2; -1 => p-2).", smoothness);
     cmd.addInt("m", "minRef", "Minimum uniform refinement level.", minRef);
@@ -918,6 +922,8 @@ int main(int argc, char* argv[])
     cmd.addReal("", "y0", "Singularity y0 for r25/r35.", y0);
     cmd.addSwitch("singVertex", "Auto-place r25/r35 singularity at highest-valence interior/interface vertex.", singVertex);
     cmd.addSwitch("homo", "Enforce homogeneous H_0^2(Omega) BCs.", homogeneousBC);
+    cmd.addSwitch("plot", "Export ParaView (.pvd/.vtu) files for domain, exact, and solutions at maxRef.", plot);
+    cmd.addSwitch("plotDomainOnly", "Export only the geometry domain (.pvd/.vtu) and exit.", plotDomainOnly);
 
     try {
         cmd.getValues(argc, argv);
@@ -957,6 +963,35 @@ int main(int argc, char* argv[])
         mp = *mpPtr;
         mp.computeTopology();
     }
+
+    // ---- Setup ParaView output directory ----
+    std::string outPrefix;
+    if (!outDir.empty())
+    {
+        std::string cur;
+        for (size_t i = 0; i < outDir.size(); ++i)
+        {
+            cur.push_back(outDir[i]);
+            if (outDir[i] == '/' && cur.size() > 1)
+                gsFileManager::mkdir(cur);
+        }
+        if (outDir.back() != '/')
+        {
+            gsFileManager::mkdir(outDir);
+            outDir.push_back('/');
+        }
+        outPrefix = outDir;
+    }
+    if (plotDomainOnly)
+    {
+        const std::string domFn = outPrefix + geomLabel + "_domain";
+        gsWriteParaview<>(mp, domFn, 1000, true);
+        gsInfo << "Exported domain: " << domFn << ".pvd\n";
+        return 0;
+    }
+    const bool doPlot = (plot || !outDir.empty());
+    bool wroteDomain = false;
+    bool wroteExact = false;
 
     // ---- Compute gluing data & Definition 5 diagnostics ----
     gsMatrix<T> gd = computeGluingData(mp, eps);
@@ -1342,6 +1377,35 @@ int main(int argc, char* argv[])
             prevL2 = errL2;
             prevH1 = errH1;
             prevH2 = errH2;
+
+            if (doPlot && ref == maxRef)
+            {
+                if (!wroteDomain)
+                {
+                    gsWriteParaview<>(mp, outPrefix + geomLabel + "_domain", 1000, true);
+                    wroteDomain = true;
+                }
+                if (!wroteExact)
+                {
+                    const std::string exFn = outPrefix + geomLabel + "_" + exactName + "_exact";
+                    if (exact.isBubble)
+                    {
+                        gsField<T> exField(mp, exact.bubbleData.field, false);
+                        gsWriteParaview<>(exField, exFn, 1000);
+                    }
+                    else
+                    {
+                        gsField<T> exField(mp, *uPtr, false);
+                        gsWriteParaview<>(exField, exFn, 1000);
+                    }
+                    wroteExact = true;
+                }
+                const std::string solFn = outPrefix + geomLabel + "_" + exactName + "_" + mName
+                    + "_p" + std::to_string(pDeg) + "_r" + std::to_string(ref) + "_sol";
+                gsField<T> solField(mp, sol);
+                gsWriteParaview<>(solField, solFn, 1000);
+                gsInfo << "  -> Exported ParaView: " << solFn << ".pvd\n";
+            }
         }
     }
     return 0;
