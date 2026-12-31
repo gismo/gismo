@@ -4414,6 +4414,75 @@ gsPatchSplitter<T>::computeFieldGuidedMedialSplitting()
 {
     using namespace internal_splitter;
     SplittingCandidate bestCand;
+    T bestAreaRat = std::numeric_limits<T>::max();
+    int bestORings = 1000000;
+    auto approxQuadAreaMP = [](const gsGeometry<T>& p) -> T {
+        gsMatrix<T> uv(2, 4), val;
+        uv << T(0), T(1), T(1), T(0),
+              T(0), T(0), T(1), T(1);
+        p.eval_into(uv, val);
+        T a2 = T(0);
+        for (int i = 0; i < 4; ++i) {
+            int j = (i + 1) % 4;
+            a2 += val(0, i) * val(1, j) - val(0, j) * val(1, i);
+        }
+        return T(0.5) * std::abs(a2);
+    };
+    auto computeAreaRatioAndORings = [&](const gsMultiPatch<T>& m, T& outARat, int& outORings) {
+        const size_t nP = m.nPatches();
+        T mnA = std::numeric_limits<T>::max(), mxA = T(0);
+        for (size_t p = 0; p < nP; ++p) {
+            T a = approxQuadAreaMP(m.patch(p));
+            if (a > T(1e-12)) { mnA = std::min(mnA, a); mxA = std::max(mxA, a); }
+        }
+        outARat = (mxA > T(0) && mnA < std::numeric_limits<T>::max() / T(2)) ? (mxA / mnA) : T(1e6);
+        outORings = 0;
+        if (nP < 5) return;
+        auto boxToCcw = [](int bIdx) -> int {
+            if (bIdx == 3) return 0;
+            if (bIdx == 2) return 1;
+            if (bIdx == 4) return 2;
+            return 3;
+        };
+        std::vector<std::array<std::pair<int, int>, 4>> adj(nP);
+        for (size_t p = 0; p < nP; ++p)
+            for (int k = 0; k < 4; ++k) adj[p][k] = {-1, -1};
+        for (auto it = m.iBegin(); it != m.iEnd(); ++it) {
+            int p1 = static_cast<int>(it->first().patch), s1 = boxToCcw(it->first().side().m_index);
+            int p2 = static_cast<int>(it->second().patch), s2 = boxToCcw(it->second().side().m_index);
+            if (p1 >= 0 && p1 < static_cast<int>(nP) && p2 >= 0 && p2 < static_cast<int>(nP)) {
+                adj[p1][s1] = {p2, s2};
+                adj[p2][s2] = {p1, s1};
+            }
+        }
+        for (int p0 = 0; p0 < static_cast<int>(nP); ++p0) {
+            bool allInt = true;
+            std::array<int, 4> r, sIn;
+            for (int k = 0; k < 4; ++k) {
+                if (adj[p0][k].first < 0) { allInt = false; break; }
+                r[k] = adj[p0][k].first; sIn[k] = adj[p0][k].second;
+            }
+            if (!allInt) continue;
+            std::set<int> rSet(r.begin(), r.end());
+            if (rSet.size() != 4 || rSet.count(p0)) continue;
+            int spokes = 0;
+            for (int k = 0; k < 4; ++k) {
+                int rk = r[k], rn = r[(k + 1) % 4];
+                if (adj[rk][(sIn[k] + 1) % 4].first == rn || adj[rk][(sIn[k] + 3) % 4].first == rn)
+                    ++spokes;
+            }
+            if (spokes == 4) ++outORings;
+        }
+    };
+    auto candScore = [&](const SplittingCandidate& c, T aRat, int nO) -> T {
+        T s = m_weightPatches * c.numPatches + m_weightDistortion * c.distortionEnergy;
+        s += T(1.5) * static_cast<T>(nO);
+        s += T(2.0) * std::log(std::max(T(1), aRat / T(15)));
+        if (c.minJacobianDet < T(1e-5)) s += T(10.0);
+        if (aRat > T(500))  s += T(10.0);
+        if (aRat > T(2000)) s += T(10.0);
+        return s;
+    };
     bestCand.methodUsed = "FieldGuidedMedialPairing";
     bestCand.isValid = false;
 
@@ -4581,6 +4650,20 @@ gsPatchSplitter<T>::computeFieldGuidedMedialSplitting()
                 if (!checkConforming(mp, prunedBnd) || countNegDense(mp) > negB ||
                     !verifyBoundaryMatch(m_domain, mp, T(1e-4))) {
                     mp = give(prePrune);
+                } else if (mp.nPatches() > 2) {
+                    int negS = countNegDense(mp);
+                    size_t bndS = mp.nBoundary();
+                    gsMultiPatch<T> redMp(mp);
+                    if (reducePolychordStrips(redMp) && redMp.nPatches() > 0 && redMp.nPatches() < mp.nPatches()) {
+                        redMp.computeTopology(T(1e-4), false, false);
+                        harmonizeMultiPatchKnots(redMp);
+                        repairMicroFolds(redMp);
+                        if (redMp.nPatches() >= 2 && redMp.nPatches() <= 140)
+                            optimizeCoupledInterfacesAndInteriors(redMp, T(1e-7), 14, true);
+                        repairMicroFolds(redMp);
+                        if (checkConforming(redMp, bndS) && countNegDense(redMp) <= negS)
+                            mp = give(redMp);
+                    }
                 }
             }
         }
@@ -4589,6 +4672,7 @@ gsPatchSplitter<T>::computeFieldGuidedMedialSplitting()
         // 2d. Targeted Local 1-to-5 O-Grid / Sharp-Kite Rescue ONLY on the 1..14 individual stubborn patches
         //     that remain folded (matching validateMultiPatch's exact 1e-7 threshold!) or have out-of-bounds angles.
         const std::vector<std::vector<gsPoint2D<T>>> emptyPolys;
+        int totalReplaced2d = 0;
         for (int oRound = 0; oRound < 2; ++oRound) {
             auto collectBad = [&](const gsMultiPatch<T>& m, std::vector<size_t>& badOut, int& nNegOut, int& nAngOut) {
                 badOut.clear(); nNegOut = 0; nAngOut = 0;
@@ -4610,6 +4694,11 @@ gsPatchSplitter<T>::computeFieldGuidedMedialSplitting()
             if (badIds.empty() || badIds.size() > 14) break;
             if (static_cast<int>(mp.nPatches() + 5 * badIds.size()) > maxPatchesCap) break;
 
+            T sumAreas2d = T(0);
+            for (size_t p = 0; p < mp.nPatches(); ++p)
+                sumAreas2d += approxQuadAreaMP(mp.patch(p));
+            const T meanArea2d = (mp.nPatches() > 0) ? (sumAreas2d / static_cast<T>(mp.nPatches())) : T(0);
+
             std::set<size_t> badSet(badIds.begin(), badIds.end());
             gsMultiPatch<T> trialMp;
             int nReplaced = 0;
@@ -4618,6 +4707,8 @@ gsPatchSplitter<T>::computeFieldGuidedMedialSplitting()
                     trialMp.addPatch(mp.patch(p).clone());
                     continue;
                 }
+                bool isNegP = (!isPatchDetSingleSign(mp.patch(p), 21, T(1e-7)) ||
+                               evalPatchMinDetDense(mp.patch(p), 49) <= T(1e-8));
                 typename gsGeometry<T>::uPtr sS = mp.patch(p).boundary(boundary::south);
                 typename gsGeometry<T>::uPtr sE = mp.patch(p).boundary(boundary::east);
                 typename gsGeometry<T>::uPtr sN = mp.patch(p).boundary(boundary::north);
@@ -4676,7 +4767,10 @@ gsPatchSplitter<T>::computeFieldGuidedMedialSplitting()
                                     }
                                 }
                             }
-                            if (!isPatchDetSingleSign(*np, 21, T(1e-7)) || evalPatchMinDetDense(*np, 25) <= T(1e-8)) {
+                            if (!isPatchDetSingleSign(*np, 21, T(1e-7)) || evalPatchMinDetDense(*np, 49) <= T(1e-8)) {
+                                allOk = false; break;
+                            }
+                            if (!isNegP && meanArea2d > T(0) && approxQuadAreaMP(*np) < T(0.002) * meanArea2d) {
                                 allOk = false; break;
                             }
                             built.push_back(std::move(np));
@@ -4730,9 +4824,29 @@ gsPatchSplitter<T>::computeFieldGuidedMedialSplitting()
             if (checkConforming(trialMp, preBnd2d) &&
                 (newNeg < oldNeg || (newNeg == oldNeg && newAng < oldAng))) {
                 mp = give(trialMp);
+                totalReplaced2d += nReplaced;
                 if (newNeg == 0 && newAng == 0) break;
             } else {
                 break;
+            }
+        }
+        if (totalReplaced2d > 0 && mp.nPatches() >= 5) {
+            gsMultiPatch<T> prePrune2(mp);
+            int negB2 = countNegDense(mp);
+            int nPruned2 = pruneParasiticORings(m_domain, mp, m_degree, smoothJointTol, effMinAng, effMaxAng, dbg);
+            if (nPruned2 > 0) {
+                size_t prunedBnd2 = mp.nBoundary();
+                harmonizeMultiPatchKnots(mp);
+                repairMicroFolds(mp);
+                if (mp.nPatches() >= 2 && mp.nPatches() <= 140)
+                    optimizeCoupledInterfacesAndInteriors(mp, T(1e-7), 18, true);
+                relaxInteriorVertices(mp, 4);
+                relaxBadCornerAngles(mp, effMinAng, effMaxAng, 5);
+                repairMicroFolds(mp);
+                if (!checkConforming(mp, prunedBnd2) || countNegDense(mp) > negB2 ||
+                    !verifyBoundaryMatch(m_domain, mp, T(1e-4))) {
+                    mp = give(prePrune2);
+                }
             }
         }
 
@@ -4816,20 +4930,26 @@ gsPatchSplitter<T>::computeFieldGuidedMedialSplitting()
         cand.methodUsed = "FieldGuidedMedialPairing";
         cand.isValid = true;
 
+        T candAreaRat = T(1);
+        int candORings = 0;
+        computeAreaRatioAndORings(cand.multiPatch, candAreaRat, candORings);
         if (dbg) {
             std::cerr << "[MERGED] cfg=" << ci << " VALID! P=" << cand.numPatches
+                      << " O=" << candORings << " aR=" << candAreaRat
                       << " minDet=" << minDet << " ang=[" << minA << "," << maxA << "]\n";
         }
 
         if (!bestCand.isValid ||
-            (m_weightPatches * cand.numPatches + m_weightDistortion * cand.distortionEnergy <
-             m_weightPatches * bestCand.numPatches + m_weightDistortion * bestCand.distortionEnergy)) {
+            candScore(cand, candAreaRat, candORings) < candScore(bestCand, bestAreaRat, bestORings)) {
             bestCand = give(cand);
+            bestAreaRat = candAreaRat;
+            bestORings = candORings;
         }
 
-        // Early exit if already compact and well-conditioned
+        // Early exit if already compact, O-ring-free, well-graded, and well-conditioned
         int compactCap = std::max(10, 5 * m_domain.numHoles() + 6);
         if (bestCand.isValid && bestCand.numPatches <= compactCap &&
+            bestORings == 0 && bestAreaRat <= T(25.0) &&
             bestCand.maxCornerAngleDeg <= T(148.0) && bestCand.minCornerAngleDeg >= T(20.0))
             break;
     }
@@ -5984,9 +6104,38 @@ bool gsPatchSplitter<T>::optimizeCoupledInterfacesAndInteriors(
         }
     };
 
+    gsMultiPatch<T> baseMp(mp);
+    auto denseMinOf = [](const gsMultiPatch<T>& m) -> T {
+        T gMin = std::numeric_limits<T>::max();
+        for (size_t p = 0; p < m.nPatches(); ++p)
+            gMin = std::min(gMin, evalPatchMinDetDense(m.patch(p), 49));
+        return gMin;
+    };
+    auto angleBoundsOf = [](const gsMultiPatch<T>& m, T& minA, T& maxA) {
+        minA = T(180); maxA = T(0);
+        for (size_t p = 0; p < m.nPatches(); ++p) {
+            T angs[4], mn = 0, mx = 180; bool deg = false;
+            evalPatchCornerAnglesDeg(m.patch(p), angs, mn, mx, deg);
+            if (deg) { minA = T(0); maxA = T(180); return; }
+            minA = std::min(minA, mn);
+            maxA = std::max(maxA, mx);
+        }
+    };
+    const T dOrig = denseMinOf(origMp);
+    T oMinA = T(180), oMaxA = T(0);
+    if (dOrig > minDetThreshold)
+        angleBoundsOf(origMp, oMinA, oMaxA);
+
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        if (attempt == 1) {
+            mp = give(baseMp);
+            for (int p = 0; p < nP; ++p)
+                tbs[p] = dynamic_cast<gsTensorBSpline<2, T>*>(&mp.patch(p));
+        }
+
     const T lamArea  = T(0.35);
-    const T lamBend  = T(0.05);
-    const T lamOrtho = T(0.22);
+    const T lamBend  = (attempt == 0) ? T(0.24) : T(0.05);
+    const T lamOrtho = (attempt == 0) ? T(0.14) : T(0.22);
     auto evalGlobalObjGrad = [&](const gsMatrix<T>& x, T epsVal, T& objOut, T& gMinDet, T& gMaxDet, gsMatrix<T>& gOut) {
         objOut = T(0);
         gMinDet = std::numeric_limits<T>::max();
@@ -6347,51 +6496,31 @@ bool gsPatchSplitter<T>::optimizeCoupledInterfacesAndInteriors(
 
     // Fast exit if rescue optimization failed to achieve positive Jacobian on optimization grid
     if (!bestValid && !initValid) {
-        mp = give(origMp);
-        return false;
+        continue;
     }
 
     // Final safety rollback: never degrade a previously dense-injective multipatch or crush minDet / angles
-    auto denseMinOf = [](const gsMultiPatch<T>& m) -> T {
-        T gMin = std::numeric_limits<T>::max();
-        for (size_t p = 0; p < m.nPatches(); ++p)
-            gMin = std::min(gMin, evalPatchMinDetDense(m.patch(p), 49));
-        return gMin;
-    };
-    auto angleBoundsOf = [](const gsMultiPatch<T>& m, T& minA, T& maxA) {
-        minA = T(180); maxA = T(0);
-        for (size_t p = 0; p < m.nPatches(); ++p) {
-            T angs[4], mn = 0, mx = 180; bool deg = false;
-            evalPatchCornerAnglesDeg(m.patch(p), angs, mn, mx, deg);
-            if (deg) { minA = T(0); maxA = T(180); return; }
-            minA = std::min(minA, mn);
-            maxA = std::max(maxA, mx);
-        }
-    };
-    T dOrig = denseMinOf(origMp);
     T dNew = denseMinOf(mp);
     bool topoValid = (2 * mp.nInterfaces() + mp.nBoundary() == 4 * mp.nPatches());
     bool reject = !topoValid ||
                   (dOrig > minDetThreshold && dNew < T(0.92) * dOrig) ||
                   (dOrig <= minDetThreshold && dNew < dOrig);
     if (!reject && dOrig > minDetThreshold) {
-        T oMinA = 180, oMaxA = 0, nMinA = 180, nMaxA = 0;
-        angleBoundsOf(origMp, oMinA, oMaxA);
+        T nMinA = 180, nMaxA = 0;
         angleBoundsOf(mp, nMinA, nMaxA);
         if ((oMinA >= T(15) && nMinA < T(0.90) * oMinA) ||
             (oMaxA <= T(165) && nMaxA > std::max(T(165), oMaxA + T(2)))) {
             reject = true;
         }
     }
-    if (reject) {
-        mp = give(origMp);
-        return (dOrig > minDetThreshold);
+    if (!reject && (!m_hasDomain || verifyBoundaryMatch(m_domain, mp, T(1e-4)))) {
+        return (dNew > minDetThreshold);
     }
-    if (m_hasDomain && !verifyBoundaryMatch(m_domain, mp, T(1e-4))) {
-        mp = give(origMp);
-        return (dOrig > minDetThreshold);
-    }
-    return (dNew > minDetThreshold);
+
+    } // end attempt loop
+
+    mp = give(origMp);
+    return (dOrig > minDetThreshold);
 }
 
 template <class T>

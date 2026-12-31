@@ -2216,6 +2216,8 @@ inline bool relaxBadCornerAngles(gsMultiPatch<T>& mp, T effMinAng, T effMaxAng, 
                 T baseSc = std::min(patchAngleMargin(p1), patchAngleMargin(p2));
                 T baseMinDet = std::min(evalPatchMinDetDense(*tbs[p1], 33),
                                         evalPatchMinDetDense(*tbs[p2], 33));
+                int baseInv1 = countInvertedControlNetCells(*tbs[p1]);
+                int baseInv2 = countInvertedControlNetCells(*tbs[p2]);
 
                 gsPoint2D<T> P0 = cpPt(p1, sideCP(p1, s1, k0));
                 gsMatrix<T> save1 = tbs[p1]->coefs();
@@ -2256,7 +2258,12 @@ inline bool relaxBadCornerAngles(gsMultiPatch<T>& mp, T effMinAng, T effMaxAng, 
                         T td1 = evalPatchMinDetDense(*tbs[p1], 33);
                         T td2 = evalPatchMinDetDense(*tbs[p2], 33);
                         T trMinDet = std::min(td1, td2);
-                        bool detOk = (baseMinDet > T(1e-8)) ? (trMinDet > T(1e-8)) : (trMinDet >= baseMinDet - T(1e-9));
+                        bool detOk = (baseMinDet > T(1e-8))
+                            ? (trMinDet > T(1e-8) &&
+                               trMinDet >= T(0.45) * baseMinDet &&
+                               countInvertedControlNetCells(*tbs[p1]) <= baseInv1 &&
+                               countInvertedControlNetCells(*tbs[p2]) <= baseInv2)
+                            : (trMinDet >= baseMinDet - T(1e-9));
                         if (!detOk) continue;
 
                         bestSc = trSc;

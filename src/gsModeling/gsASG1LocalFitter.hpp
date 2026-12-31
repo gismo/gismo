@@ -493,7 +493,8 @@ void gsASG1LocalFitter<T>::step0_computeGluingFunctions()
         outColG = (ie.signJ * ie.sJ * invScaleDiff) * ie.tOut;
     };
 
-    for (int gsPass = 0; gsPass < 4; ++gsPass) {
+    const int maxGsPass = 8;
+    for (int gsPass = 0; gsPass < maxGsPass; ++gsPass) {
         for (int vId = 0; vId < nVerts; ++vId) {
             if (!isEvenOrthoInt[vId]) continue;
             const auto& ord = vOrd[vId];
@@ -553,7 +554,7 @@ void gsASG1LocalFitter<T>::step0_computeGluingFunctions()
                 edgeBackup[j] = m_gluing[edges[j].m];
 
             T resBefore = T(0), resAfter = T(0);
-            for (int iter = 0; iter < 12; ++iter) {
+            for (int iter = 0; iter < 20; ++iter) {
                 gsVector<T> Rv = gsVector<T>::Zero(2);
                 gsMatrix<T> H = gsMatrix<T>::Zero(2, 2);
                 std::vector<gsVector<T>> colB(val), colA(val), colL(val), colG(val);
@@ -667,20 +668,56 @@ void gsASG1LocalFitter<T>::step0_computeGluingFunctions()
                 resAfter = RvEnd.norm();
             }
 
-            if (resAfter > T(1e-6)) {
+            if (gsPass < maxGsPass - 1) {
+                if (resAfter > resBefore + T(1e-12)) {
+                    for (int j = 0; j < val; ++j)
+                        m_gluing[edges[j].m] = edgeBackup[j];
+                } else if (asg1Dbg && gsPass == 0) {
+                    std::cerr << "[ASG1] vId=" << vId << " val=" << val
+                              << " ||R_V||: " << resBefore << " -> " << resAfter << "\n";
+                }
+            } else if (resAfter > T(1e-4)) {
                 // Restore all incident edges untouched, then apply a gently bent tangent star at V
                 for (int j = 0; j < val; ++j)
                     m_gluing[edges[j].m] = edgeBackup[j];
 
+                T chosenDeg = T(7.0);
                 std::vector<gsVector<T>> tRot(val);
-                for (int j = 0; j < val; ++j) {
-                    T deltaDeg = ((j % 4 == 0 || j % 4 == 3) ? T(7.0) : T(-7.0));
-                    T delta = deltaDeg * pi / T(180.0);
-                    T cs = std::cos(delta), sn = std::sin(delta);
-                    const auto& t0 = edges[j].tOut;
-                    gsVector<T> tr(2);
-                    tr << cs * t0(0) - sn * t0(1), sn * t0(0) + cs * t0(1);
-                    tRot[j] = tr;
+                auto buildRot = [&](T magDeg, std::vector<gsVector<T>>& outRot) {
+                    outRot.resize(val);
+                    for (int j = 0; j < val; ++j) {
+                        T deltaDeg = ((j % 4 == 0 || j % 4 == 3) ? magDeg : -magDeg);
+                        T delta = deltaDeg * pi / T(180.0);
+                        T cs = std::cos(delta), sn = std::sin(delta);
+                        const auto& t0 = edges[j].tOut;
+                        gsVector<T> tr(2);
+                        tr << cs * t0(0) - sn * t0(1), sn * t0(0) + cs * t0(1);
+                        outRot[j] = tr;
+                    }
+                };
+                bool picked = false;
+                for (T tryDeg : {T(3.0), T(5.0), T(7.0)}) {
+                    std::vector<gsVector<T>> candRot;
+                    buildRot(tryDeg, candRot);
+                    bool signOk = true;
+                    for (int j = 0; j < val; ++j) {
+                        T dOrig = det2D(edges[j].nNext, edges[j].tOut);
+                        T dNew = det2D(candRot[(j + 1) % val], candRot[j]);
+                        if (std::abs(dNew) <= T(1e-8) || dOrig * dNew <= T(0)) {
+                            signOk = false;
+                            break;
+                        }
+                    }
+                    if (signOk) {
+                        chosenDeg = tryDeg;
+                        tRot = std::move(candRot);
+                        picked = true;
+                        break;
+                    }
+                }
+                if (!picked) {
+                    chosenDeg = T(7.0);
+                    buildRot(chosenDeg, tRot);
                 }
                 for (int j = 0; j < val; ++j) {
                     const auto& ie = edges[j];
@@ -712,12 +749,12 @@ void gsASG1LocalFitter<T>::step0_computeGluingFunctions()
                 }
                 isEvenOrthoInt[vId] = false;
                 if (asg1Dbg) {
-                    std::cerr << "[ASG1] vId=" << vId << " fallback bent-star unlock (safe ||R_V||="
-                              << resAfter << ")\n";
+                    std::cerr << "[ASG1] vId=" << vId << " fallback bent-star unlock (deg="
+                              << chosenDeg << ", safe ||R_V||=" << resAfter << ")\n";
                 }
-            } else if (asg1Dbg && gsPass == 0) {
+            } else if (asg1Dbg) {
                 std::cerr << "[ASG1] vId=" << vId << " val=" << val
-                          << " ||R_V||: " << resBefore << " -> " << resAfter << "\n";
+                          << " final ||R_V||: " << resBefore << " -> " << resAfter << "\n";
             }
         }
     }

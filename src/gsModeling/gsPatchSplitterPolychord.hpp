@@ -1260,10 +1260,10 @@ bool gsPatchSplitter<T>::reducePolychordStrips(gsMultiPatch<T>& mp)
                 const bool nIsInterior = (ifcAtSide[4 * pr.p + sOrigNorth] >= 0);
 
                 CurveSeg<T> cS = sIsInterior ? fitSmoothInteriorJoined(segSA, segSB)
-                                             : joinCurveSegsExact(segSA, segSB);
+                                             : internal_splitter::smoothMergedCADCurveSeg(joinCurveSegsExact(segSA, segSB), m_degree, T(5e-6));
                 CurveSeg<T> cE = extractSideSeg(B, boundary::east);
                 CurveSeg<T> cN = (nIsInterior ? fitSmoothInteriorJoined(segNA, segNB)
-                                              : joinCurveSegsExact(segNA, segNB)).reversed();
+                                              : internal_splitter::smoothMergedCADCurveSeg(joinCurveSegsExact(segNA, segNB), m_degree, T(5e-6))).reversed();
                 CurveSeg<T> cW = extractSideSeg(A, boundary::west).reversed();
 
                 // Guard against exponential knot-vector blow-up when repeatedly merging curved boundary sheets
@@ -1274,6 +1274,13 @@ bool gsPatchSplitter<T>::reducePolychordStrips(gsMultiPatch<T>& mp)
 
                 gsTensorBSpline<2, T>* merged = makeCoonsFromCCWCycle(cS, cE, cN, cW, m_degree);
                 if (!merged) { buildOk = false; break; }
+                if (internal_splitter::countInvertedControlNetCells(*tbP) == 0 &&
+                    internal_splitter::countInvertedControlNetCells(*tbQ) == 0 &&
+                    internal_splitter::countInvertedControlNetCells(*merged) > 0) {
+                    delete merged;
+                    buildOk = false;
+                    break;
+                }
                 // Prevent merging end-to-end into very long, thin ribbons (which degrade IGA/AS-G1 solvers),
                 // while freely allowing cross-medial merges that make thin half-strips fatter/more square!
                 auto approxPatchAR = [](const gsGeometry<T>& g) -> T {

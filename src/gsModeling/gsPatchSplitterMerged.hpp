@@ -6252,11 +6252,25 @@ inline bool realizeHermiteMultiPatch(
     };
 
     // Baseline straight/Module-4 patches (guaranteed never regressed by Hermite curving!)
+    std::vector<T> minAdjEdgeLen(graph.verts.size(), std::numeric_limits<T>::max());
+    for (int ei = 0; ei < nE; ++ei) {
+        int u = graph.edges[ei].u, v = graph.edges[ei].v;
+        if (u < 0 || u >= static_cast<int>(graph.verts.size()) ||
+            v < 0 || v >= static_cast<int>(graph.verts.size())) continue;
+        T eLen = graph.verts[u].pt.dist(graph.verts[v].pt);
+        if (eLen > T(1e-10)) {
+            minAdjEdgeLen[u] = std::min(minAdjEdgeLen[u], eLen);
+            minAdjEdgeLen[v] = std::min(minAdjEdgeLen[v], eLen);
+        }
+    }
+
     std::vector<std::unique_ptr<gsTensorBSpline<2, T>>> patches(nF);
     std::vector<T> faceMinDet(nF, -T(1)), faceMinA(nF, T(0)), faceMaxA(nF, T(180));
+    std::vector<int> faceInvCells(nF, 0);
     for (int fi = 0; fi < nF; ++fi) {
         if (!buildAndEvalFace(fi, nullptr, -1, patches[fi], faceMinDet[fi], faceMinA[fi], faceMaxA[fi]))
             return false;
+        faceInvCells[fi] = countInvertedControlNetCells(*patches[fi]);
     }
 
     // Per-edge monotonic Hermite realization: curves edge ONLY if incident faces stay valid (or strictly improve)!
@@ -6282,8 +6296,10 @@ inline bool realizeHermiteMultiPatch(
             continue;
 
         for (T alpha : {T(0.24), T(0.15), T(0.08)}) {
-            gsPoint2D<T> p1(pu.x + alpha * L * dU.x, pu.y + alpha * L * dU.y);
-            gsPoint2D<T> p2(pv.x + alpha * L * dV.x, pv.y + alpha * L * dV.y);
+            T hU = std::min(alpha * L, T(0.65) * minAdjEdgeLen[u]);
+            T hV = std::min(alpha * L, T(0.65) * minAdjEdgeLen[v]);
+            gsPoint2D<T> p1(pu.x + hU * dU.x, pu.y + hU * dU.y);
+            gsPoint2D<T> p2(pv.x + hV * dV.x, pv.y + hV * dV.y);
             CurveSeg<T> cand = makeCubicBezierInteriorSeg(pu, p1, p2, pv, degree);
             bool insideDom = true;
             for (int s = 1; s < 10; ++s) {
@@ -6295,15 +6311,19 @@ inline bool realizeHermiteMultiPatch(
             bool accept = true;
             std::vector<std::unique_ptr<gsTensorBSpline<2, T>>> trialP(edgeFaces[ei].size());
             std::vector<T> tDet(edgeFaces[ei].size()), tMinA(edgeFaces[ei].size()), tMaxA(edgeFaces[ei].size());
+            std::vector<int> tInv(edgeFaces[ei].size(), 0);
             for (size_t k = 0; k < edgeFaces[ei].size(); ++k) {
                 int fi = edgeFaces[ei][k];
                 if (!buildAndEvalFace(fi, &cand, ei, trialP[k], tDet[k], tMinA[k], tMaxA[k])) {
                     accept = false; break;
                 }
+                tInv[k] = countInvertedControlNetCells(*trialP[k]);
                 bool oldValid = (faceMinDet[fi] > T(1e-6));
                 bool newValid = (tDet[k] > T(1e-6) && tMinA[k] >= T(10.0) && tMaxA[k] <= T(162.0));
                 if (oldValid) {
-                    if (!newValid) { accept = false; break; }
+                    if (!newValid || tInv[k] > faceInvCells[fi] || tDet[k] < T(0.35) * faceMinDet[fi]) {
+                        accept = false; break;
+                    }
                 } else {
                     if (tDet[k] <= faceMinDet[fi] + T(1e-8)) { accept = false; break; }
                 }
@@ -6316,6 +6336,7 @@ inline bool realizeHermiteMultiPatch(
                     faceMinDet[fi] = tDet[k];
                     faceMinA[fi] = tMinA[k];
                     faceMaxA[fi] = tMaxA[k];
+                    faceInvCells[fi] = tInv[k];
                 }
                 break;
             }
@@ -6808,12 +6829,78 @@ inline int pruneParasiticORings(
             quickHarmonicPatchRepair(*np, T(1e-6));
         }
         if (!isPatchDetSingleSign(*np, 21, T(1e-7)) || evalPatchMinDetDense(*np, 49) <= T(1e-6))
+            polishSinglePatchWinslow(*np, T(1e-6));
+        if (!isPatchDetSingleSign(*np, 21, T(1e-7)) || evalPatchMinDetDense(*np, 49) <= T(1e-6))
             return nullptr;
         T angs[4], pMinA = 0, pMaxA = 180; bool deg = false;
         evalPatchCornerAnglesDeg(*np, angs, pMinA, pMaxA, deg);
         if (deg || pMinA < effMinAng + T(0.5) || pMaxA > effMaxAng - T(0.5))
             return nullptr;
         return np;
+    };
+
+    auto smoothAndSnapArc = [&](const CurveSeg<T>& rawArc, const gsPoint2D<T>& pStart, const gsPoint2D<T>& pEnd,
+                                T smoothTol, CurveSeg<T>& outArc) -> bool {
+        if (!rawArc.bsp) return false;
+        CurveSeg<T> sm = smoothMergedCADCurveSeg(rawArc, degree, smoothTol);
+        if (!sm.bsp) return false;
+        gsBSpline<T> sn(*sm.bsp);
+        safeNormalizeKnots01(sn);
+        auto& cf = sn.coefs();
+        index_t nC = cf.rows();
+        if (nC < 2) return false;
+        T dx0 = pStart.x - cf(0, 0), dy0 = pStart.y - cf(0, 1);
+        T dx1 = pEnd.x - cf(nC - 1, 0), dy1 = pEnd.y - cf(nC - 1, 1);
+        if (std::hypot(dx0, dy0) >= T(1e-3) || std::hypot(dx1, dy1) >= T(1e-3)) return false;
+        gsMatrix<T> gr = sn.knots().greville();
+        for (index_t k = 0; k < nC; ++k) {
+            T t = gr(0, k);
+            cf(k, 0) += (T(1) - t) * dx0 + t * dx1;
+            cf(k, 1) += (T(1) - t) * dy0 + t * dy1;
+        }
+        cf(0, 0) = pStart.x; cf(0, 1) = pStart.y;
+        cf(nC - 1, 0) = pEnd.x; cf(nC - 1, 1) = pEnd.y;
+        outArc = CurveSeg<T>(sn);
+        return true;
+    };
+
+    auto chainNToCCW = [&](const std::vector<CurveSeg<T>>& raw, std::vector<CurveSeg<T>>& out) -> bool {
+        const int M = static_cast<int>(raw.size());
+        if (M < 4) return false;
+        out.resize(M);
+        std::vector<bool> used(M, false);
+        used[0] = true;
+        out[0] = raw[0];
+        gsPoint2D<T> cur = out[0].p1();
+        for (int step = 1; step < M; ++step) {
+            int hit = -1; bool rev = false; T bestD = T(5e-4);
+            for (int k = 1; k < M; ++k) {
+                if (used[k]) continue;
+                T d0 = raw[k].p0().dist(cur), d1 = raw[k].p1().dist(cur);
+                if (d0 < bestD) { bestD = d0; hit = k; rev = false; }
+                if (d1 < bestD) { bestD = d1; hit = k; rev = true; }
+            }
+            if (hit < 0) return false;
+            used[hit] = true;
+            out[step] = rev ? raw[hit].reversed() : raw[hit];
+            cur = out[step].p1();
+        }
+        if (cur.dist(out[0].p0()) > T(5e-4)) return false;
+        std::vector<gsPoint2D<T>> poly;
+        poly.reserve(M * 8);
+        for (int k = 0; k < M; ++k)
+            for (int s = 0; s < 8; ++s)
+                poly.push_back(evalCurvePoint(*out[k].bsp, static_cast<T>(s) / T(8)));
+        T a2 = T(0);
+        for (size_t i = 0; i < poly.size(); ++i)
+            a2 += poly[i].x * poly[(i + 1) % poly.size()].y - poly[(i + 1) % poly.size()].x * poly[i].y;
+        if (std::abs(a2) <= T(1e-10)) return false;
+        if (a2 < T(0)) {
+            std::vector<CurveSeg<T>> revOut(M);
+            for (int k = 0; k < M; ++k) revOut[k] = out[M - 1 - k].reversed();
+            out = std::move(revOut);
+        }
+        return true;
     };
 
     auto approxPatchArea = [&](const gsGeometry<T>& p) -> T {
@@ -6930,6 +7017,374 @@ inline int pruneParasiticORings(
                 return true;
             };
 
+            auto tryBisect6Gon = [&](const std::set<int>& dropSet,
+                                     const std::vector<CurveSeg<T>>& raw6,
+                                     size_t expectedBnd,
+                                     const char* dbgLabel,
+                                     int p0Dbg, int pNbrDbg) -> bool {
+                std::vector<CurveSeg<T>> cyc6;
+                if (raw6.size() != 6 || !chainNToCCW(raw6, cyc6)) return false;
+
+                T ang6[6];
+                gsPoint2D<T> bis6[6];
+                std::vector<int> tryStarts;
+                const T deg2rad = T(3.14159265358979323846) / T(180);
+                for (int i = 0; i < 6; ++i) {
+                    gsPoint2D<T> dIn  = evalCurveDeriv(*cyc6[(i + 5) % 6].bsp, T(1));
+                    gsPoint2D<T> dOut = evalCurveDeriv(*cyc6[i].bsp, T(0));
+                    T n1 = std::hypot(dIn.x, dIn.y), n2 = std::hypot(dOut.x, dOut.y);
+                    if (n1 > T(1e-12) && n2 > T(1e-12)) {
+                        gsPoint2D<T> tO(dOut.x / n2, dOut.y / n2), tB(-dIn.x / n1, -dIn.y / n1);
+                        ang6[i] = mergedCcwAngleDeg(tO, tB);
+                        T hr = T(0.5) * ang6[i] * deg2rad;
+                        bis6[i] = gsPoint2D<T>(tO.x * std::cos(hr) - tO.y * std::sin(hr),
+                                               tO.x * std::sin(hr) + tO.y * std::cos(hr));
+                    } else {
+                        ang6[i] = T(120);
+                        bis6[i] = gsPoint2D<T>(1, 0);
+                    }
+                }
+                // Prioritize diagonals splitting any >=158 deg smooth/reflex corner first!
+                for (int i = 0; i < 3; ++i) {
+                    if (ang6[i] >= T(158.0) || ang6[i + 3] >= T(158.0)) tryStarts.push_back(i);
+                }
+                for (int i = 0; i < 3; ++i) {
+                    if (std::find(tryStarts.begin(), tryStarts.end(), i) == tryStarts.end())
+                        tryStarts.push_back(i);
+                }
+
+                std::vector<gsPoint2D<T>> poly6;
+                poly6.reserve(48);
+                for (int k = 0; k < 6; ++k)
+                    for (int s = 0; s < 8; ++s)
+                        poly6.push_back(evalCurvePoint(*cyc6[k].bsp, static_cast<T>(s) / T(8)));
+
+                for (int i0 : tryStarts) {
+                    int i3 = (i0 + 3) % 6;
+                    bool otherBad = false;
+                    for (int m = 0; m < 6; ++m) {
+                        if (m == i0 || m == i3) continue;
+                        if (ang6[m] > effMaxAng - T(0.5) || ang6[m] < effMinAng + T(0.5)) { otherBad = true; break; }
+                    }
+                    if (otherBad) continue;
+
+                    gsPoint2D<T> A = cyc6[i0].p0(), B = cyc6[i3].p0();
+                    T L = A.dist(B);
+                    if (L <= T(1e-7)) continue;
+                    gsPoint2D<T> ch((B.x - A.x) / L, (B.y - A.y) / L);
+
+                    std::vector<CurveSeg<T>> chordCands;
+                    chordCands.push_back(makeStraightSeg(A, B, degree));
+                    gsPoint2D<T> dA = (bis6[i0].x * ch.x + bis6[i0].y * ch.y > T(0.20)) ? bis6[i0] : ch;
+                    gsPoint2D<T> dB = (bis6[i3].x * (-ch.x) + bis6[i3].y * (-ch.y) > T(0.20)) ? bis6[i3] : gsPoint2D<T>(-ch.x, -ch.y);
+                    for (T al : {T(0.30), T(0.22), T(0.12)}) {
+                        gsPoint2D<T> p1(A.x + al * L * dA.x, A.y + al * L * dA.y);
+                        gsPoint2D<T> p2(B.x + al * L * dB.x, B.y + al * L * dB.y);
+                        chordCands.push_back(makeCubicBezierInteriorSeg(A, p1, p2, B, degree));
+                    }
+
+                    for (const auto& chord : chordCands) {
+                        bool inOk = true;
+                        for (int s = 1; s < 8; ++s) {
+                            gsPoint2D<T> q = evalCurvePoint(*chord.bsp, static_cast<T>(s) / T(8));
+                            if (!pointInPolyStrict(q, poly6, T(1e-6))) { inOk = false; break; }
+                        }
+                        if (!inOk) continue;
+
+                        std::array<CurveSeg<T>, 4> c4A = {cyc6[i0], cyc6[(i0 + 1) % 6], cyc6[(i0 + 2) % 6], chord.reversed()};
+                        std::array<CurveSeg<T>, 4> c4B = {chord, cyc6[i3], cyc6[(i3 + 1) % 6], cyc6[(i3 + 2) % 6]};
+                        auto npA = buildCertifiedSinglePatch(c4A);
+                        auto npB = buildCertifiedSinglePatch(c4B);
+                        if (npA && npB) {
+                            std::vector<std::unique_ptr<gsTensorBSpline<2, T>>> add;
+                            add.push_back(std::move(npA));
+                            add.push_back(std::move(npB));
+                            if (commitReplacement(dropSet, add, expectedBnd)) {
+                                if (dbg) std::cerr << "[MERGED] " << dbgLabel << " (p0=" << p0Dbg << ",nbr=" << pNbrDbg << ") P=" << mp.nPatches() << "\n";
+                                return true;
+                            }
+                        }
+                    }
+                }
+                return false;
+            };
+
+            auto tryLSplit4Gon = [&](const std::set<int>& dropSet,
+                                     const std::array<CurveSeg<T>, 4>& c4ccw,
+                                     const bool isBndSide[4],
+                                     T minRefAng,
+                                     size_t expectedBnd,
+                                     const char* dbgLabel,
+                                     int p0Dbg) -> bool {
+                int iRef = -1;
+                T refAng = T(0);
+                gsPoint2D<T> refBis(1, 0);
+                const T deg2rad = T(3.14159265358979323846) / T(180);
+                for (int i = 0; i < 4; ++i) {
+                    if (!isBndSide[(i + 1) % 4] || !isBndSide[(i + 2) % 4]) continue;
+                    gsPoint2D<T> dIn  = evalCurveDeriv(*c4ccw[(i + 3) % 4].bsp, T(1));
+                    gsPoint2D<T> dOut = evalCurveDeriv(*c4ccw[i].bsp, T(0));
+                    T n1 = std::hypot(dIn.x, dIn.y), n2 = std::hypot(dOut.x, dOut.y);
+                    if (n1 > T(1e-12) && n2 > T(1e-12)) {
+                        gsPoint2D<T> tO(dOut.x / n2, dOut.y / n2), tB(-dIn.x / n1, -dIn.y / n1);
+                        T ang = mergedCcwAngleDeg(tO, tB);
+                        if (ang >= minRefAng && ang > refAng) {
+                            refAng = ang;
+                            iRef = i;
+                            T hr = T(0.5) * ang * deg2rad;
+                            refBis = gsPoint2D<T>(tO.x * std::cos(hr) - tO.y * std::sin(hr),
+                                                  tO.x * std::sin(hr) + tO.y * std::cos(hr));
+                        }
+                    }
+                }
+                if (iRef < 0) return false;
+
+                std::vector<gsPoint2D<T>> poly4;
+                poly4.reserve(32);
+                for (int k = 0; k < 4; ++k)
+                    for (int s = 0; s < 8; ++s)
+                        poly4.push_back(evalCurvePoint(*c4ccw[k].bsp, static_cast<T>(s) / T(8)));
+
+                auto sp1 = c4ccw[(iRef + 1) % 4].splitArc(T(0.5));
+                auto sp2 = c4ccw[(iRef + 2) % 4].splitArc(T(0.5));
+                if (!sp1.first.bsp || !sp1.second.bsp || !sp2.first.bsp || !sp2.second.bsp) return false;
+                sp1.first  = smoothMergedCADCurveSeg(sp1.first,  degree, T(5e-6));
+                sp1.second = smoothMergedCADCurveSeg(sp1.second, degree, T(5e-6));
+                sp2.first  = smoothMergedCADCurveSeg(sp2.first,  degree, T(5e-6));
+                sp2.second = smoothMergedCADCurveSeg(sp2.second, degree, T(5e-6));
+                gsPoint2D<T> Vref = c4ccw[iRef].p0();
+                gsPoint2D<T> Vopp = c4ccw[(iRef + 2) % 4].p0();
+                gsPoint2D<T> M1 = sp1.first.p1();
+                gsPoint2D<T> M2 = sp2.first.p1();
+                T dDiag = Vref.dist(Vopp);
+                std::vector<gsPoint2D<T>> cCands = {
+                    gsPoint2D<T>(T(0.50) * Vref.x + T(0.50) * Vopp.x, T(0.50) * Vref.y + T(0.50) * Vopp.y),
+                    gsPoint2D<T>(T(0.40) * Vref.x + T(0.60) * Vopp.x, T(0.40) * Vref.y + T(0.60) * Vopp.y),
+                    gsPoint2D<T>((Vref.x + M1.x + M2.x) / T(3), (Vref.y + M1.y + M2.y) / T(3)),
+                    gsPoint2D<T>(Vref.x + T(0.45) * dDiag * refBis.x, Vref.y + T(0.45) * dDiag * refBis.y)
+                };
+                for (const auto& C : cCands) {
+                    if (!pointInPolyStrict(C, poly4, T(1e-6))) continue;
+                    CurveSeg<T> sRefC = makeStraightSeg(Vref, C, degree);
+                    CurveSeg<T> sM1C  = makeStraightSeg(M1, C, degree);
+                    CurveSeg<T> sM2C  = makeStraightSeg(M2, C, degree);
+                    std::array<CurveSeg<T>, 4> q0 = {c4ccw[iRef], sp1.first, sM1C, sRefC.reversed()};
+                    std::array<CurveSeg<T>, 4> q1 = {sM1C.reversed(), sp1.second, sp2.first, sM2C};
+                    std::array<CurveSeg<T>, 4> q2 = {sRefC, sM2C.reversed(), sp2.second, c4ccw[(iRef + 3) % 4]};
+                    auto np0 = buildCertifiedSinglePatch(q0);
+                    auto np1 = buildCertifiedSinglePatch(q1);
+                    auto np2 = buildCertifiedSinglePatch(q2);
+                    if (np0 && np1 && np2) {
+                        std::vector<std::unique_ptr<gsTensorBSpline<2, T>>> add;
+                        add.push_back(std::move(np0));
+                        add.push_back(std::move(np1));
+                        add.push_back(std::move(np2));
+                        if (commitReplacement(dropSet, add, expectedBnd)) {
+                            if (dbg) std::cerr << "[MERGED] " << dbgLabel << " (p0=" << p0Dbg << ") P=" << mp.nPatches() << "\n";
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            };
+
+            auto trySmoothContinuationAbsorb = [&](const std::set<int>& dropSet,
+                                                   const std::array<CurveSeg<T>, 4>& rawSegs,
+                                                   const std::array<std::pair<int, int>, 4>& rawExt,
+                                                   const char* label1,
+                                                   const char* label2,
+                                                   int p0Dbg) -> bool {
+                std::array<CurveSeg<T>, 4> p4ccw;
+                if (!chain4ToCCW(rawSegs, p4ccw)) return false;
+                std::array<std::pair<int, int>, 4> p4Ext;
+                for (int k = 0; k < 4; ++k) {
+                    p4Ext[k] = {-1, -1};
+                    for (int origK = 0; origK < 4; ++origK) {
+                        if ((p4ccw[k].p0().dist(rawSegs[origK].p0()) < T(5e-4) && p4ccw[k].p1().dist(rawSegs[origK].p1()) < T(5e-4)) ||
+                            (p4ccw[k].p0().dist(rawSegs[origK].p1()) < T(5e-4) && p4ccw[k].p1().dist(rawSegs[origK].p0()) < T(5e-4))) {
+                            p4Ext[k] = rawExt[origK];
+                            break;
+                        }
+                    }
+                }
+                int nBnd4 = 0;
+                int bIdx = -1;
+                for (int k = 0; k < 4; ++k) if (p4Ext[k].first < 0) ++nBnd4;
+                if (nBnd4 != 2) return false;
+                for (int k = 0; k < 4; ++k) {
+                    if (p4Ext[k].first < 0 && p4Ext[(k + 1) % 4].first < 0) { bIdx = k; break; }
+                }
+                if (bIdx < 0) return false;
+
+                // Ensure the two adjacent boundary sides meet smoothly (~180 deg)
+                int bNext = (bIdx + 1) % 4;
+                gsPoint2D<T> dIn = evalCurveDeriv(*p4ccw[bIdx].bsp, T(1));
+                gsPoint2D<T> dOut = evalCurveDeriv(*p4ccw[bNext].bsp, T(0));
+                T n1 = std::hypot(dIn.x, dIn.y), n2 = std::hypot(dOut.x, dOut.y);
+                if (n1 <= T(1e-12) || n2 <= T(1e-12)) return false;
+                T joinAng = mergedCcwAngleDeg(gsPoint2D<T>(dOut.x / n2, dOut.y / n2),
+                                              gsPoint2D<T>(-dIn.x / n1, -dIn.y / n1));
+                if (joinAng < T(160.0) || joinAng > T(200.0)) return false;
+
+                const int kCandidates[2] = {(bNext + 1) % 4, (bIdx + 3) % 4};
+                for (int kSide : kCandidates) {
+                    int pNbr = p4Ext[kSide].first;
+                    int sNbr = p4Ext[kSide].second;
+                    if (pNbr < 0 || dropSet.count(pNbr)) continue;
+                    int touchCnt = 0;
+                    for (int kk = 0; kk < 4; ++kk) if (p4Ext[kk].first == pNbr) ++touchCnt;
+                    if (touchCnt != 1) continue;
+
+                    std::array<CurveSeg<T>, 4> nbrSegs;
+                    if (!extractPatchCcwSides(mp.patch(pNbr), nbrSegs)) continue;
+                    int otherIntSide = (kSide == kCandidates[0]) ? kCandidates[1] : kCandidates[0];
+                    bool nbrAfter = (kSide == kCandidates[0]); // p4ccw[bNext].p1() connects to pNbr
+
+                    for (int sNbrBnd : {(sNbr + 1) % 4, (sNbr + 3) % 4}) {
+                        if (adj[pNbr][sNbrBnd].first >= 0) continue;
+                        gsPoint2D<T> sharedPt = nbrAfter ? p4ccw[bNext].p1() : p4ccw[bIdx].p0();
+                        const CurveSeg<T>& segNB = nbrSegs[sNbrBnd];
+                        if (segNB.p0().dist(sharedPt) > T(5e-4) && segNB.p1().dist(sharedPt) > T(5e-4))
+                            continue;
+                        CurveSeg<T> bSeg[3];
+                        if (nbrAfter) {
+                            bSeg[0] = p4ccw[bIdx];
+                            bSeg[1] = p4ccw[bNext];
+                            bSeg[2] = (segNB.p0().dist(sharedPt) < segNB.p1().dist(sharedPt)) ? segNB : segNB.reversed();
+                        } else {
+                            bSeg[0] = (segNB.p1().dist(sharedPt) < segNB.p0().dist(sharedPt)) ? segNB : segNB.reversed();
+                            bSeg[1] = p4ccw[bIdx];
+                            bSeg[2] = p4ccw[bNext];
+                        }
+                        gsPoint2D<T> pStart = bSeg[0].p0();
+                        gsPoint2D<T> pMid1  = evalCurvePoint(*bSeg[0].bsp, T(0.5));
+                        gsPoint2D<T> pMid2  = evalCurvePoint(*bSeg[1].bsp, T(0.5));
+                        gsPoint2D<T> pMid3  = evalCurvePoint(*bSeg[2].bsp, T(0.5));
+                        gsPoint2D<T> pEnd   = bSeg[2].p1();
+
+                        int hitL = -1;
+                        T sStart = T(0), sEnd = T(0), fullSpan = T(0);
+                        for (int l = 0; l < static_cast<int>(vloops.size()); ++l) {
+                            T s0, sm1, sm2, sm3, s1;
+                            gsPoint2D<T> q;
+                            if (projectPointToVirtualLoop(vloops[l], pStart, s0, q) >= T(1e-3) ||
+                                projectPointToVirtualLoop(vloops[l], pMid1, sm1, q) >= T(1e-3) ||
+                                projectPointToVirtualLoop(vloops[l], pMid2, sm2, q) >= T(1e-3) ||
+                                projectPointToVirtualLoop(vloops[l], pMid3, sm3, q) >= T(1e-3) ||
+                                projectPointToVirtualLoop(vloops[l], pEnd,  s1,  q) >= T(1e-3))
+                                continue;
+                            T sp1 = mergedLoopForwardSpan(vloops[l], s0, sm1);
+                            T sp2 = mergedLoopForwardSpan(vloops[l], s0, sm2);
+                            T sp3 = mergedLoopForwardSpan(vloops[l], s0, sm3);
+                            T spE = mergedLoopForwardSpan(vloops[l], s0, s1);
+                            if (sp1 > T(1e-5) && sp1 < sp2 - T(1e-5) && sp2 < sp3 - T(1e-5) &&
+                                sp3 < spE - T(1e-5) && spE < T(0.98) * vloops[l].totalArcLen) {
+                                hitL = l; sStart = s0; sEnd = s1; fullSpan = spE;
+                                break;
+                            }
+                        }
+                        if (hitL < 0) continue;
+
+                        const auto& vl = vloops[hitL];
+                        const T smTol = std::min(T(5e-6), T(2e-6) * std::max(T(1), vl.totalArcLen));
+                        std::vector<T> innerCorners;
+                        for (const auto& c : vl.corners) {
+                            T d = mergedLoopForwardSpan(vl, sStart, c.arcS);
+                            if (d > T(1e-4) * vl.totalArcLen && d < fullSpan - T(1e-4) * vl.totalArcLen)
+                                innerCorners.push_back(c.arcS);
+                        }
+
+                        std::set<int> dropPlus = dropSet;
+                        dropPlus.insert(pNbr);
+
+                        // Case 1: N -> 1 (expectedBnd = oldBnd - 2)
+                        if (innerCorners.empty()) {
+                            CurveSeg<T> arcFull;
+                            if (smoothAndSnapArc(extractVirtualSubCurve(vl, sStart, sEnd, degree), pStart, pEnd, smTol, arcFull)) {
+                                std::array<CurveSeg<T>, 4> raw4;
+                                raw4[0] = arcFull;
+                                raw4[1] = p4ccw[otherIntSide];
+                                int w = 2;
+                                for (int s = 0; s < 4; ++s)
+                                    if (s != sNbr && s != sNbrBnd && w < 4) raw4[w++] = nbrSegs[s];
+                                std::array<CurveSeg<T>, 4> c4;
+                                if (w == 4 && chain4ToCCW(raw4, c4)) {
+                                    T mnA = 0, mxA = 180, ef = 0;
+                                    eval4SegCornerAnglesDeg(c4[0], c4[1], c4[2], c4[3], mnA, mxA, ef);
+                                    if (mnA >= std::max(effMinAng + T(3.0), T(18.0)) &&
+                                        mxA <= std::min(effMaxAng - T(3.0), T(154.0))) {
+                                        if (auto np = buildCertifiedSinglePatch(c4)) {
+                                            T pAngs[4], pMinA = 0, pMaxA = 180; bool pDeg = false;
+                                            evalPatchCornerAnglesDeg(*np, pAngs, pMinA, pMaxA, pDeg);
+                                            if (!pDeg &&
+                                                pMinA >= std::max(effMinAng + T(3.0), T(18.0)) &&
+                                                pMaxA <= std::min(effMaxAng - T(3.0), T(154.0))) {
+                                                std::vector<std::unique_ptr<gsTensorBSpline<2, T>>> add;
+                                                add.push_back(std::move(np));
+                                                if (commitReplacement(dropPlus, add, oldBnd - 2)) {
+                                                    if (dbg) std::cerr << "[MERGED] " << label1 << " (p0=" << p0Dbg << ",nbr=" << pNbr << ") P=" << mp.nPatches() << "\n";
+                                                    return true;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Case 2: N -> 2 (expectedBnd = oldBnd) when pNbr's side opposite sNbrBnd is also free boundary
+                        int sNbrOpp = (sNbrBnd + 2) % 4;
+                        int sNbrRem = (sNbr + 2) % 4;
+                        if (adj[pNbr][sNbrOpp].first < 0 && innerCorners.size() <= 1) {
+                            T sSplit = innerCorners.empty()
+                                ? virtualLoopWrapS(vl, sStart + T(0.5) * fullSpan)
+                                : innerCorners[0];
+                            CurveSeg<T> rawA = extractVirtualSubCurve(vl, sStart, sSplit, degree);
+                            CurveSeg<T> rawB = extractVirtualSubCurve(vl, sSplit, sEnd, degree);
+                            auto oppPair = nbrSegs[sNbrOpp].splitArc(T(0.5));
+                            if (rawA.bsp && rawB.bsp && oppPair.first.bsp && oppPair.second.bsp) {
+                                gsPoint2D<T> mArc = rawA.p1();
+                                CurveSeg<T> arcA, arcB;
+                                if (smoothAndSnapArc(rawA, pStart, mArc, smTol, arcA) &&
+                                    smoothAndSnapArc(rawB, mArc, pEnd, smTol, arcB)) {
+                                    gsPoint2D<T> mOpp = oppPair.first.p1();
+                                    CurveSeg<T> opp1, opp2;
+                                    if (smoothAndSnapArc(oppPair.first, oppPair.first.p0(), mOpp, smTol, opp1) &&
+                                        smoothAndSnapArc(oppPair.second, mOpp, oppPair.second.p1(), smTol, opp2)) {
+                                        CurveSeg<T> midCut = makeStraightSeg(mArc, mOpp, degree);
+                                        const CurveSeg<T>& sidePoly = p4ccw[otherIntSide];
+                                        const CurveSeg<T>& sideRem  = nbrSegs[sNbrRem];
+                                        bool remAtStart = (sideRem.p0().dist(pStart) < T(5e-4) || sideRem.p1().dist(pStart) < T(5e-4));
+                                        const CurveSeg<T>& sideStart = remAtStart ? sideRem : sidePoly;
+                                        const CurveSeg<T>& sideEnd   = remAtStart ? sidePoly : sideRem;
+                                        bool o1AtStart = (opp1.p0().dist(sideStart.p0()) < T(5e-4) || opp1.p0().dist(sideStart.p1()) < T(5e-4) ||
+                                                          opp1.p1().dist(sideStart.p0()) < T(5e-4) || opp1.p1().dist(sideStart.p1()) < T(5e-4));
+                                        const CurveSeg<T>& oppStart = o1AtStart ? opp1 : opp2;
+                                        const CurveSeg<T>& oppEnd   = o1AtStart ? opp2 : opp1;
+                                        std::array<CurveSeg<T>, 4> c4A, c4B;
+                                        if (chain4ToCCW({arcA, midCut, oppStart, sideStart}, c4A) &&
+                                            chain4ToCCW({arcB, sideEnd, oppEnd, midCut}, c4B)) {
+                                            auto npA = buildCertifiedSinglePatch(c4A);
+                                            auto npB = buildCertifiedSinglePatch(c4B);
+                                            if (npA && npB) {
+                                                std::vector<std::unique_ptr<gsTensorBSpline<2, T>>> add;
+                                                add.push_back(std::move(npA));
+                                                add.push_back(std::move(npB));
+                                                if (commitReplacement(dropPlus, add, oldBnd)) {
+                                                    if (dbg) std::cerr << "[MERGED] " << label2 << " (p0=" << p0Dbg << ",nbr=" << pNbr << ") P=" << mp.nPatches() << "\n";
+                                                    return true;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                return false;
+            };
+
             // Op 4A: Direct 5 -> 1 O-ring collapse
             {
                 std::array<CurveSeg<T>, 4> c4;
@@ -6948,8 +7403,12 @@ inline int pruneParasiticORings(
             }
 
             // Op 4B: 6 -> 1 Sharp-Tip Kite + O-ring collapse (single neighbor pTip touches 2 adjacent sides of C5)
+            int kKite = -1, pTip = -1;
+            std::array<CurveSeg<T>, 4> kiteRaw4;
+            std::array<std::pair<int, int>, 4> kiteRawExt;
+            std::array<CurveSeg<T>, 4> kiteC4;
+            bool hasKite4 = false;
             {
-                int kKite = -1, pTip = -1;
                 for (int k = 0; k < 4; ++k) {
                     int kn = (k + 1) % 4;
                     int na = rg.extNbr[k].first, nb = rg.extNbr[kn].first;
@@ -6962,15 +7421,22 @@ inline int pruneParasiticORings(
                     if (extractPatchCcwSides(mp.patch(pTip), tipSegs)) {
                         int sTA = rg.extNbr[kKite].second;
                         int sTB = rg.extNbr[(kKite + 1) % 4].second;
-                        std::array<CurveSeg<T>, 4> raw4;
                         int w = 0;
                         for (int s = 0; s < 4; ++s)
-                            if (s != sTA && s != sTB && w < 4) raw4[w++] = tipSegs[s];
+                            if (s != sTA && s != sTB && w < 4) {
+                                kiteRaw4[w] = tipSegs[s];
+                                kiteRawExt[w] = adj[pTip][s];
+                                ++w;
+                            }
                         for (int s = 0; s < 4; ++s)
-                            if (s != kKite && s != (kKite + 1) % 4 && w < 4) raw4[w++] = outSeg[s];
-                        std::array<CurveSeg<T>, 4> c4;
-                        if (w == 4 && chain4ToCCW(raw4, c4)) {
-                            if (auto np = buildCertifiedSinglePatch(c4)) {
+                            if (s != kKite && s != (kKite + 1) % 4 && w < 4) {
+                                kiteRaw4[w] = outSeg[s];
+                                kiteRawExt[w] = rg.extNbr[s];
+                                ++w;
+                            }
+                        if (w == 4 && chain4ToCCW(kiteRaw4, kiteC4)) {
+                            hasKite4 = true;
+                            if (auto np = buildCertifiedSinglePatch(kiteC4)) {
                                 std::set<int> cl6 = cl5;
                                 cl6.insert(pTip);
                                 std::vector<std::unique_ptr<gsTensorBSpline<2, T>>> add;
@@ -6985,6 +7451,64 @@ inline int pruneParasiticORings(
                         }
                     }
                 }
+            }
+
+            // Op 4G: Extended Kite-6 / Kite-7 collapse (7->1, 7->2, 6->3) when Op 4B couldn't collapse Kite6 to 1 quad
+            if (!prunedOne && hasKite4 && pTip >= 0) {
+                std::set<int> cl6 = cl5;
+                cl6.insert(pTip);
+                // Match external neighbors to kiteC4 sides
+                std::array<std::pair<int, int>, 4> c4Ext;
+                for (int k = 0; k < 4; ++k) {
+                    c4Ext[k] = {-1, -1};
+                    for (int origK = 0; origK < 4; ++origK) {
+                        if ((kiteC4[k].p0().dist(kiteRaw4[origK].p0()) < T(5e-4) && kiteC4[k].p1().dist(kiteRaw4[origK].p1()) < T(5e-4)) ||
+                            (kiteC4[k].p0().dist(kiteRaw4[origK].p1()) < T(5e-4) && kiteC4[k].p1().dist(kiteRaw4[origK].p0()) < T(5e-4))) {
+                            c4Ext[k] = kiteRawExt[origK];
+                            break;
+                        }
+                    }
+                }
+                // Op 4G-1a: Smooth-boundary-continuation absorption on Kite6 + pNbr2 (7->1 or 7->2)
+                if (trySmoothContinuationAbsorb(cl6, kiteRaw4, kiteRawExt,
+                                                "Op4G Kite7 smooth-abs 7->1",
+                                                "Op4G Kite7 smooth-abs 7->2", rg.p0)) {
+                    ++totalPruned;
+                    prunedOne = true;
+                    break;
+                }
+                // Op 4G-1b: Neighbor-merged 6-gon bisection on Kite6 U pNbr2 (7->2)
+                for (int kSide = 0; kSide < 4 && !prunedOne; ++kSide) {
+                    int pNbr2 = c4Ext[kSide].first;
+                    int sNbr2 = c4Ext[kSide].second;
+                    if (pNbr2 < 0 || cl6.count(pNbr2)) continue;
+                    int touchCnt = 0;
+                    for (int kk = 0; kk < 4; ++kk) if (c4Ext[kk].first == pNbr2) ++touchCnt;
+                    if (touchCnt != 1) continue;
+                    std::array<CurveSeg<T>, 4> nbr2Segs;
+                    if (!extractPatchCcwSides(mp.patch(pNbr2), nbr2Segs)) continue;
+                    std::vector<CurveSeg<T>> raw6;
+                    raw6.reserve(6);
+                    for (int s = 0; s < 4; ++s) if (s != kSide) raw6.push_back(kiteC4[s]);
+                    for (int s = 0; s < 4; ++s) if (s != sNbr2) raw6.push_back(nbr2Segs[s]);
+                    std::set<int> cl7 = cl6;
+                    cl7.insert(pNbr2);
+                    if (tryBisect6Gon(cl7, raw6, oldBnd, "Op4G Kite7 bisect 7->2", rg.p0, pNbr2)) {
+                        ++totalPruned;
+                        prunedOne = true;
+                        break;
+                    }
+                }
+                // Op 4G-2: 6 -> 3 L-split on Kite6 if >=162 deg corner faces two free boundary walls
+                if (!prunedOne) {
+                    bool isBnd4[4] = {c4Ext[0].first < 0, c4Ext[1].first < 0, c4Ext[2].first < 0, c4Ext[3].first < 0};
+                    if (tryLSplit4Gon(cl6, kiteC4, isBnd4, T(162.0), oldBnd + 2, "Op4G Kite6 L-split 6->3", rg.p0)) {
+                        ++totalPruned;
+                        prunedOne = true;
+                        break;
+                    }
+                }
+                if (prunedOne) break;
             }
 
             // Op 4C: Encompassing-Patch Absorption (BLISTER5 + pEnc: 6 -> 1 or 6 -> 2)
@@ -7036,6 +7560,7 @@ inline int pruneParasiticORings(
                                 }
                                 if (hitL >= 0) {
                                     const auto& vl = vloops[hitL];
+                                    const T smTol = std::min(T(5e-6), T(2e-6) * std::max(T(1), vl.totalArcLen));
                                     T fullSpan = mergedLoopForwardSpan(vl, sStart, sEnd);
                                     // Check if any pinned sharp CAD corner lies inside (sStart, sEnd)
                                     std::vector<T> innerCorners;
@@ -7049,44 +7574,25 @@ inline int pruneParasiticORings(
                                     if (extractPatchCcwSides(mp.patch(pEnc), encSegs)) {
                                         // 4C-1: 6 -> 1 single-patch absorption when 0 sharp CAD corners lie inside the blister arc
                                         if (innerCorners.empty()) {
-                                            CurveSeg<T> mergedArc = extractVirtualSubCurve(vl, sStart, sEnd, degree);
-                                            if (mergedArc.bsp) {
-                                                // Snap endpoints smoothly via Greville ramp to match pEnc corners to 1e-16
-                                                gsBSpline<T> sn(*mergedArc.bsp);
-                                                safeNormalizeKnots01(sn);
-                                                auto& cf = sn.coefs();
-                                                index_t nC = cf.rows();
-                                                T dx0 = pStart.x - cf(0, 0), dy0 = pStart.y - cf(0, 1);
-                                                T dx1 = pEnd.x - cf(nC - 1, 0), dy1 = pEnd.y - cf(nC - 1, 1);
-                                                if (std::hypot(dx0, dy0) < T(1e-3) && std::hypot(dx1, dy1) < T(1e-3)) {
-                                                    gsMatrix<T> gr = sn.knots().greville();
-                                                    for (index_t k = 0; k < nC; ++k) {
-                                                        T t = gr(0, k);
-                                                        cf(k, 0) += (T(1) - t) * dx0 + t * dx1;
-                                                        cf(k, 1) += (T(1) - t) * dy0 + t * dy1;
-                                                    }
-                                                    cf(0, 0) = pStart.x; cf(0, 1) = pStart.y;
-                                                    cf(nC - 1, 0) = pEnd.x; cf(nC - 1, 1) = pEnd.y;
-                                                    CurveSeg<T> exactMerged(sn);
-
-                                                    std::array<CurveSeg<T>, 4> raw4;
-                                                    raw4[0] = exactMerged;
-                                                    int w = 1;
-                                                    for (int s = 0; s < 4; ++s)
-                                                        if (s != sEnc && w < 4) raw4[w++] = encSegs[s];
-                                                    std::array<CurveSeg<T>, 4> c4;
-                                                    if (w == 4 && chain4ToCCW(raw4, c4)) {
-                                                        if (auto np = buildCertifiedSinglePatch(c4)) {
-                                                            std::set<int> cl6 = cl5;
-                                                            cl6.insert(pEnc);
-                                                            std::vector<std::unique_ptr<gsTensorBSpline<2, T>>> add;
-                                                            add.push_back(std::move(np));
-                                                            if (commitReplacement(cl6, add, oldBnd - 2)) {
-                                                                if (dbg) std::cerr << "[MERGED] Absorbed Blister5+pEnc 6->1 (p0=" << rg.p0 << ",enc=" << pEnc << ") P=" << mp.nPatches() << "\n";
-                                                                ++totalPruned;
-                                                                prunedOne = true;
-                                                                break;
-                                                            }
+                                            CurveSeg<T> exactMerged;
+                                            if (smoothAndSnapArc(extractVirtualSubCurve(vl, sStart, sEnd, degree), pStart, pEnd, smTol, exactMerged)) {
+                                                std::array<CurveSeg<T>, 4> raw4;
+                                                raw4[0] = exactMerged;
+                                                int w = 1;
+                                                for (int s = 0; s < 4; ++s)
+                                                    if (s != sEnc && w < 4) raw4[w++] = encSegs[s];
+                                                std::array<CurveSeg<T>, 4> c4;
+                                                if (w == 4 && chain4ToCCW(raw4, c4)) {
+                                                    if (auto np = buildCertifiedSinglePatch(c4)) {
+                                                        std::set<int> cl6 = cl5;
+                                                        cl6.insert(pEnc);
+                                                        std::vector<std::unique_ptr<gsTensorBSpline<2, T>>> add;
+                                                        add.push_back(std::move(np));
+                                                        if (commitReplacement(cl6, add, oldBnd - 2)) {
+                                                            if (dbg) std::cerr << "[MERGED] Absorbed Blister5+pEnc 6->1 (p0=" << rg.p0 << ",enc=" << pEnc << ") P=" << mp.nPatches() << "\n";
+                                                            ++totalPruned;
+                                                            prunedOne = true;
+                                                            break;
                                                         }
                                                     }
                                                 }
@@ -7099,45 +7605,120 @@ inline int pruneParasiticORings(
                                             T sSplit = innerCorners.empty()
                                                      ? virtualLoopWrapS(vl, sStart + T(0.5) * fullSpan)
                                                      : innerCorners[0];
-                                            CurveSeg<T> arcA = extractVirtualSubCurve(vl, sStart, sSplit, degree);
-                                            CurveSeg<T> arcB = extractVirtualSubCurve(vl, sSplit, sEnd, degree);
+                                            CurveSeg<T> rawA = extractVirtualSubCurve(vl, sStart, sSplit, degree);
+                                            CurveSeg<T> rawB = extractVirtualSubCurve(vl, sSplit, sEnd, degree);
                                             auto oppPair = encSegs[sOpp].splitArc(T(0.5));
-                                            if (arcA.bsp && arcB.bsp && oppPair.first.bsp && oppPair.second.bsp) {
-                                                // encSegs[sEnc] goes from pEnd -> pStart (opposite to mergedArc pStart -> pEnd)
-                                                // Check which half of oppPair matches which side of pEnc
-                                                int sPrev = (sEnc + 3) % 4; // ends at encSegs[sEnc].p0()
-                                                int sNext = (sEnc + 1) % 4; // starts at encSegs[sEnc].p1()
-                                                gsPoint2D<T> mArc = arcA.p1();
+                                            if (rawA.bsp && rawB.bsp && oppPair.first.bsp && oppPair.second.bsp) {
+                                                CurveSeg<T> arcA, arcB, opp1, opp2;
+                                                gsPoint2D<T> mArc = rawA.p1();
                                                 gsPoint2D<T> mOpp = oppPair.first.p1();
-                                                CurveSeg<T> midCut = makeStraightSeg(mArc, mOpp, degree);
+                                                if (smoothAndSnapArc(rawA, pStart, mArc, smTol, arcA) &&
+                                                    smoothAndSnapArc(rawB, mArc, pEnd, smTol, arcB) &&
+                                                    smoothAndSnapArc(oppPair.first, oppPair.first.p0(), mOpp, smTol, opp1) &&
+                                                    smoothAndSnapArc(oppPair.second, mOpp, oppPair.second.p1(), smTol, opp2)) {
+                                                    int sPrev = (sEnc + 3) % 4;
+                                                    int sNext = (sEnc + 1) % 4;
+                                                    CurveSeg<T> midCut = makeStraightSeg(mArc, mOpp, degree);
 
-                                                // Match side connecting pStart to oppPair
-                                                bool nextAtStart = (encSegs[sNext].p0().dist(pStart) < T(5e-4) || encSegs[sNext].p1().dist(pStart) < T(5e-4));
-                                                CurveSeg<T> sideStart = nextAtStart ? encSegs[sNext] : encSegs[sPrev];
-                                                CurveSeg<T> sideEnd   = nextAtStart ? encSegs[sPrev] : encSegs[sNext];
-                                                bool firstNearStart = (oppPair.first.p0().dist(sideStart.p0()) < T(5e-4) || oppPair.first.p0().dist(sideStart.p1()) < T(5e-4) ||
-                                                                       oppPair.first.p1().dist(sideStart.p0()) < T(5e-4) || oppPair.first.p1().dist(sideStart.p1()) < T(5e-4));
-                                                CurveSeg<T> oppStart = firstNearStart ? oppPair.first : oppPair.second;
-                                                CurveSeg<T> oppEnd   = firstNearStart ? oppPair.second : oppPair.first;
+                                                    bool nextAtStart = (encSegs[sNext].p0().dist(pStart) < T(5e-4) || encSegs[sNext].p1().dist(pStart) < T(5e-4));
+                                                    CurveSeg<T> sideStart = nextAtStart ? encSegs[sNext] : encSegs[sPrev];
+                                                    CurveSeg<T> sideEnd   = nextAtStart ? encSegs[sPrev] : encSegs[sNext];
+                                                    bool firstNearStart = (opp1.p0().dist(sideStart.p0()) < T(5e-4) || opp1.p0().dist(sideStart.p1()) < T(5e-4) ||
+                                                                           opp1.p1().dist(sideStart.p0()) < T(5e-4) || opp1.p1().dist(sideStart.p1()) < T(5e-4));
+                                                    CurveSeg<T> oppStart = firstNearStart ? opp1 : opp2;
+                                                    CurveSeg<T> oppEnd   = firstNearStart ? opp2 : opp1;
 
-                                                std::array<CurveSeg<T>, 4> rawA = {arcA, midCut, oppStart, sideStart};
-                                                std::array<CurveSeg<T>, 4> rawB = {arcB, sideEnd, oppEnd, midCut};
-                                                std::array<CurveSeg<T>, 4> c4A, c4B;
-                                                if (chain4ToCCW(rawA, c4A) && chain4ToCCW(rawB, c4B)) {
-                                                    auto npA = buildCertifiedSinglePatch(c4A);
-                                                    auto npB = buildCertifiedSinglePatch(c4B);
-                                                    if (npA && npB) {
-                                                        std::set<int> cl6 = cl5;
-                                                        cl6.insert(pEnc);
-                                                        std::vector<std::unique_ptr<gsTensorBSpline<2, T>>> add;
-                                                        add.push_back(std::move(npA));
-                                                        add.push_back(std::move(npB));
-                                                        if (commitReplacement(cl6, add, oldBnd)) {
-                                                            if (dbg) std::cerr << "[MERGED] Absorbed Blister5+pEnc 6->2 (p0=" << rg.p0 << ",enc=" << pEnc << ") P=" << mp.nPatches() << "\n";
-                                                            ++totalPruned;
-                                                            prunedOne = true;
-                                                            break;
+                                                    std::array<CurveSeg<T>, 4> rawA4 = {arcA, midCut, oppStart, sideStart};
+                                                    std::array<CurveSeg<T>, 4> rawB4 = {arcB, sideEnd, oppEnd, midCut};
+                                                    std::array<CurveSeg<T>, 4> c4A, c4B;
+                                                    if (chain4ToCCW(rawA4, c4A) && chain4ToCCW(rawB4, c4B)) {
+                                                        auto npA = buildCertifiedSinglePatch(c4A);
+                                                        auto npB = buildCertifiedSinglePatch(c4B);
+                                                        if (npA && npB) {
+                                                            std::set<int> cl6 = cl5;
+                                                            cl6.insert(pEnc);
+                                                            std::vector<std::unique_ptr<gsTensorBSpline<2, T>>> add;
+                                                            add.push_back(std::move(npA));
+                                                            add.push_back(std::move(npB));
+                                                            if (commitReplacement(cl6, add, oldBnd)) {
+                                                                if (dbg) std::cerr << "[MERGED] Absorbed Blister5+pEnc 6->2 (p0=" << rg.p0 << ",enc=" << pEnc << ") P=" << mp.nPatches() << "\n";
+                                                                ++totalPruned;
+                                                                prunedOne = true;
+                                                                break;
+                                                            }
                                                         }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        // 4C-2 ext: check adjacent free boundary sides of pEnc continuing smoothly along vl (6->1 or 6->2)
+                                        if (!prunedOne) {
+                                            for (int sAdj : {(sEnc + 1) % 4, (sEnc + 3) % 4}) {
+                                                if (adj[pEnc][sAdj].first >= 0) continue;
+                                                int sOtherAdj = (sAdj == (sEnc + 1) % 4) ? (sEnc + 3) % 4 : (sEnc + 1) % 4;
+                                                const CurveSeg<T>& segAdj = encSegs[sAdj];
+                                                bool atStart = (segAdj.p0().dist(pStart) < T(5e-4) || segAdj.p1().dist(pStart) < T(5e-4));
+                                                bool atEnd   = (segAdj.p0().dist(pEnd)   < T(5e-4) || segAdj.p1().dist(pEnd)   < T(5e-4));
+                                                if (!atStart && !atEnd) continue;
+                                                gsPoint2D<T> extStart = atStart ? ((segAdj.p0().dist(pStart) < segAdj.p1().dist(pStart)) ? segAdj.p1() : segAdj.p0()) : pStart;
+                                                gsPoint2D<T> extEnd   = atEnd   ? ((segAdj.p0().dist(pEnd)   < segAdj.p1().dist(pEnd))   ? segAdj.p1() : segAdj.p0()) : pEnd;
+                                                gsPoint2D<T> mAdj = evalCurvePoint(*segAdj.bsp, T(0.5));
+                                                T sE0, sEm, sE1; gsPoint2D<T> qE;
+                                                if (projectPointToVirtualLoop(vl, extStart, sE0, qE) >= T(1e-3) ||
+                                                    projectPointToVirtualLoop(vl, mAdj,     sEm, qE) >= T(1e-3) ||
+                                                    projectPointToVirtualLoop(vl, extEnd,   sE1, qE) >= T(1e-3))
+                                                    continue;
+                                                T spM = mergedLoopForwardSpan(vl, sE0, sEm);
+                                                T spE = mergedLoopForwardSpan(vl, sE0, sE1);
+                                                if (spM <= T(1e-5) || spM >= spE - T(1e-5) || spE >= T(0.98) * vl.totalArcLen)
+                                                    continue;
+                                                std::vector<T> extCorners;
+                                                for (const auto& c : vl.corners) {
+                                                    T d = mergedLoopForwardSpan(vl, sE0, c.arcS);
+                                                    if (d > T(1e-4) * vl.totalArcLen && d < spE - T(1e-4) * vl.totalArcLen)
+                                                        extCorners.push_back(c.arcS);
+                                                }
+                                                std::set<int> cl6 = cl5;
+                                                cl6.insert(pEnc);
+                                                if (extCorners.size() == 1 || (extCorners.empty() && adj[pEnc][sOpp].first >= 0)) {
+                                                    T sSplit = extCorners.empty() ? virtualLoopWrapS(vl, sE0 + T(0.5) * spE) : extCorners[0];
+                                                    CurveSeg<T> rawA = extractVirtualSubCurve(vl, sE0, sSplit, degree);
+                                                    CurveSeg<T> rawB = extractVirtualSubCurve(vl, sSplit, sE1, degree);
+                                                    CurveSeg<T> arcA, arcB;
+                                                    if (rawA.bsp && rawB.bsp &&
+                                                        smoothAndSnapArc(rawA, extStart, rawA.p1(), smTol, arcA) &&
+                                                        smoothAndSnapArc(rawB, rawA.p1(), extEnd, smTol, arcB)) {
+                                                        std::array<CurveSeg<T>, 4> c4;
+                                                        if (chain4ToCCW({arcA, arcB, encSegs[sOpp], encSegs[sOtherAdj]}, c4)) {
+                                                            if (auto np = buildCertifiedSinglePatch(c4)) {
+                                                                std::vector<std::unique_ptr<gsTensorBSpline<2, T>>> add;
+                                                                add.push_back(std::move(np));
+                                                                if (commitReplacement(cl6, add, oldBnd - 2)) {
+                                                                    if (dbg) std::cerr << "[MERGED] Absorbed Blister5+pEnc(adj) 6->1 (p0=" << rg.p0 << ",enc=" << pEnc << ") P=" << mp.nPatches() << "\n";
+                                                                    ++totalPruned;
+                                                                    prunedOne = true;
+                                                                    break;
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                } else if (extCorners.empty() && adj[pEnc][sOpp].first < 0) {
+                                                    T sSplit = virtualLoopWrapS(vl, sE0 + T(0.5) * spE);
+                                                    CurveSeg<T> rawA = extractVirtualSubCurve(vl, sE0, sSplit, degree);
+                                                    CurveSeg<T> rawB = extractVirtualSubCurve(vl, sSplit, sE1, degree);
+                                                    auto oppPair = encSegs[sOpp].splitArc(T(0.5));
+                                                    CurveSeg<T> arcA, arcB, opp1, opp2;
+                                                    if (rawA.bsp && rawB.bsp && oppPair.first.bsp && oppPair.second.bsp &&
+                                                        smoothAndSnapArc(rawA, extStart, rawA.p1(), smTol, arcA) &&
+                                                        smoothAndSnapArc(rawB, rawA.p1(), extEnd, smTol, arcB) &&
+                                                        smoothAndSnapArc(oppPair.first, oppPair.first.p0(), oppPair.first.p1(), smTol, opp1) &&
+                                                        smoothAndSnapArc(oppPair.second, oppPair.first.p1(), oppPair.second.p1(), smTol, opp2)) {
+                                                        CurveSeg<T> midCut = makeStraightSeg(rawA.p1(), oppPair.first.p1(), degree);
+                                                        const CurveSeg<T>& sideRem = encSegs[sOtherAdj];
+                                                        bool remAtStart = (sideRem.p0().dist(extStart) < T(5e-4) || sideRem.p1().dist(extStart) < T(5e-4));
+                                                        // The 4th edge of the non-sideRem quad is not present if sOtherAdj is the only side; skip if not 4-gon
+                                                        (void)remAtStart; (void)midCut; (void)opp1; (void)opp2;
                                                     }
                                                 }
                                             }
@@ -7150,54 +7731,23 @@ inline int pruneParasiticORings(
                 }
             }
 
-            // Op 4D (Stage 3A): Neighbor-Merged 6-gon Bisection (C_5 U pNbr: 6 -> 2, -4 patches!)
-            // Eliminates SMOOTH_180 AND REFLEX_CORNER 5-rings with ZERO outer boundary edits (expectedBnd == oldBnd)!
-            // Connects the bad (>=162 deg) corner of the 6-gon directly to its opposite vertex (iBad+3)%6 on pNbr!
+            // Op 4F: Smooth-Boundary-Continuation Absorption (6 -> 1 / 6 -> 2) for nBnd == 2 adjacent-boundary O-rings
             if (!prunedOne) {
-                auto chainNToCCW = [&](const std::vector<CurveSeg<T>>& raw, std::vector<CurveSeg<T>>& out) -> bool {
-                    const int M = static_cast<int>(raw.size());
-                    if (M < 4) return false;
-                    out.resize(M);
-                    std::vector<bool> used(M, false);
-                    used[0] = true;
-                    out[0] = raw[0];
-                    gsPoint2D<T> cur = out[0].p1();
-                    for (int step = 1; step < M; ++step) {
-                        int hit = -1; bool rev = false; T bestD = T(5e-4);
-                        for (int k = 1; k < M; ++k) {
-                            if (used[k]) continue;
-                            T d0 = raw[k].p0().dist(cur), d1 = raw[k].p1().dist(cur);
-                            if (d0 < bestD) { bestD = d0; hit = k; rev = false; }
-                            if (d1 < bestD) { bestD = d1; hit = k; rev = true; }
-                        }
-                        if (hit < 0) return false;
-                        used[hit] = true;
-                        out[step] = rev ? raw[hit].reversed() : raw[hit];
-                        cur = out[step].p1();
-                    }
-                    if (cur.dist(out[0].p0()) > T(5e-4)) return false;
-                    std::vector<gsPoint2D<T>> poly;
-                    poly.reserve(M * 8);
-                    for (int k = 0; k < M; ++k)
-                        for (int s = 0; s < 8; ++s)
-                            poly.push_back(evalCurvePoint(*out[k].bsp, static_cast<T>(s) / T(8)));
-                    T a2 = T(0);
-                    for (size_t i = 0; i < poly.size(); ++i)
-                        a2 += poly[i].x * poly[(i + 1) % poly.size()].y - poly[(i + 1) % poly.size()].x * poly[i].y;
-                    if (std::abs(a2) <= T(1e-10)) return false;
-                    if (a2 < T(0)) {
-                        std::vector<CurveSeg<T>> revOut(M);
-                        for (int k = 0; k < M; ++k) revOut[k] = out[M - 1 - k].reversed();
-                        out = std::move(revOut);
-                    }
-                    return true;
-                };
+                if (trySmoothContinuationAbsorb(cl5, outSeg, rg.extNbr,
+                                                "Op4F Smooth-abs O-ring 6->1",
+                                                "Op4F Smooth-abs O-ring 6->2", rg.p0)) {
+                    ++totalPruned;
+                    prunedOne = true;
+                    break;
+                }
+            }
 
+            // Op 4D (Stage 3A): Neighbor-Merged 6-gon Bisection (C_5 U pNbr: 6 -> 2, -4 patches!)
+            if (!prunedOne) {
                 for (int kSide = 0; kSide < 4 && !prunedOne; ++kSide) {
                     int pNbr = rg.extNbr[kSide].first;
                     int sNbr = rg.extNbr[kSide].second;
                     if (pNbr < 0 || cl5.count(pNbr)) continue;
-                    // Skip if pNbr touches C5 on > 1 side (handled by Kite6 Op 4B)
                     int touchCnt = 0;
                     for (int kk = 0; kk < 4; ++kk) if (rg.extNbr[kk].first == pNbr) ++touchCnt;
                     if (touchCnt != 1) continue;
@@ -7208,107 +7758,20 @@ inline int pruneParasiticORings(
                     raw6.reserve(6);
                     for (int s = 0; s < 4; ++s) if (s != kSide) raw6.push_back(outSeg[s]);
                     for (int s = 0; s < 4; ++s) if (s != sNbr) raw6.push_back(nbrSegs[s]);
-                    std::vector<CurveSeg<T>> cyc6;
-                    if (!chainNToCCW(raw6, cyc6)) continue;
-
-                    // Compute interior vertex angles of the 6-gon
-                    T ang6[6];
-                    gsPoint2D<T> bis6[6];
-                    std::vector<int> tryStarts;
-                    const T deg2rad = T(3.14159265358979323846) / T(180);
-                    for (int i = 0; i < 6; ++i) {
-                        gsPoint2D<T> dIn  = evalCurveDeriv(*cyc6[(i + 5) % 6].bsp, T(1));
-                        gsPoint2D<T> dOut = evalCurveDeriv(*cyc6[i].bsp, T(0));
-                        T n1 = std::hypot(dIn.x, dIn.y), n2 = std::hypot(dOut.x, dOut.y);
-                        if (n1 > T(1e-12) && n2 > T(1e-12)) {
-                            gsPoint2D<T> tO(dOut.x / n2, dOut.y / n2), tB(-dIn.x / n1, -dIn.y / n1);
-                            ang6[i] = mergedCcwAngleDeg(tO, tB);
-                            T hr = T(0.5) * ang6[i] * deg2rad;
-                            bis6[i] = gsPoint2D<T>(tO.x * std::cos(hr) - tO.y * std::sin(hr),
-                                                   tO.x * std::sin(hr) + tO.y * std::cos(hr));
-                        } else {
-                            ang6[i] = T(120);
-                            bis6[i] = gsPoint2D<T>(1, 0);
-                        }
-                    }
-                    // Prioritize diagonals splitting any >=162 deg smooth/reflex corner first!
-                    for (int i = 0; i < 3; ++i) {
-                        if (ang6[i] >= T(162.0) || ang6[i + 3] >= T(162.0)) tryStarts.push_back(i);
-                    }
-                    for (int i = 0; i < 3; ++i) {
-                        if (std::find(tryStarts.begin(), tryStarts.end(), i) == tryStarts.end())
-                            tryStarts.push_back(i);
-                    }
-
-                    // Build 6-gon polygon for interior chord containment check
-                    std::vector<gsPoint2D<T>> poly6;
-                    poly6.reserve(48);
-                    for (int k = 0; k < 6; ++k)
-                        for (int s = 0; s < 8; ++s)
-                            poly6.push_back(evalCurvePoint(*cyc6[k].bsp, static_cast<T>(s) / T(8)));
-
-                    for (int i0 : tryStarts) {
-                        int i3 = (i0 + 3) % 6;
-                        // Ensure remaining 4 unsplit corners of the 6-gon don't have unsplit >= effMaxAng corners
-                        bool otherBad = false;
-                        for (int m = 0; m < 6; ++m) {
-                            if (m == i0 || m == i3) continue;
-                            if (ang6[m] > effMaxAng - T(0.5) || ang6[m] < effMinAng + T(0.5)) { otherBad = true; break; }
-                        }
-                        if (otherBad) continue;
-
-                        gsPoint2D<T> A = cyc6[i0].p0(), B = cyc6[i3].p0();
-                        T L = A.dist(B);
-                        if (L <= T(1e-7)) continue;
-                        gsPoint2D<T> ch((B.x - A.x) / L, (B.y - A.y) / L);
-
-                        std::vector<CurveSeg<T>> chordCands;
-                        chordCands.push_back(makeStraightSeg(A, B, degree));
-                        // Gentle Hermite chord along inward bisectors of A and B (smoothly splits 180/240 deg corners!)
-                        gsPoint2D<T> dA = (bis6[i0].x * ch.x + bis6[i0].y * ch.y > T(0.20)) ? bis6[i0] : ch;
-                        gsPoint2D<T> dB = (bis6[i3].x * (-ch.x) + bis6[i3].y * (-ch.y) > T(0.20)) ? bis6[i3] : gsPoint2D<T>(-ch.x, -ch.y);
-                        for (T al : {T(0.22), T(0.12)}) {
-                            gsPoint2D<T> p1(A.x + al * L * dA.x, A.y + al * L * dA.y);
-                            gsPoint2D<T> p2(B.x + al * L * dB.x, B.y + al * L * dB.y);
-                            chordCands.push_back(makeCubicBezierInteriorSeg(A, p1, p2, B, degree));
-                        }
-
-                        for (const auto& chord : chordCands) {
-                            bool inOk = true;
-                            for (int s = 1; s < 8; ++s) {
-                                gsPoint2D<T> q = evalCurvePoint(*chord.bsp, static_cast<T>(s) / T(8));
-                                if (!pointInPolyStrict(q, poly6, T(1e-6))) { inOk = false; break; }
-                            }
-                            if (!inOk) continue;
-
-                            std::array<CurveSeg<T>, 4> c4A = {cyc6[i0], cyc6[(i0 + 1) % 6], cyc6[(i0 + 2) % 6], chord.reversed()};
-                            std::array<CurveSeg<T>, 4> c4B = {chord, cyc6[i3], cyc6[(i3 + 1) % 6], cyc6[(i3 + 2) % 6]};
-                            auto npA = buildCertifiedSinglePatch(c4A);
-                            auto npB = buildCertifiedSinglePatch(c4B);
-                            if (npA && npB) {
-                                std::set<int> cl6 = cl5;
-                                cl6.insert(pNbr);
-                                std::vector<std::unique_ptr<gsTensorBSpline<2, T>>> add;
-                                add.push_back(std::move(npA));
-                                add.push_back(std::move(npB));
-                                if (commitReplacement(cl6, add, oldBnd)) {
-                                    if (dbg) std::cerr << "[MERGED] Pruned O-ring+Nbr 6->2 (p0=" << rg.p0 << ",nbr=" << pNbr << ") P=" << mp.nPatches() << "\n";
-                                    ++totalPruned;
-                                    prunedOne = true;
-                                    break;
-                                }
-                            }
-                        }
-                        if (prunedOne) break;
+                    std::set<int> cl6 = cl5;
+                    cl6.insert(pNbr);
+                    if (tryBisect6Gon(cl6, raw6, oldBnd, "Pruned O-ring+Nbr 6->2", rg.p0, pNbr)) {
+                        ++totalPruned;
+                        prunedOne = true;
+                        break;
                     }
                 }
             }
 
-            // Op 4E (Stage 3B): 3-Patch Valence-3 L-Split (5 -> 3, -2 patches!) for Reflex Pockets on dOmega
+            // Op 4E (Stage 3B): 3-Patch Valence-3 L-Split (5 -> 3, -2 patches!) for Reflex/Smooth Pockets on dOmega
             if (!prunedOne) {
                 std::array<CurveSeg<T>, 4> c5ccw;
                 if (chain4ToCCW(outSeg, c5ccw)) {
-                    // Identify which sides of c5ccw are free domain boundary edges
                     bool isBndSide[4] = {false, false, false, false};
                     for (int k = 0; k < 4; ++k) {
                         for (int origK = 0; origK < 4; ++origK) {
@@ -7319,74 +7782,11 @@ inline int pruneParasiticORings(
                             }
                         }
                     }
-                    // Look for a reflex corner >= 190 deg whose two opposite sides (iRef+1, iRef+2) are free boundary walls
-                    int iRef = -1;
-                    T refAng = T(0);
-                    gsPoint2D<T> refBis(1, 0);
-                    const T deg2rad = T(3.14159265358979323846) / T(180);
-                    for (int i = 0; i < 4; ++i) {
-                        if (!isBndSide[(i + 1) % 4] || !isBndSide[(i + 2) % 4]) continue;
-                        gsPoint2D<T> dIn  = evalCurveDeriv(*c5ccw[(i + 3) % 4].bsp, T(1));
-                        gsPoint2D<T> dOut = evalCurveDeriv(*c5ccw[i].bsp, T(0));
-                        T n1 = std::hypot(dIn.x, dIn.y), n2 = std::hypot(dOut.x, dOut.y);
-                        if (n1 > T(1e-12) && n2 > T(1e-12)) {
-                            gsPoint2D<T> tO(dOut.x / n2, dOut.y / n2), tB(-dIn.x / n1, -dIn.y / n1);
-                            T ang = mergedCcwAngleDeg(tO, tB);
-                            if (ang >= T(190.0) && ang > refAng) {
-                                refAng = ang;
-                                iRef = i;
-                                T hr = T(0.5) * ang * deg2rad;
-                                refBis = gsPoint2D<T>(tO.x * std::cos(hr) - tO.y * std::sin(hr),
-                                                      tO.x * std::sin(hr) + tO.y * std::cos(hr));
-                            }
-                        }
-                    }
-                    if (iRef >= 0) {
-                        std::vector<gsPoint2D<T>> poly4;
-                        poly4.reserve(32);
-                        for (int k = 0; k < 4; ++k)
-                            for (int s = 0; s < 8; ++s)
-                                poly4.push_back(evalCurvePoint(*c5ccw[k].bsp, static_cast<T>(s) / T(8)));
-
-                        auto sp1 = c5ccw[(iRef + 1) % 4].splitArc(T(0.5));
-                        auto sp2 = c5ccw[(iRef + 2) % 4].splitArc(T(0.5));
-                        if (sp1.first.bsp && sp1.second.bsp && sp2.first.bsp && sp2.second.bsp) {
-                            gsPoint2D<T> Vref = c5ccw[iRef].p0();
-                            gsPoint2D<T> Vopp = c5ccw[(iRef + 2) % 4].p0();
-                            gsPoint2D<T> M1 = sp1.first.p1();
-                            gsPoint2D<T> M2 = sp2.first.p1();
-                            T dDiag = Vref.dist(Vopp);
-                            std::vector<gsPoint2D<T>> cCands = {
-                                gsPoint2D<T>(T(0.50) * Vref.x + T(0.50) * Vopp.x, T(0.50) * Vref.y + T(0.50) * Vopp.y),
-                                gsPoint2D<T>(T(0.40) * Vref.x + T(0.60) * Vopp.x, T(0.40) * Vref.y + T(0.60) * Vopp.y),
-                                gsPoint2D<T>((Vref.x + M1.x + M2.x) / T(3), (Vref.y + M1.y + M2.y) / T(3)),
-                                gsPoint2D<T>(Vref.x + T(0.45) * dDiag * refBis.x, Vref.y + T(0.45) * dDiag * refBis.y)
-                            };
-                            for (const auto& C : cCands) {
-                                if (!pointInPolyStrict(C, poly4, T(1e-6))) continue;
-                                CurveSeg<T> sRefC = makeStraightSeg(Vref, C, degree);
-                                CurveSeg<T> sM1C  = makeStraightSeg(M1, C, degree);
-                                CurveSeg<T> sM2C  = makeStraightSeg(M2, C, degree);
-                                std::array<CurveSeg<T>, 4> q0 = {c5ccw[iRef], sp1.first, sM1C, sRefC.reversed()};
-                                std::array<CurveSeg<T>, 4> q1 = {sM1C.reversed(), sp1.second, sp2.first, sM2C};
-                                std::array<CurveSeg<T>, 4> q2 = {sRefC, sM2C.reversed(), sp2.second, c5ccw[(iRef + 3) % 4]};
-                                auto np0 = buildCertifiedSinglePatch(q0);
-                                auto np1 = buildCertifiedSinglePatch(q1);
-                                auto np2 = buildCertifiedSinglePatch(q2);
-                                if (np0 && np1 && np2) {
-                                    std::vector<std::unique_ptr<gsTensorBSpline<2, T>>> add;
-                                    add.push_back(std::move(np0));
-                                    add.push_back(std::move(np1));
-                                    add.push_back(std::move(np2));
-                                    if (commitReplacement(cl5, add, oldBnd + 2)) {
-                                        if (dbg) std::cerr << "[MERGED] Replaced Reflex O-ring 5->3 L-split (p0=" << rg.p0 << ") P=" << mp.nPatches() << "\n";
-                                        ++totalPruned;
-                                        prunedOne = true;
-                                        break;
-                                    }
-                                }
-                            }
-                        }
+                    if (tryLSplit4Gon(cl5, c5ccw, isBndSide, T(162.0), oldBnd + 2,
+                                      "Replaced Reflex O-ring 5->3 L-split", rg.p0)) {
+                        ++totalPruned;
+                        prunedOne = true;
+                        break;
                     }
                 }
             }

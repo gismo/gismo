@@ -1345,6 +1345,187 @@ inline bool quickHarmonicPatchRepair(gsTensorBSpline<2, T>& tp, T minDetTol = T(
     return (fMin > minDetTol);
 }
 
+// Count control-net quads whose signed area opposes the patch's overall orientation (or vanishes).
+template <class T>
+inline int countInvertedControlNetCells(const gsTensorBSpline<2, T>& tp)
+{
+    const int nu = tp.basis().component(0).size();
+    const int nv = tp.basis().component(1).size();
+    if (nu < 2 || nv < 2) return 0;
+    const gsMatrix<T>& cf = tp.coefs();
+    auto pt = [&](int i, int j) -> gsPoint2D<T> {
+        int idx = i + j * nu;
+        return gsPoint2D<T>(cf(idx, 0), cf(idx, 1));
+    };
+    T totalA2 = T(0);
+    for (int j = 0; j < nv - 1; ++j) {
+        for (int i = 0; i < nu - 1; ++i) {
+            gsPoint2D<T> a = pt(i, j), b = pt(i + 1, j), c = pt(i + 1, j + 1), d = pt(i, j + 1);
+            totalA2 += cross2(a, b, c) + cross2(a, c, d);
+        }
+    }
+    const T sgn = (totalA2 >= T(0)) ? T(1) : T(-1);
+    int inv = 0;
+    for (int j = 0; j < nv - 1; ++j) {
+        for (int i = 0; i < nu - 1; ++i) {
+            gsPoint2D<T> a = pt(i, j), b = pt(i + 1, j), c = pt(i + 1, j + 1), d = pt(i, j + 1);
+            T a2 = cross2(a, b, c) + cross2(a, c, d);
+            if (sgn * a2 <= T(0)) ++inv;
+        }
+    }
+    return inv;
+}
+
+// Single-patch Barzilai-Borwein + Armijo regularized Winslow interior polish (boundary CPs fixed).
+template <class T>
+inline bool polishSinglePatchWinslow(gsTensorBSpline<2, T>& tp, T minDetTol = T(1e-6))
+{
+    const int nu = tp.basis().component(0).size();
+    const int nv = tp.basis().component(1).size();
+    if (nu < 3 || nv < 3)
+        return evalPatchMinDetDense(tp, 49) > minDetTol;
+
+    const int Mopt = std::max(21, std::min(49, std::max(nu, nv) + 4));
+    TensorGridEval1D<T> tgOpt;
+    if (!tgOpt.init(tp, Mopt))
+        return false;
+
+    const gsMatrix<T> origCoefs = tp.coefs();
+    gsMatrix<T> harmCoefs, Cx, Cy;
+    computeHarmonicInteriorCoefs(tp, harmCoefs);
+
+    gsMatrix<T> bestCoefs = origCoefs;
+    tgOpt.coefsToMatrices(origCoefs, Cx, Cy);
+    T bestMin = 0, bestMax = 0, bestAbs = 0, bestEn = 0;
+    tgOpt.evalWinslow(Cx, Cy, bestMin, bestMax, bestAbs, bestEn);
+    bool bestValid = (bestMin > minDetTol);
+
+    for (T alpha : {T(0.4), T(0.75), T(1.0)}) {
+        gsMatrix<T> cand = (T(1) - alpha) * origCoefs + alpha * harmCoefs;
+        tgOpt.coefsToMatrices(cand, Cx, Cy);
+        T md = 0, mxd = 0, ma = 0, en = 0;
+        tgOpt.evalWinslow(Cx, Cy, md, mxd, ma, en);
+        bool cValid = (md > minDetTol);
+        if ((!bestValid && cValid) ||
+            (!bestValid && !cValid && md > bestMin + T(1e-12)) ||
+            (bestValid && cValid && en < bestEn)) {
+            bestValid = cValid;
+            bestMin = md;
+            bestMax = mxd;
+            bestEn = en;
+            bestCoefs = std::move(cand);
+        }
+    }
+
+    const T tikW = (std::max(nu, nv) > 20) ? T(1e-5) : T(0);
+    auto evalWinObjGrad = [&](const gsMatrix<T>& x, T epsVal, T& objOut, T& mdOut, T& mxOut, gsMatrix<T>& gOut) -> void {
+        tgOpt.coefsToMatrices(x, Cx, Cy);
+        tgOpt.evalRegularizedWinslowAndGrad(Cx, Cy, epsVal, objOut, mdOut, mxOut, gOut);
+        if (tikW > T(0)) {
+            gsMatrix<T> diff = x - harmCoefs;
+            T sumSq = T(0);
+            for (int j = 1; j < nv - 1; ++j) {
+                for (int i = 1; i < nu - 1; ++i) {
+                    int idx = i + j * nu;
+                    T dx = diff(idx, 0), dy = diff(idx, 1);
+                    sumSq += dx * dx + dy * dy;
+                    gOut(idx, 0) += T(2) * tikW * dx;
+                    gOut(idx, 1) += T(2) * tikW * dy;
+                }
+            }
+            objOut += tikW * sumSq;
+        }
+    };
+
+    T curMin = bestMin, curMax = bestMax;
+    T eps = bestValid
+        ? std::max(T(1e-7), T(1e-4) * std::max(T(0), curMax))
+        : std::max(T(1.2) * std::max(T(0), -curMin), T(0.03) * std::max(std::abs(curMax), T(1e-6)));
+
+    gsMatrix<T> xCur = bestCoefs, gCur, xPrev, gPrev;
+    T objCur = 0;
+    evalWinObjGrad(xCur, eps, objCur, curMin, curMax, gCur);
+
+    T bboxDiag = std::hypot(origCoefs.col(0).maxCoeff() - origCoefs.col(0).minCoeff(),
+                            origCoefs.col(1).maxCoeff() - origCoefs.col(1).minCoeff());
+    const T maxStepDisp = std::max(T(1e-5), T(0.15) * bboxDiag / std::max(T(2), static_cast<T>(std::max(nu, nv))));
+    bool hasPrev = false;
+
+    for (int it = 0; it < 24; ++it) {
+        T gNorm = gCur.norm();
+        if (gNorm <= T(1e-12)) break;
+
+        T gMax = gCur.cwiseAbs().maxCoeff();
+        T stepScale = maxStepDisp / std::max(T(1e-14), gMax);
+        if (hasPrev) {
+            gsMatrix<T> sDiff = xCur - xPrev;
+            gsMatrix<T> yDiff = gCur - gPrev;
+            T yy = (yDiff.array() * yDiff.array()).sum();
+            T sy = (sDiff.array() * yDiff.array()).sum();
+            if (yy > T(1e-24) && sy > T(1e-24)) {
+                T bbStep = sy / yy;
+                if (bbStep * gMax > maxStepDisp)
+                    bbStep = stepScale;
+                stepScale = std::max(T(1e-4) * stepScale, bbStep);
+            }
+        }
+
+        T slope = -(gCur.array() * gCur.array()).sum();
+        bool accepted = false;
+        gsMatrix<T> xNext, gNext;
+        T objNext = 0, mdNext = 0, mxdNext = 0;
+
+        T alpha = stepScale;
+        for (int ls = 0; ls < 7; ++ls) {
+            xNext = xCur - alpha * gCur;
+            evalWinObjGrad(xNext, eps, objNext, mdNext, mxdNext, gNext);
+            bool okBarrier = (!bestValid) || (mdNext > minDetTol);
+            if (okBarrier && objNext <= objCur + T(1e-4) * alpha * slope) {
+                accepted = true;
+                break;
+            }
+            alpha *= T(0.5);
+        }
+        if (!accepted) break;
+
+        xPrev = std::move(xCur);
+        gPrev = std::move(gCur);
+        xCur = std::move(xNext);
+        gCur = std::move(gNext);
+        curMin = mdNext;
+        curMax = mxdNext;
+        objCur = objNext;
+        hasPrev = true;
+
+        if (curMin > minDetTol) {
+            bestCoefs = xCur;
+            if (!bestValid) {
+                bestValid = true;
+                eps = std::max(T(1e-7), T(1e-4) * std::max(T(0), curMax));
+                evalWinObjGrad(xCur, eps, objCur, curMin, curMax, gCur);
+                hasPrev = false;
+            }
+        } else if (!bestValid) {
+            if (curMin > bestMin + T(1e-12)) {
+                bestMin = curMin;
+                bestCoefs = xCur;
+            }
+            T newEps = std::max(T(1.1) * std::max(T(0), -curMin), T(0.25) * eps);
+            if (newEps < T(0.7) * eps) {
+                eps = newEps;
+                evalWinObjGrad(xCur, eps, objCur, curMin, curMax, gCur);
+                hasPrev = false;
+            }
+        }
+    }
+
+    tp.setCoefs(bestCoefs);
+    T d49 = evalPatchMinDetDense(tp, 49);
+    if (d49 > minDetTol) return true;
+    tp.setCoefs(origCoefs);
+    return evalPatchMinDetDense(tp, 49) > minDetTol;
+}
+
 // Untangle folded strictly-interior CPs (2 <= i <= nu-3, 2 <= j <= nv-3) of an AS-G1 fitted multi-patch
 // without touching the outer 2 rings of CPs, preserving exact boundary geometry and G1 gluing residuals.
 template <class T>
@@ -1364,7 +1545,7 @@ inline void untangleASG1FreeInteriorCoefs(gsMultiPatch<T>& mp, T minDetTol = T(1
         TensorGridEval1D<T> tg;
         if (!tg.init(*tp, M)) continue;
 
-        gsMatrix<T> origCoefs = tp->coefs(), harmFree = origCoefs, Cx, Cy;
+        gsMatrix<T> origCoefs = tp->coefs(), harmIso = origCoefs, harmAniso = origCoefs, Cx, Cy;
         {
             const gsMatrix<T> gr_u = tp->basis().component(0).knots().greville();
             const gsMatrix<T> gr_v = tp->basis().component(1).knots().greville();
@@ -1383,20 +1564,47 @@ inline void untangleASG1FreeInteriorCoefs(gsMultiPatch<T>& mp, T minDetTol = T(1
                 wD[j] = T(2) / (hD * sum);
                 wU[j] = T(2) / (hU * sum);
             }
+            // Estimate mean physical u-width Lu and v-length Lv from outer control-net edges
+            T lenS = T(0), lenN = T(0), lenW = T(0), lenE = T(0);
+            for (int i = 0; i < nu - 1; ++i) {
+                int iS = i, iN = i + (nv - 1) * nu;
+                lenS += std::hypot(origCoefs(iS + 1, 0) - origCoefs(iS, 0), origCoefs(iS + 1, 1) - origCoefs(iS, 1));
+                lenN += std::hypot(origCoefs(iN + 1, 0) - origCoefs(iN, 0), origCoefs(iN + 1, 1) - origCoefs(iN, 1));
+            }
+            for (int j = 0; j < nv - 1; ++j) {
+                int iW = j * nu, iE = (nu - 1) + j * nu;
+                lenW += std::hypot(origCoefs(iW + nu, 0) - origCoefs(iW, 0), origCoefs(iW + nu, 1) - origCoefs(iW, 1));
+                lenE += std::hypot(origCoefs(iE + nu, 0) - origCoefs(iE, 0), origCoefs(iE + nu, 1) - origCoefs(iE, 1));
+            }
+            const T Lu = T(0.5) * (lenS + lenN);
+            const T Lv = T(0.5) * (lenW + lenE);
+            const T sU = T(1) / std::max(Lu * Lu, T(1e-10));
+            const T sV = T(1) / std::max(Lv * Lv, T(1e-10));
+
             const T omega = T(1.65), oneMinusW = T(1) - omega;
             for (int sweep = 0; sweep < 45; ++sweep) {
                 for (int j = 2; j < nv - 2; ++j) {
                     const T wd = wD[j], wu = wU[j];
+                    const T wdA = sV * wd, wuA = sV * wu;
                     for (int i = 2; i < nu - 2; ++i) {
                         const T wl = wL[i], wr = wR[i];
                         const T denom = wl + wr + wd + wu;
                         const int idx = i + j * nu;
-                        const T gsX = (wl * harmFree(idx - 1, 0) + wr * harmFree(idx + 1, 0) +
-                                       wd * harmFree(idx - nu, 0) + wu * harmFree(idx + nu, 0)) / denom;
-                        const T gsY = (wl * harmFree(idx - 1, 1) + wr * harmFree(idx + 1, 1) +
-                                       wd * harmFree(idx - nu, 1) + wu * harmFree(idx + nu, 1)) / denom;
-                        harmFree(idx, 0) = oneMinusW * harmFree(idx, 0) + omega * gsX;
-                        harmFree(idx, 1) = oneMinusW * harmFree(idx, 1) + omega * gsY;
+                        const T gsX = (wl * harmIso(idx - 1, 0) + wr * harmIso(idx + 1, 0) +
+                                       wd * harmIso(idx - nu, 0) + wu * harmIso(idx + nu, 0)) / denom;
+                        const T gsY = (wl * harmIso(idx - 1, 1) + wr * harmIso(idx + 1, 1) +
+                                       wd * harmIso(idx - nu, 1) + wu * harmIso(idx + nu, 1)) / denom;
+                        harmIso(idx, 0) = oneMinusW * harmIso(idx, 0) + omega * gsX;
+                        harmIso(idx, 1) = oneMinusW * harmIso(idx, 1) + omega * gsY;
+
+                        const T wlA = sU * wl, wrA = sU * wr;
+                        const T denomA = wlA + wrA + wdA + wuA;
+                        const T gaX = (wlA * harmAniso(idx - 1, 0) + wrA * harmAniso(idx + 1, 0) +
+                                       wdA * harmAniso(idx - nu, 0) + wuA * harmAniso(idx + nu, 0)) / denomA;
+                        const T gaY = (wlA * harmAniso(idx - 1, 1) + wrA * harmAniso(idx + 1, 1) +
+                                       wdA * harmAniso(idx - nu, 1) + wuA * harmAniso(idx + nu, 1)) / denomA;
+                        harmAniso(idx, 0) = oneMinusW * harmAniso(idx, 0) + omega * gaX;
+                        harmAniso(idx, 1) = oneMinusW * harmAniso(idx, 1) + omega * gaY;
                     }
                 }
             }
@@ -1430,15 +1638,19 @@ inline void untangleASG1FreeInteriorCoefs(gsMultiPatch<T>& mp, T minDetTol = T(1
         T mdInit = 0, mxInit = 0, maInit = 0, enInit = 0;
         tg.evalWinslow(Cx, Cy, mdInit, mxInit, maInit, enInit);
         T bestMin = mdInit;
-        for (T al : {T(0.35), T(0.70), T(1.0)}) {
-            gsMatrix<T> cand = (T(1) - al) * origCoefs + al * harmFree;
-            maskToFreeBox(cand, origCoefs);
-            tg.coefsToMatrices(cand, Cx, Cy);
-            T md = 0, mx = 0, ma = 0, en = 0;
-            tg.evalWinslow(Cx, Cy, md, mx, ma, en);
-            if (md > bestMin) {
-                bestMin = md;
-                bestCoefs = std::move(cand);
+        const gsMatrix<T>* harmFree = &harmIso;
+        for (const gsMatrix<T>* hPtr : {&harmIso, &harmAniso}) {
+            for (T al : {T(0.35), T(0.70), T(1.0)}) {
+                gsMatrix<T> cand = (T(1) - al) * origCoefs + al * (*hPtr);
+                maskToFreeBox(cand, origCoefs);
+                tg.coefsToMatrices(cand, Cx, Cy);
+                T md = 0, mx = 0, ma = 0, en = 0;
+                tg.evalWinslow(Cx, Cy, md, mx, ma, en);
+                if (md > bestMin) {
+                    bestMin = md;
+                    bestCoefs = std::move(cand);
+                    harmFree = hPtr;
+                }
             }
         }
         if (bestMin > minDetTol) {
@@ -1454,7 +1666,7 @@ inline void untangleASG1FreeInteriorCoefs(gsMultiPatch<T>& mp, T minDetTol = T(1
             tg.coefsToMatrices(x, Cx, Cy);
             tg.evalRegularizedWinslowAndGrad(Cx, Cy, epsVal, objOut, mdOut, mxOut, gOut);
             if (tikW > T(0)) {
-                gsMatrix<T> diff = x - harmFree;
+                gsMatrix<T> diff = x - (*harmFree);
                 T sumSq = T(0);
                 for (int j = 2; j < nv - 2; ++j) {
                     for (int i = 2; i < nu - 2; ++i) {
@@ -1478,7 +1690,7 @@ inline void untangleASG1FreeInteriorCoefs(gsMultiPatch<T>& mp, T minDetTol = T(1
                                 origCoefs.col(1).maxCoeff() - origCoefs.col(1).minCoeff());
         const T maxDisp = std::max(T(1e-5), T(0.15) * bboxDiag / std::max(T(2), static_cast<T>(std::max(nu, nv))));
         bool hasPrev = false;
-        for (int it = 0; it < 50; ++it) {
+        for (int it = 0; it < 80; ++it) {
             T gMax = gCur.cwiseAbs().maxCoeff();
             if (gMax <= T(1e-12)) break;
             T step = maxDisp / gMax;
