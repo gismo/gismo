@@ -1416,9 +1416,9 @@ bool gsPatchSplitter<T>::harmonizeMultiPatchKnots(gsMultiPatch<T>& mp) const
             }
         }
 
-        // Compute canonical union of internal knots along the polychord with 1e-6 tolerance deduplication
-        // (avoids creating degenerate ~1e-8 knot spans when reversing floating-point arc-length knots).
-        const T knotTol = T(1e-6);
+        // Compute canonical union of internal knots along the polychord with 2e-5 tolerance deduplication
+        // (avoids creating degenerate ~1e-5 sliver knot spans when reversing floating-point arc-length knots).
+        const T knotTol = T(2e-5);
         struct KnotCluster { T u; int mult; };
         std::vector<KnotCluster> canonKnots;
         bool initUnion = false;
@@ -1724,7 +1724,7 @@ bool gsPatchSplitter<T>::formatForArgyris(gsMultiPatch<T>& mp) const
                 const index_t nInner = innerKnots + extra;
                 const index_t n1D = 4 + 2 * nInner;
                 if (mode == gsASG1LocalFitter<T>::FittingMode::Global &&
-                    static_cast<index_t>(mp.nPatches()) * n1D * n1D > 3200)
+                    static_cast<index_t>(mp.nPatches()) * n1D * n1D > 50000)
                     continue;
                 if (tryFitMode(mode, nInner))
                     return true;
@@ -1732,15 +1732,9 @@ bool gsPatchSplitter<T>::formatForArgyris(gsMultiPatch<T>& mp) const
             return false;
         };
         const std::initializer_list<index_t> allExtras = {index_t(0), index_t(1), index_t(2), index_t(3), index_t(4), index_t(5), index_t(6), index_t(8), index_t(14), index_t(22)};
-        if (mp.nPatches() <= 20) {
-            if (!runWithMode(gsASG1LocalFitter<T>::FittingMode::Global, allExtras))
+        if (!runWithMode(gsASG1LocalFitter<T>::FittingMode::Global, {index_t(0), index_t(1), index_t(2), index_t(4)})) {
+            if (!runWithMode(gsASG1LocalFitter<T>::FittingMode::Global, {index_t(6), index_t(8)}))
                 runWithMode(gsASG1LocalFitter<T>::FittingMode::Local, allExtras);
-        } else if (mp.nPatches() <= 50) {
-            if (!runWithMode(gsASG1LocalFitter<T>::FittingMode::Local, {index_t(0), index_t(1), index_t(2), index_t(3), index_t(4)}) &&
-                !runWithMode(gsASG1LocalFitter<T>::FittingMode::Global, {index_t(0), index_t(1), index_t(2)}))
-                runWithMode(gsASG1LocalFitter<T>::FittingMode::Local, {index_t(5), index_t(6), index_t(8), index_t(14), index_t(22)});
-        } else {
-            runWithMode(gsASG1LocalFitter<T>::FittingMode::Local, allExtras);
         }
     }
 

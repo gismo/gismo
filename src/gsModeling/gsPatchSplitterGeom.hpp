@@ -1886,6 +1886,192 @@ inline std::shared_ptr<gsBSpline<T>> joinCurveSegsExact(
     return std::make_shared<gsBSpline<T>>(combinedKv, coefs);
 }
 
+// Smoothly reparametrize a composite or knot-heavy G^1 CAD curve segment onto a clean uniform
+// C^{d-1} B-spline with pinned exact endpoints, eliminating C^0 triple knots and sliver spans
+// while preserving sharp CAD corners (> smoothAngleDeg) and Hausdorff tolerance.
+template <class T>
+inline CurveSeg<T> smoothMergedCADCurveSeg(
+    const CurveSeg<T>& seg,
+    int degree,
+    T maxHausdorffTol = T(5e-6),
+    T smoothAngleDeg = T(12.0))
+{
+    if (!seg.bsp) return seg;
+
+    gsBSpline<T> work(*seg.bsp);
+    safeNormalizeKnots01(work);
+    const int d0 = static_cast<int>(work.degree());
+    const auto& kv = work.knots();
+    const index_t kvSz = static_cast<index_t>(kv.size());
+    if (d0 < 1 || kvSz < 2 * (d0 + 1)) return seg;
+
+    struct KnotRun { T u; int mult; };
+    std::vector<KnotRun> intRuns;
+    for (index_t j = d0 + 1; j < kvSz - (d0 + 1); ++j) {
+        T u = kv[j];
+        if (u <= T(1e-10) || u >= T(1) - T(1e-10)) continue;
+        if (!intRuns.empty() && std::abs(intRuns.back().u - u) < T(1e-9))
+            ++intRuns.back().mult;
+        else
+            intRuns.push_back({u, 1});
+    }
+
+    int maxIntMult = 0;
+    T minSpan = T(1);
+    T prevU = T(0);
+    for (const auto& kr : intRuns) {
+        maxIntMult = std::max(maxIntMult, kr.mult);
+        minSpan = std::min(minSpan, kr.u - prevU);
+        prevU = kr.u;
+    }
+    minSpan = std::min(minSpan, T(1) - prevU);
+
+    // Fast skip only when already smooth, well-spaced, and on the dyadic {k/32} grid
+    bool allDyadic = true;
+    for (const auto& kr : intRuns) {
+        T sc = kr.u * T(32);
+        if (std::abs(sc - std::round(sc)) > T(1e-4)) { allDyadic = false; break; }
+    }
+    if (maxIntMult < d0 && minSpan >= T(0.015) && (intRuns.empty() || allDyadic))
+        return seg;
+
+    // Protect real CAD corners: never smooth across a C^0 join with turning angle > smoothAngleDeg
+    const T pi = T(3.14159265358979323846);
+    const T cosLimit = std::cos(smoothAngleDeg * pi / T(180));
+    for (const auto& kr : intRuns) {
+        if (kr.mult < d0) continue;
+        T epsL = std::min(T(1e-6), T(0.25) * kr.u);
+        T epsR = std::min(T(1e-6), T(0.25) * (T(1) - kr.u));
+        gsPoint2D<T> dL = evalCurveDeriv(work, std::max(T(0), kr.u - epsL));
+        gsPoint2D<T> dR = evalCurveDeriv(work, std::min(T(1), kr.u + epsR));
+        T nL = std::hypot(dL.x, dL.y);
+        T nR = std::hypot(dR.x, dR.y);
+        if (nL < T(1e-12) || nR < T(1e-12))
+            return seg;
+        T dot = (dL.x * dR.x + dL.y * dR.y) / (nL * nR);
+        if (dot < cosLimit)
+            return seg;
+    }
+
+    // Build dense parameter samples (uniform + flanking interior knots)
+    std::vector<T> uSamps;
+    const int nUnif = 161;
+    uSamps.reserve(nUnif + intRuns.size() * 4);
+    for (int i = 0; i < nUnif; ++i)
+        uSamps.push_back(static_cast<T>(i) / static_cast<T>(nUnif - 1));
+    for (const auto& kr : intRuns) {
+        for (T off : {T(-1e-4), T(-1e-5), T(0), T(1e-5), T(1e-4)}) {
+            T u = kr.u + off;
+            if (u > T(1e-7) && u < T(1) - T(1e-7))
+                uSamps.push_back(u);
+        }
+    }
+    std::sort(uSamps.begin(), uSamps.end());
+    std::vector<T> uniqU;
+    uniqU.reserve(uSamps.size());
+    for (T u : uSamps) {
+        if (uniqU.empty() || u - uniqU.back() > T(1e-8))
+            uniqU.push_back(u);
+    }
+    const int M = static_cast<int>(uniqU.size());
+    if (M < 12) return seg;
+
+    std::vector<gsPoint2D<T>> pts(M);
+    std::vector<T> sCum(M, T(0));
+    for (int k = 0; k < M; ++k) {
+        pts[k] = evalCurvePoint(work, uniqU[k]);
+        if (k > 0)
+            sCum[k] = sCum[k - 1] + std::hypot(pts[k].x - pts[k - 1].x, pts[k].y - pts[k - 1].y);
+    }
+    const T totalLen = sCum.back();
+    if (!std::isfinite(totalLen) || totalLen <= T(1e-12))
+        return seg;
+
+    gsMatrix<T> tRow(1, M);
+    for (int k = 0; k < M; ++k)
+        tRow(0, k) = sCum[k] / totalLen;
+    tRow(0, 0) = T(0);
+    tRow(0, M - 1) = T(1);
+
+    const gsPoint2D<T> P0 = seg.p0();
+    const gsPoint2D<T> P1 = seg.p1();
+    const int dFit = std::max(degree, 3);
+    const T minSpeed = T(0.05) * totalLen;
+
+    const T relaxedTol = std::max(maxHausdorffTol, T(2e-5));
+    const std::vector<std::pair<int, T>> fitTries = {
+        {4, maxHausdorffTol}, {8, maxHausdorffTol}, {16, maxHausdorffTol},
+        {32, maxHausdorffTol}, {32, relaxedTol}
+    };
+    for (const auto& ft : fitTries) {
+        const int nSpans = ft.first;
+        const T curTol = ft.second;
+        gsKnotVector<T> kvFit(T(0), T(1), nSpans - 1, dFit + 1, 1, dFit);
+        gsBSplineBasis<T> basis(kvFit);
+        const int nB = static_cast<int>(basis.size());
+        const int nInt = nB - 2;
+        if (nInt < 1 || M <= nB) continue;
+
+        gsMatrix<T> bVals;
+        gsMatrix<index_t> bAct = basis.active(tRow);
+        basis.eval_into(tRow, bVals);
+
+        gsMatrix<T> Bint = gsMatrix<T>::Zero(M, nInt);
+        gsMatrix<T> rhs(M, 2);
+        for (int k = 0; k < M; ++k) {
+            T b0 = T(0), bLast = T(0);
+            for (int r = 0; r < bAct.rows(); ++r) {
+                int idx = static_cast<int>(bAct(r, k));
+                T val = bVals(r, k);
+                if (idx == 0) b0 = val;
+                else if (idx == nB - 1) bLast = val;
+                else Bint(k, idx - 1) = val;
+            }
+            rhs(k, 0) = pts[k].x - b0 * P0.x - bLast * P1.x;
+            rhs(k, 1) = pts[k].y - b0 * P0.y - bLast * P1.y;
+        }
+
+        gsMatrix<T> ATA = Bint.transpose() * Bint;
+        for (int i = 0; i < nInt; ++i)
+            ATA(i, i) += T(1e-10);
+        gsMatrix<T> ATb = Bint.transpose() * rhs;
+        gsMatrix<T> cInt = ATA.colPivHouseholderQr().solve(ATb);
+        if (!cInt.allFinite()) continue;
+
+        gsMatrix<T> coefs(nB, 2);
+        coefs(0, 0) = P0.x; coefs(0, 1) = P0.y;
+        for (int i = 0; i < nInt; ++i) {
+            coefs(i + 1, 0) = cInt(i, 0);
+            coefs(i + 1, 1) = cInt(i, 1);
+        }
+        coefs(nB - 1, 0) = P1.x; coefs(nB - 1, 1) = P1.y;
+
+        gsBSpline<T> cand(kvFit, coefs);
+
+        // Verify pointwise deviation and positive speed everywhere
+        T maxErr = T(0);
+        bool speedOk = true;
+        for (int k = 0; k < M; ++k) {
+            gsPoint2D<T> q = evalCurvePoint(cand, tRow(0, k));
+            T err = std::hypot(q.x - pts[k].x, q.y - pts[k].y);
+            if (!std::isfinite(err) || err > maxErr) maxErr = err;
+            if (maxErr > curTol) break;
+        }
+        if (maxErr > curTol) continue;
+
+        for (int k = 0; k <= 40; ++k) {
+            T t = static_cast<T>(k) / T(40);
+            gsPoint2D<T> dv = evalCurveDeriv(cand, t);
+            T spd = std::hypot(dv.x, dv.y);
+            if (!std::isfinite(spd) || spd <= minSpeed) { speedOk = false; break; }
+        }
+        if (speedOk)
+            return CurveSeg<T>(cand);
+    }
+
+    return seg;
+}
+
 // Convert a hole gsCurveLoop<T> into an ordered CCW sequence of CurveSeg<T>.
 template <class T>
 inline std::vector<CurveSeg<T>> orientLoopSegments(const gsCurveLoop<T>& loop, int degree, bool wantCCW = true)

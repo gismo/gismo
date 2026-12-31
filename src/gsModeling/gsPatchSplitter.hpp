@@ -4477,7 +4477,10 @@ gsPatchSplitter<T>::computeFieldGuidedMedialSplitting()
 
         gsASG1LocalFitter<T>::unifyPatchOrientations(mp);
         if (!checkConforming(mp)) {
-            if (dbg) std::cerr << "[MERGED] cfg=" << ci << " P=" << mp.nPatches() << " FAIL non-conforming\n";
+            if (dbg) std::cerr << "[MERGED] cfg=" << ci << " P=" << mp.nPatches()
+                               << " nIf=" << mp.nInterfaces() << " nBnd=" << mp.nBoundary()
+                               << " 2*nIf+nBnd=" << (2 * mp.nInterfaces() + mp.nBoundary())
+                               << " 4*P=" << (4 * mp.nPatches()) << " FAIL non-conforming\n";
             continue;
         }
         harmonizeMultiPatchKnots(mp);
@@ -5936,6 +5939,29 @@ bool gsPatchSplitter<T>::optimizeCoupledInterfacesAndInteriors(
     for (int p = 0; p < nP; ++p)
         patchAreaRef[p] = std::max(patchAreaRef[p], minTargetArea);
 
+    // Neighbor-equalized log-space area grading (reduces extreme inter-patch Jacobian jumps for MG)
+    std::vector<std::vector<int>> pAdj(nP);
+    for (auto it = mp.iBegin(); it != mp.iEnd(); ++it) {
+        int p1 = static_cast<int>(it->first().patch);
+        int p2 = static_cast<int>(it->second().patch);
+        if (p1 >= 0 && p1 < nP && p2 >= 0 && p2 < nP && p1 != p2) {
+            pAdj[p1].push_back(p2);
+            pAdj[p2].push_back(p1);
+        }
+    }
+    for (int pass = 0; pass < 2; ++pass) {
+        std::vector<T> nextRef = patchAreaRef;
+        for (int p = 0; p < nP; ++p) {
+            if (pAdj[p].empty()) continue;
+            T sumLog = T(0);
+            for (int nb : pAdj[p])
+                sumLog += std::log(std::max(patchAreaRef[nb], T(1e-12)));
+            T meanNbrLog = sumLog / static_cast<T>(pAdj[p].size());
+            nextRef[p] = std::exp(T(0.65) * std::log(std::max(patchAreaRef[p], T(1e-12))) + T(0.35) * meanNbrLog);
+        }
+        patchAreaRef = std::move(nextRef);
+    }
+
     // Precompute initial chord lengths squared per interface chain for scale-invariant fairness
     std::vector<T> ifcChordSq(ifcDofChains.size(), T(1));
     for (size_t ci = 0; ci < ifcDofChains.size(); ++ci) {
@@ -6213,6 +6239,11 @@ bool gsPatchSplitter<T>::optimizeCoupledInterfacesAndInteriors(
                         T uTry = std::max(T(0.12), std::min(T(0.88), u0 + du));
                         if (std::abs(uTry - u0) < T(0.02)) continue;
                         auto spArc = joinedArc.splitAtParam(uTry);
+                        T minSegLen = std::min(spArc.first.p0().dist(spArc.first.p1()),
+                                               spArc.second.p0().dist(spArc.second.p1()));
+                        if (minSegLen < T(0.015) * bboxDiag) continue;
+                        spArc.first  = smoothMergedCADCurveSeg(spArc.first,  m_degree, T(5e-6));
+                        spArc.second = smoothMergedCADCurveSeg(spArc.second, m_degree, T(5e-6));
                         gsPoint2D<T> Vnew = spArc.first.p1();
 
                         // Smoothly shift shared interface endpoint V -> Vnew using linear ramp of CPs (preserves curvature!)

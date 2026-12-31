@@ -7,6 +7,7 @@
 
 #include <gsModeling/gsASG1LocalFitter.h>
 #include <gsAssembler/gsGaussRule.h>
+#include <gsMatrix/gsSparseSolver.h>
 #include <iostream>
 #include <iomanip>
 #include <vector>
@@ -299,6 +300,30 @@ void gsASG1LocalFitter<T>::step0_computeGluingFunctions()
         return a(0) * b(1) - a(1) * b(0);
     };
 
+    auto computeEndpointGluing = [&](const gsVector<T>& n1, const gsVector<T>& t1,
+                                     const gsVector<T>& n2, const gsVector<T>& t2,
+                                     T& a1Out, T& a2Out, T& b1Out, T& b2Out) {
+        T d1 = det2D(n1, t1);
+        T d2 = det2D(n2, t2);
+        T a1_raw = std::max(std::abs(d1), T(1e-12));
+        T a2_raw = std::max(std::abs(d2), T(1e-12));
+        if (d1 * d2 < T(0)) {
+            T s1 = (d1 >= T(0)) ? T(1) : T(-1);
+            T C = s1 * det2D(n1, n2);
+            T denom = a1_raw * a1_raw + a2_raw * a2_raw;
+            b1Out = C * a2_raw / denom;
+            b2Out = C * a1_raw / denom;
+        } else {
+            T t1sq = std::max(t1.squaredNorm(), T(1e-24));
+            T t2sq = std::max(t2.squaredNorm(), T(1e-24));
+            b1Out = n1.dot(t1) / t1sq;
+            b2Out = n2.dot(t2) / t2sq;
+        }
+        T scale = T(2) / (a1_raw + a2_raw);
+        a1Out = a1_raw * scale;
+        a2Out = a2_raw * scale;
+    };
+
     index_t interfIdx = 0;
     for (auto it = m_target.iBegin(); it != m_target.iEnd(); ++it, ++interfIdx) {
         const boundaryInterface& bi = *it;
@@ -318,15 +343,12 @@ void gsASG1LocalFitter<T>::step0_computeGluingFunctions()
         evalSTangAndNorm(m_target.patch(bi.second().patch), bi.second(), flipped, T(0), n2_0, t2_0);
         evalSTangAndNorm(m_target.patch(bi.second().patch), bi.second(), flipped, T(1), n2_1, t2_1);
 
-        m_gluing[interfIdx].a0_1 = std::max(std::abs(det2D(n1_0, t1_0)), T(1e-12));
-        m_gluing[interfIdx].a1_1 = std::max(std::abs(det2D(n1_1, t1_1)), T(1e-12));
-        m_gluing[interfIdx].a0_2 = std::max(std::abs(det2D(n2_0, t2_0)), T(1e-12));
-        m_gluing[interfIdx].a1_2 = std::max(std::abs(det2D(n2_1, t2_1)), T(1e-12));
-
-        m_gluing[interfIdx].b0_1 = n1_0.dot(t1_0) / t1_0.squaredNorm();
-        m_gluing[interfIdx].b1_1 = n1_1.dot(t1_1) / t1_1.squaredNorm();
-        m_gluing[interfIdx].b0_2 = n2_0.dot(t2_0) / t2_0.squaredNorm();
-        m_gluing[interfIdx].b1_2 = n2_1.dot(t2_1) / t2_1.squaredNorm();
+        computeEndpointGluing(n1_0, t1_0, n2_0, t2_0,
+                              m_gluing[interfIdx].a0_1, m_gluing[interfIdx].a0_2,
+                              m_gluing[interfIdx].b0_1, m_gluing[interfIdx].b0_2);
+        computeEndpointGluing(n1_1, t1_1, n2_1, t2_1,
+                              m_gluing[interfIdx].a1_1, m_gluing[interfIdx].a1_2,
+                              m_gluing[interfIdx].b1_1, m_gluing[interfIdx].b1_2);
 
         T u0, v0, ts0, u1, v1, ts1;
         mapInterfaceParam(bi.first(), false, T(0), u0, v0, ts0);
@@ -336,6 +358,368 @@ void gsASG1LocalFitter<T>::step0_computeGluingFunctions()
         pt1 << u1, v1;
         m_gluing[interfIdx].P0 = m_target.patch(bi.first().patch).eval(pt0);
         m_gluing[interfIdx].P1 = m_target.patch(bi.first().patch).eval(pt1);
+    }
+
+    // Even-valence near-orthogonal interior vertex compatibility projection:
+    // enforces the exact 2-equation alternating-sum compatibility condition R_V = 0
+    // by minimally adjusting far-endpoint (a, b) with high protection on multi-patch
+    // boundary fans and odd-valence interior vertices.
+    const auto& vertices = m_target.topology().vertices();
+    const int nVerts = static_cast<int>(vertices.size());
+    std::vector<gsVector<T>> vPos(nVerts);
+    std::vector<int> vVal(nVerts, 0);
+    std::vector<bool> vIsInterior(nVerts, false);
+    std::vector<bool> isEvenOrthoInt(nVerts, false);
+    std::vector<std::vector<OrderedVertexPatch>> vOrd(nVerts);
+    for (int vId = 0; vId < nVerts; ++vId) {
+        vOrd[vId] = orderVertexPatches(vertices[vId]);
+        const auto& ord = vOrd[vId];
+        vVal[vId] = static_cast<int>(ord.size());
+        if (ord.empty()) continue;
+        int p0 = ord[0].pc.patch;
+        bool u_par0 = (ord[0].pc.m_index - 1) & 1;
+        bool v_par0 = ((ord[0].pc.m_index - 1) >> 1) & 1;
+        gsMatrix<T> ptCorner(2, 1);
+        ptCorner << (u_par0 ? T(1) : T(0)), (v_par0 ? T(1) : T(0));
+        vPos[vId] = m_target.patch(p0).eval(ptCorner);
+        bool allInt = (vVal[vId] >= 2);
+        for (const auto& o : ord)
+            if (o.is_boundary_prev || o.is_boundary_next) { allInt = false; break; }
+        vIsInterior[vId] = allInt;
+        if (allInt && vVal[vId] >= 4 && (vVal[vId] % 2 == 0))
+            isEvenOrthoInt[vId] = true;
+    }
+
+    auto findVert = [&](const gsVector<T>& P) -> int {
+        int best = -1;
+        T bestD = T(1e-4);
+        for (int vId = 0; vId < nVerts; ++vId) {
+            if (vPos[vId].size() != 2) continue;
+            T d = (vPos[vId] - P).norm();
+            if (d < bestD) { bestD = d; best = vId; }
+        }
+        return best;
+    };
+
+    std::vector<int> ifV0(nI, -1), ifV1(nI, -1);
+    std::map<std::pair<int, int>, int> sideToIf;
+    for (index_t m = 0; m < nI; ++m) {
+        const auto& gd = m_gluing[m];
+        sideToIf[{static_cast<int>(gd.ps1.patch), static_cast<int>(gd.ps1.side().m_index)}] = static_cast<int>(m);
+        sideToIf[{static_cast<int>(gd.ps2.patch), static_cast<int>(gd.ps2.side().m_index)}] = static_cast<int>(m);
+        ifV0[m] = findVert(gd.P0);
+        ifV1[m] = findVert(gd.P1);
+        if (ifV0[m] >= 0 && isEvenOrthoInt[ifV0[m]]) {
+            if (std::max(std::abs(gd.b0_1), std::abs(gd.b0_2)) >= T(0.15))
+                isEvenOrthoInt[ifV0[m]] = false;
+        }
+        if (ifV1[m] >= 0 && isEvenOrthoInt[ifV1[m]]) {
+            if (std::max(std::abs(gd.b1_1), std::abs(gd.b1_2)) >= T(0.15))
+                isEvenOrthoInt[ifV1[m]] = false;
+        }
+    }
+
+    // Zero b on interfaces connecting two even-valence near-orthogonal interior vertices
+    for (index_t m = 0; m < nI; ++m) {
+        auto& gd = m_gluing[m];
+        int v0 = ifV0[m], v1 = ifV1[m];
+        if (v0 < 0 || v1 < 0) continue;
+        if (isEvenOrthoInt[v0] && isEvenOrthoInt[v1]) {
+            gd.b0_1 = T(0); gd.b1_1 = T(0);
+            gd.b0_2 = T(0); gd.b1_2 = T(0);
+        }
+    }
+
+    std::vector<T> origB0_1(nI), origB1_1(nI), origB0_2(nI), origB1_2(nI);
+    for (index_t m = 0; m < nI; ++m) {
+        origB0_1[m] = m_gluing[m].b0_1;
+        origB1_1[m] = m_gluing[m].b1_1;
+        origB0_2[m] = m_gluing[m].b0_2;
+        origB1_2[m] = m_gluing[m].b1_2;
+    }
+
+    const bool asg1Dbg = (std::getenv("GISMO_ASG1_DEBUG") != nullptr);
+    const T pi = T(3.14159265358979323846);
+    struct IncEdgeCompat {
+        int m;
+        bool atStart;
+        bool nextIsSide1;
+        int farV;
+        T signJ;
+        T bSign;
+        T sJ;
+        gsVector<T> tOut;
+        gsVector<T> nNext;
+        gsVector<T> f1J;
+        T wB, wA, wL, wG;
+        bool isProtected;
+    };
+
+    auto evalEdgeContrib = [&](const IncEdgeCompat& ie, gsVector<T>& outR,
+                               gsVector<T>& outColB, gsVector<T>& outColA,
+                               gsVector<T>& outColL, gsVector<T>& outColG,
+                               T& a0n, T& a0p, T& a1n, T& a1p,
+                               T& b0n_o, T& b0p_o, T& b1n_o, T& b1p_o) {
+        const auto& gd = m_gluing[ie.m];
+        if (ie.atStart) {
+            if (ie.nextIsSide1) {
+                a0n = gd.a0_1; a0p = gd.a0_2; a1n = gd.a1_1; a1p = gd.a1_2;
+                b0n_o = ie.bSign * gd.b0_1; b0p_o = ie.bSign * gd.b0_2;
+                b1n_o = ie.bSign * gd.b1_1; b1p_o = ie.bSign * gd.b1_2;
+            } else {
+                a0n = gd.a0_2; a0p = gd.a0_1; a1n = gd.a1_2; a1p = gd.a1_1;
+                b0n_o = ie.bSign * gd.b0_2; b0p_o = ie.bSign * gd.b0_1;
+                b1n_o = ie.bSign * gd.b1_2; b1p_o = ie.bSign * gd.b1_1;
+            }
+        } else {
+            if (ie.nextIsSide1) {
+                a0n = gd.a1_1; a0p = gd.a1_2; a1n = gd.a0_1; a1p = gd.a0_2;
+                b0n_o = ie.bSign * gd.b1_1; b0p_o = ie.bSign * gd.b1_2;
+                b1n_o = ie.bSign * gd.b0_1; b1p_o = ie.bSign * gd.b0_2;
+            } else {
+                a0n = gd.a1_2; a0p = gd.a1_1; a1n = gd.a0_2; a1p = gd.a0_1;
+                b0n_o = ie.bSign * gd.b1_2; b0p_o = ie.bSign * gd.b1_1;
+                b1n_o = ie.bSign * gd.b0_2; b1p_o = ie.bSign * gd.b0_1;
+            }
+        }
+        T Bp = (b1n_o - b0n_o) / a0n + (b1p_o - b0p_o) / a0p;
+        T Ap = (a1n - a0n) / a0n - (a1p - a0p) / a0p;
+        outR = (ie.signJ * ie.sJ) * (Bp * ie.tOut + Ap * ie.f1J);
+        T denom1 = std::max(a1n * a1n + a1p * a1p, T(1e-12));
+        outColB = (ie.signJ * ie.sJ * ((a1p / a0n + a1n / a0p) / denom1)) * ie.tOut;
+        outColA = (ie.signJ * ie.sJ * (T(1) / a0n + T(1) / a0p)) * ie.f1J;
+        T invScaleDiff = a1n / a0n - a1p / a0p;
+        outColL = (ie.signJ * ie.sJ * invScaleDiff) * ie.f1J;
+        outColG = (ie.signJ * ie.sJ * invScaleDiff) * ie.tOut;
+    };
+
+    for (int gsPass = 0; gsPass < 4; ++gsPass) {
+        for (int vId = 0; vId < nVerts; ++vId) {
+            if (!isEvenOrthoInt[vId]) continue;
+            const auto& ord = vOrd[vId];
+            const int val = vVal[vId];
+            if (val < 4 || (val % 2) != 0) continue;
+
+            std::vector<IncEdgeCompat> edges;
+            edges.reserve(val);
+            bool validStar = true;
+            for (int j = 0; j < val; ++j) {
+                auto itIf = sideToIf.find({static_cast<int>(ord[j].pc.patch),
+                                           static_cast<int>(ord[j].side_prev.side().m_index)});
+                if (itIf == sideToIf.end()) { validStar = false; break; }
+                int m = itIf->second;
+                if (ifV0[m] < 0 || ifV1[m] < 0 || ifV0[m] == ifV1[m]) { validStar = false; break; }
+                const auto& gd = m_gluing[m];
+                IncEdgeCompat ie;
+                ie.m = m;
+                ie.atStart = (ifV0[m] == vId);
+                ie.farV = ie.atStart ? ifV1[m] : ifV0[m];
+                ie.nextIsSide1 = (gd.ps1.patch == ord[j].pc.patch &&
+                                  gd.ps1.side() == ord[j].side_prev.side());
+                ie.signJ = (j % 2 == 0) ? T(1) : T(-1);
+                ie.bSign = ie.atStart ? T(1) : T(-1);
+
+                gsVector<T> nNext, tIf;
+                T xiNear = ie.atStart ? T(0) : T(1);
+                if (ie.nextIsSide1)
+                    evalSTangAndNorm(m_target.patch(gd.ps1.patch), gd.ps1, false, xiNear, nNext, tIf);
+                else
+                    evalSTangAndNorm(m_target.patch(gd.ps2.patch), gd.ps2, gd.reversed2, xiNear, nNext, tIf);
+
+                ie.tOut = ie.bSign * tIf;
+                ie.nNext = nNext;
+                T Dj = std::max(std::abs(det2D(nNext, ie.tOut)), T(1e-12));
+                T a0n = ie.atStart ? (ie.nextIsSide1 ? gd.a0_1 : gd.a0_2)
+                                   : (ie.nextIsSide1 ? gd.a1_1 : gd.a1_2);
+                T b0n_o = ie.bSign * (ie.atStart ? (ie.nextIsSide1 ? gd.b0_1 : gd.b0_2)
+                                                 : (ie.nextIsSide1 ? gd.b1_1 : gd.b1_2));
+                ie.sJ = a0n / Dj;
+                ie.f1J = (nNext - b0n_o * ie.tOut) / std::max(a0n, T(1e-12));
+
+                if (!vIsInterior[ie.farV] && vVal[ie.farV] <= 2) {
+                    ie.wB = T(2.0); ie.wA = T(2.0); ie.wL = T(0.0); ie.wG = T(0.0);
+                    ie.isProtected = false;
+                } else {
+                    ie.wB = T(0.0); ie.wA = T(0.0); ie.wL = T(1.0);
+                    ie.wG = isEvenOrthoInt[ie.farV] ? T(0.0) : T(1.0);
+                    ie.isProtected = true;
+                }
+                edges.push_back(ie);
+            }
+            if (!validStar || static_cast<int>(edges.size()) != val) continue;
+
+            std::vector<GluingData> edgeBackup(val);
+            for (int j = 0; j < val; ++j)
+                edgeBackup[j] = m_gluing[edges[j].m];
+
+            T resBefore = T(0), resAfter = T(0);
+            for (int iter = 0; iter < 12; ++iter) {
+                gsVector<T> Rv = gsVector<T>::Zero(2);
+                gsMatrix<T> H = gsMatrix<T>::Zero(2, 2);
+                std::vector<gsVector<T>> colB(val), colA(val), colL(val), colG(val);
+                std::vector<T> a0n(val), a0p(val), a1n(val), a1p(val);
+                std::vector<T> b0n_o(val), b0p_o(val), b1n_o(val), b1p_o(val);
+
+                for (int j = 0; j < val; ++j) {
+                    gsVector<T> rj;
+                    evalEdgeContrib(edges[j], rj, colB[j], colA[j], colL[j], colG[j],
+                                    a0n[j], a0p[j], a1n[j], a1p[j],
+                                    b0n_o[j], b0p_o[j], b1n_o[j], b1p_o[j]);
+                    Rv += rj;
+                    H += edges[j].wB * (colB[j] * colB[j].transpose());
+                    H += edges[j].wA * (colA[j] * colA[j].transpose());
+                    H += edges[j].wL * (colL[j] * colL[j].transpose());
+                    H += edges[j].wG * (colG[j] * colG[j].transpose());
+                }
+                T rNorm = Rv.norm();
+                if (iter == 0) resBefore = rNorm;
+                resAfter = rNorm;
+                if (rNorm < T(1e-11)) break;
+
+                H(0, 0) += T(1e-14);
+                H(1, 1) += T(1e-14);
+                gsVector<T> mu = H.colPivHouseholderQr().solve(-Rv);
+                if (!mu.allFinite()) break;
+
+                for (int j = 0; j < val; ++j) {
+                    const auto& ie = edges[j];
+                    T newA1n = a1n[j], newA1p = a1p[j];
+                    T newB1n_o = b1n_o[j], newB1p_o = b1p_o[j];
+
+                    if (!ie.isProtected) {
+                        T dB = ie.wB * colB[j].dot(mu);
+                        T dA = ie.wA * colA[j].dot(mu);
+                        T denom1 = std::max(a1n[j] * a1n[j] + a1p[j] * a1p[j], T(1e-12));
+                        newB1n_o = std::max(T(-0.65), std::min(T(0.65), b1n_o[j] + dB * (a1p[j] / denom1)));
+                        newB1p_o = std::max(T(-0.65), std::min(T(0.65), b1p_o[j] + dB * (a1n[j] / denom1)));
+                        newA1n = std::max(T(0.35), std::min(T(1.65), a1n[j] + dA));
+                        newA1p = T(2) - newA1n;
+                        newA1p = std::max(T(0.35), std::min(T(1.65), newA1p));
+                        newA1n = T(2) - newA1p;
+                    } else {
+                        T dL = std::max(T(-0.5), std::min(T(0.5), ie.wL * colL[j].dot(mu)));
+                        T fac = std::exp(dL);
+                        newA1n = a1n[j] * fac;
+                        newA1p = a1p[j] * fac;
+                        T sumA = newA1n + newA1p;
+                        if (sumA > T(1e-12)) {
+                            if (sumA < T(0.30)) { T s = T(0.30) / sumA; newA1n *= s; newA1p *= s; }
+                            else if (sumA > T(8.0)) { T s = T(8.0) / sumA; newA1n *= s; newA1p *= s; }
+                        }
+                        if (ie.wG > T(0)) {
+                            T gUse = ie.wG * colG[j].dot(mu);
+                            if (a1n[j] > T(1e-12)) {
+                                gUse = std::max((T(-4.0) - b1n_o[j]) / a1n[j],
+                                                std::min((T(4.0) - b1n_o[j]) / a1n[j], gUse));
+                            }
+                            if (a1p[j] > T(1e-12)) {
+                                gUse = std::max((b1p_o[j] - T(4.0)) / a1p[j],
+                                                std::min((b1p_o[j] + T(4.0)) / a1p[j], gUse));
+                            }
+                            newB1n_o = b1n_o[j] + gUse * a1n[j];
+                            newB1p_o = b1p_o[j] - gUse * a1p[j];
+                        }
+                    }
+
+                    T newB1n = ie.bSign * newB1n_o;
+                    T newB1p = ie.bSign * newB1p_o;
+
+                    auto& gd = m_gluing[ie.m];
+                    if (!ie.isProtected) {
+                        T o1n = ie.atStart ? (ie.nextIsSide1 ? origB1_1[ie.m] : origB1_2[ie.m])
+                                           : (ie.nextIsSide1 ? origB0_1[ie.m] : origB0_2[ie.m]);
+                        T o1p = ie.atStart ? (ie.nextIsSide1 ? origB1_2[ie.m] : origB1_1[ie.m])
+                                           : (ie.nextIsSide1 ? origB0_2[ie.m] : origB0_1[ie.m]);
+                        newB1n = o1n + std::max(T(-0.50), std::min(T(0.50), newB1n - o1n));
+                        newB1p = o1p + std::max(T(-0.50), std::min(T(0.50), newB1p - o1p));
+                    }
+
+                    if (ie.atStart) {
+                        if (ie.nextIsSide1) {
+                            gd.a1_1 = newA1n; gd.a1_2 = newA1p;
+                            gd.b1_1 = newB1n; gd.b1_2 = newB1p;
+                        } else {
+                            gd.a1_2 = newA1n; gd.a1_1 = newA1p;
+                            gd.b1_2 = newB1n; gd.b1_1 = newB1p;
+                        }
+                    } else {
+                        if (ie.nextIsSide1) {
+                            gd.a0_1 = newA1n; gd.a0_2 = newA1p;
+                            gd.b0_1 = newB1n; gd.b0_2 = newB1p;
+                        } else {
+                            gd.a0_2 = newA1n; gd.a0_1 = newA1p;
+                            gd.b0_2 = newB1n; gd.b0_1 = newB1p;
+                        }
+                    }
+                }
+            }
+
+            // Re-evaluate final residual after last update
+            {
+                gsVector<T> RvEnd = gsVector<T>::Zero(2);
+                for (int j = 0; j < val; ++j) {
+                    gsVector<T> rj, cB, cA, cL, cG;
+                    T a0n, a0p, a1n, a1p, b0no, b0po, b1no, b1po;
+                    evalEdgeContrib(edges[j], rj, cB, cA, cL, cG,
+                                    a0n, a0p, a1n, a1p, b0no, b0po, b1no, b1po);
+                    RvEnd += rj;
+                }
+                resAfter = RvEnd.norm();
+            }
+
+            if (resAfter > T(1e-6)) {
+                // Restore all incident edges untouched, then apply a gently bent tangent star at V
+                for (int j = 0; j < val; ++j)
+                    m_gluing[edges[j].m] = edgeBackup[j];
+
+                std::vector<gsVector<T>> tRot(val);
+                for (int j = 0; j < val; ++j) {
+                    T deltaDeg = ((j % 4 == 0 || j % 4 == 3) ? T(7.0) : T(-7.0));
+                    T delta = deltaDeg * pi / T(180.0);
+                    T cs = std::cos(delta), sn = std::sin(delta);
+                    const auto& t0 = edges[j].tOut;
+                    gsVector<T> tr(2);
+                    tr << cs * t0(0) - sn * t0(1), sn * t0(0) + cs * t0(1);
+                    tRot[j] = tr;
+                }
+                for (int j = 0; j < val; ++j) {
+                    const auto& ie = edges[j];
+                    gsVector<T> nNextRot = tRot[(j + 1) % val];
+                    gsVector<T> nPrevRot = tRot[(j - 1 + val) % val];
+                    T a0nNew, a0pNew, b0nONew, b0pONew;
+                    computeEndpointGluing(nNextRot, tRot[j], nPrevRot, tRot[j],
+                                          a0nNew, a0pNew, b0nONew, b0pONew);
+                    T b0nNew = ie.bSign * b0nONew;
+                    T b0pNew = ie.bSign * b0pONew;
+                    auto& gd = m_gluing[ie.m];
+                    if (ie.atStart) {
+                        if (ie.nextIsSide1) {
+                            gd.a0_1 = a0nNew; gd.a0_2 = a0pNew;
+                            gd.b0_1 = b0nNew; gd.b0_2 = b0pNew;
+                        } else {
+                            gd.a0_2 = a0nNew; gd.a0_1 = a0pNew;
+                            gd.b0_2 = b0nNew; gd.b0_1 = b0pNew;
+                        }
+                    } else {
+                        if (ie.nextIsSide1) {
+                            gd.a1_1 = a0nNew; gd.a1_2 = a0pNew;
+                            gd.b1_1 = b0nNew; gd.b1_2 = b0pNew;
+                        } else {
+                            gd.a1_2 = a0nNew; gd.a1_1 = a0pNew;
+                            gd.b1_2 = b0nNew; gd.b1_1 = b0pNew;
+                        }
+                    }
+                }
+                isEvenOrthoInt[vId] = false;
+                if (asg1Dbg) {
+                    std::cerr << "[ASG1] vId=" << vId << " fallback bent-star unlock (safe ||R_V||="
+                              << resAfter << ")\n";
+                }
+            } else if (asg1Dbg && gsPass == 0) {
+                std::cerr << "[ASG1] vId=" << vId << " val=" << val
+                          << " ||R_V||: " << resBefore << " -> " << resAfter << "\n";
+            }
+        }
     }
 }
 
@@ -409,6 +793,20 @@ void gsASG1LocalFitter<T>::step1_solveVertexProblems()
             S_d11 = (ord[j].dir_prev == 0) ? S_duu : S_dvv;
             S_d22 = (ord[j].dir_next == 0) ? S_duu : S_dvv;
             S_d12 = ord[j].sign_prev * ord[j].sign_next * S_duv;
+
+            // Clamp second derivatives so sliver knot spans cannot shoot spikes outside the domain.
+            T tanScale = std::max(S_d1.norm(), S_d2.norm());
+            T maxD2 = T(6.0) * std::max(tanScale, T(1e-6));
+            auto clampVec = [&](gsVector<T>& v) {
+                T nrm = v.norm();
+                if (!std::isfinite(nrm) || nrm > maxD2) {
+                    if (std::isfinite(nrm) && nrm > T(1e-14))
+                        v *= (maxD2 / nrm);
+                    else
+                        v.setZero();
+                }
+            };
+            clampVec(S_d11); clampVec(S_d22); clampVec(S_d12);
 
             int base = j * 5;
             T s1 = T(m_p) * T(m_k + 1);
@@ -1362,24 +1760,54 @@ void gsASG1LocalFitter<T>::fitGlobal()
         }
     }
 
-    index_t nVar = nP * nCP + nI * (n0 + n1);
-    gsMatrix<T> Q_glob(nVar, nVar); Q_glob.setZero();
+    // Patch-scale normalization so large patches cannot overwhelm tiny neighbors near interfaces
+    std::vector<gsMatrix<T>> valSAll(nP), derSAll(nP);
+    std::vector<T> patchArea(nP, T(0));
+    T sumArea = T(0);
     for (index_t p_idx = 0; p_idx < nP; ++p_idx) {
-        Q_glob.block(p_idx * nCP, p_idx * nCP, nCP, nCP) = Q;
+        valSAll[p_idx] = m_target.patch(p_idx).eval(pts2);
+        derSAll[p_idx] = m_target.patch(p_idx).deriv(pts2);
+        const auto& derS = derSAll[p_idx];
+        T aP = T(0);
+        for (int q = 0; q < nQ2; ++q) {
+            T det = derS(0, q) * derS(3, q) - derS(2, q) * derS(1, q);
+            aP += w2(q) * std::abs(det);
+        }
+        patchArea[p_idx] = aP;
+        sumArea += aP;
+    }
+    T meanArea = (nP > 0 && sumArea > T(0)) ? (sumArea / static_cast<T>(nP)) : T(1);
+    std::vector<T> wPatch(nP, T(1));
+    for (index_t p_idx = 0; p_idx < nP; ++p_idx) {
+        T denom = std::max(patchArea[p_idx], T(1e-6) * meanArea);
+        wPatch[p_idx] = std::max(T(0.25), std::min(T(25.0), meanArea / denom));
+    }
+
+    index_t nVar = nP * nCP + nI * (n0 + n1);
+    gsSparseEntries<T> kktEntries;
+    kktEntries.reserve(static_cast<size_t>(nP) * nCP * std::min<index_t>(nCP, 49) + static_cast<size_t>(nI) * m_n * 32);
+    for (index_t p_idx = 0; p_idx < nP; ++p_idx) {
+        int off = static_cast<int>(p_idx * nCP);
+        T wp = wPatch[p_idx];
+        for (int a = 0; a < nCP; ++a)
+            for (int b = 0; b < nCP; ++b)
+                if (std::abs(Q(a, b)) > T(1e-15))
+                    kktEntries.add(off + a, off + b, wp * Q(a, b));
     }
 
     gsVector<T> F_x(nVar), F_y(nVar);
     F_x.setZero(); F_y.setZero();
 
     for (index_t p_idx = 0; p_idx < nP; ++p_idx) {
-        gsMatrix<T> valS = m_target.patch(p_idx).eval(pts2);
-        gsMatrix<T> derS = m_target.patch(p_idx).deriv(pts2);
+        const gsMatrix<T>& valS = valSAll[p_idx];
+        const gsMatrix<T>& derS = derSAll[p_idx];
+        const T wp = wPatch[p_idx];
         int off = p_idx * nCP;
 
         for (int iv = 0; iv < nQ1; ++iv) {
             for (int iu = 0; iu < nQ1; ++iu) {
                 int q = iu + iv * nQ1;
-                T w = w2(q);
+                T w = wp * w2(q);
                 T sx = valS(0, q), sy = valS(1, q);
                 T du_sx = derS(0, q), du_sy = derS(2, q);
                 T dv_sx = derS(1, q), dv_sy = derS(3, q);
@@ -1413,6 +1841,7 @@ void gsASG1LocalFitter<T>::fitGlobal()
     gsMatrix<T> M1_bnd = wBndGlob * M1D;
     for (const auto& bs : m_target.boundaries()) {
         index_t p_idx = bs.patch;
+        T wp = wPatch[p_idx];
         SideInfo si = getSideInfo(bs.side());
         int nBnd = si.par ? (m_n - 1) : 0;
         int off = p_idx * nCP;
@@ -1426,15 +1855,16 @@ void gsASG1LocalFitter<T>::fitGlobal()
             int a1 = off + getCPIdx(si.nDir, nBnd, j1);
             for (int j2 = 0; j2 < m_n; ++j2) {
                 int a2 = off + getCPIdx(si.nDir, nBnd, j2);
-                Q_glob(a1, a2) += M1_bnd(j1, j2);
+                if (std::abs(M1_bnd(j1, j2)) > T(1e-15))
+                    kktEntries.add(a1, a2, wp * M1_bnd(j1, j2));
             }
             T fx_b = 0, fy_b = 0;
             for (int q = 0; q < nQ1; ++q) {
                 fx_b += qWeights1D(q) * valB(0, q) * B_val1D(q, j1);
                 fy_b += qWeights1D(q) * valB(1, q) * B_val1D(q, j1);
             }
-            F_x(a1) += wBndGlob * fx_b;
-            F_y(a1) += wBndGlob * fy_b;
+            F_x(a1) += wp * wBndGlob * fx_b;
+            F_y(a1) += wp * wBndGlob * fy_b;
         }
     }
 
@@ -1557,28 +1987,84 @@ void gsASG1LocalFitter<T>::fitGlobal()
         }
     }
 
-    int numC = constr_rows.size();
-    gsMatrix<T> C_mat(numC, nVar); C_mat.setZero();
+    int numC = static_cast<int>(constr_rows.size());
+    int nTot = static_cast<int>(nVar) + numC;
+    const index_t nPatchVars = nP * nCP;
+    const index_t nAuxVars = nVar - nPatchVars;
+
+    T qDiagScale = Q.diagonal().mean();
+    if (!std::isfinite(qDiagScale) || qDiagScale <= T(1e-12)) qDiagScale = T(1);
+
+    gsSparseEntries<T> cEntries;
+    cEntries.reserve(static_cast<size_t>(numC) * 12);
     for (int c = 0; c < numC; ++c) {
         for (const auto& item : constr_rows[c]) {
-            C_mat(c, item.first) += item.second;
+            if (std::abs(item.second) <= T(1e-15)) continue;
+            kktEntries.add(static_cast<int>(nVar) + c, item.first, item.second);
+            kktEntries.add(item.first, static_cast<int>(nVar) + c, item.second);
+            cEntries.add(c, item.first, item.second);
         }
     }
 
-    int nTot = nVar + numC;
-    gsMatrix<T> KKT(nTot, nTot); KKT.setZero();
-    KKT.block(0, 0, nVar, nVar) = Q_glob;
-    KKT.block(0, nVar, nVar, numC) = C_mat.transpose();
-    KKT.block(nVar, 0, numC, nVar) = C_mat;
+    gsSparseMatrix<T> C_sp(numC, nVar);
+    C_sp.setFrom(cEntries);
+    C_sp.makeCompressed();
 
-    gsVector<T> rhs_x(nTot), rhs_y(nTot);
-    rhs_x.setZero(); rhs_y.setZero();
-    rhs_x.head(nVar) = F_x;
-    rhs_y.head(nVar) = F_y;
+    auto solveWithReg = [&](T epsAux, T epsC, gsVector<T>& x_x, gsVector<T>& x_y) -> bool {
+        gsSparseEntries<T> fullEntries = kktEntries;
+        for (index_t i = nPatchVars; i < nVar; ++i)
+            fullEntries.add(static_cast<int>(i), static_cast<int>(i), epsAux);
+        for (int c = 0; c < numC; ++c)
+            fullEntries.add(static_cast<int>(nVar) + c, static_cast<int>(nVar) + c, -epsC);
 
-    auto solver = KKT.fullPivLu();
-    gsVector<T> sol_x = solver.solve(rhs_x);
-    gsVector<T> sol_y = solver.solve(rhs_y);
+        gsSparseMatrix<T> KKT_sp(nTot, nTot);
+        KKT_sp.setFrom(fullEntries);
+        KKT_sp.makeCompressed();
+
+        typename gsSparseSolver<T>::LU lu;
+        lu.compute(KKT_sp);
+        if (lu.info() != gsEigen::Success)
+            return false;
+
+        x_x = gsVector<T>::Zero(nVar);
+        x_y = gsVector<T>::Zero(nVar);
+        gsVector<T> lam_x = gsVector<T>::Zero(numC);
+        gsVector<T> lam_y = gsVector<T>::Zero(numC);
+
+        for (int iter = 0; iter < 4; ++iter) {
+            gsVector<T> rhs_x = gsVector<T>::Zero(nTot);
+            gsVector<T> rhs_y = gsVector<T>::Zero(nTot);
+            rhs_x.head(nVar) = F_x;
+            rhs_y.head(nVar) = F_y;
+            if (nAuxVars > 0) {
+                rhs_x.segment(nPatchVars, nAuxVars) += epsAux * x_x.tail(nAuxVars);
+                rhs_y.segment(nPatchVars, nAuxVars) += epsAux * x_y.tail(nAuxVars);
+            }
+            rhs_x.tail(numC) = -epsC * lam_x;
+            rhs_y.tail(numC) = -epsC * lam_y;
+
+            gsVector<T> sol_x = lu.solve(rhs_x);
+            gsVector<T> sol_y = lu.solve(rhs_y);
+            if (lu.info() != gsEigen::Success)
+                return false;
+
+            x_x = sol_x.head(nVar); lam_x = sol_x.tail(numC);
+            x_y = sol_y.head(nVar); lam_y = sol_y.tail(numC);
+            T cRes = std::max((C_sp * x_x).template lpNorm<gsEigen::Infinity>(),
+                              (C_sp * x_y).template lpNorm<gsEigen::Infinity>());
+            if (cRes < T(1e-13)) break;
+        }
+        return true;
+    };
+
+    gsVector<T> sol_x, sol_y;
+    if (!solveWithReg(T(1e-11) * qDiagScale, T(1e-10) * qDiagScale, sol_x, sol_y)) {
+        if (!solveWithReg(T(1e-9) * qDiagScale, T(1e-8) * qDiagScale, sol_x, sol_y)) {
+            sol_x = gsVector<T>::Zero(nVar);
+            sol_y = gsVector<T>::Zero(nVar);
+            gsWarn << "gsASG1LocalFitter::fitGlobal: SparseLU factorization failed.\n";
+        }
+    }
 
     m_result.clear();
     for (index_t p_idx = 0; p_idx < nP; ++p_idx) {

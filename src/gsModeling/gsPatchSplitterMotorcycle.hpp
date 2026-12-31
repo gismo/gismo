@@ -304,9 +304,12 @@ inline CurveSeg<T> extractVirtualSubCurve(const VirtualCADLoop<T>& vl,
     }
 
     if (outSegs.empty()) return CurveSeg<T>();
-    if (outSegs.size() == 1) return outSegs[0];
+    const T smoothTol = std::min(T(5e-6), T(2e-6) * std::max(T(1), vl.totalArcLen));
+    if (outSegs.size() == 1)
+        return smoothMergedCADCurveSeg(outSegs[0], degree, smoothTol);
     auto joined = joinCurveSegsExact(outSegs, degree);
-    return joined ? CurveSeg<T>(*joined) : outSegs[0];
+    return joined ? smoothMergedCADCurveSeg(CurveSeg<T>(*joined), degree, smoothTol)
+                  : smoothMergedCADCurveSeg(outSegs[0], degree, smoothTol);
 }
 
 // Concatenate K curve segments onto exact uniform macro-parameter breakpoints i/K in [0, 1]

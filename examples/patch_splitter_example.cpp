@@ -268,20 +268,18 @@ bool processDomainFile(
     gsPatchSplitter<real_t>::exportParaviewMultiPatch(mp, splitPvd);
     std::cout << "  Saved Split Domain: " << splitXml << " and " << splitPvd << ".pvd\n";
 
-    // Run AS-G1 Reparametrizer (Adaptive Global/Local fallback, keeping best valid Jacobian)
-    std::cout << "  Running AS-G1 Local Fitter...\n";
+    // Run AS-G1 Reparametrizer (Sparse Global first, Local fallback only if Global fails)
+    std::cout << "  Running AS-G1 Fitter (sparse Global first)...\n";
     bool fitOk = false;
     gsMultiPatch<real_t> fitted;
     real_t bestFMinDet = -1e30;
     real_t bestAlpha = 1e30, bestBeta = 1e30;
-    for (int nInner : {2, 3, 4, 6, 8, 12}) {
-        std::vector<gsASG1LocalFitter<real_t>::FittingMode> modes;
-        const int n1D = 4 + 2 * nInner;
-        if (mp.nPatches() <= 16 && static_cast<int>(mp.nPatches()) * n1D * n1D <= 1800)
-            modes.push_back(gsASG1LocalFitter<real_t>::FittingMode::Global);
-        modes.push_back(gsASG1LocalFitter<real_t>::FittingMode::Local);
+    std::string bestFitTag = "none";
 
-        for (auto mode : modes) {
+    auto tryFitSeq = [&](gsASG1LocalFitter<real_t>::FittingMode mode,
+                         const char* modeName,
+                         std::initializer_list<int> ks) {
+        for (int nInner : ks) {
             gsASG1LocalFitter<real_t> fitter(mp, 3, 1, nInner);
             fitter.setMode(mode);
             fitter.fit();
@@ -305,19 +303,25 @@ bool processDomainFile(
                     bestAlpha = curAlpha;
                     bestBeta  = curBeta;
                     fitted = candFit;
+                    bestFitTag = std::string(modeName) + " k=" + std::to_string(nInner);
                 }
                 if (fMinDet > 1e-8) {
                     fitOk = true;
                     break;
                 }
-            } else if (nInner == 12 && fitted.nPatches() == 0) {
+            } else if (fitted.nPatches() == 0) {
                 bestAlpha = curAlpha;
                 bestBeta  = curBeta;
                 fitted = fitter.result();
+                bestFitTag = std::string(modeName) + " k=" + std::to_string(nInner) + " (res-warn)";
             }
         }
-        if (fitOk) break;
-    }
+    };
+
+    tryFitSeq(gsASG1LocalFitter<real_t>::FittingMode::Global, "Global", {2, 3, 4, 6});
+    if (!fitOk)
+        tryFitSeq(gsASG1LocalFitter<real_t>::FittingMode::Local, "Local", {2, 4, 8});
+
     rec.maxAlpha = bestAlpha;
     rec.maxBeta  = bestBeta;
     rec.asg1_success = fitOk;
@@ -326,7 +330,8 @@ bool processDomainFile(
         for (size_t p = 0; p < fitted.nPatches(); ++p) {
             fMinDet = std::min(fMinDet, internal_splitter::evalPatchMinDetDense(fitted.patch(p), 49));
         }
-        std::cout << "  AS-G1 Fitted Min det(J): " << std::scientific << std::setprecision(4) << fMinDet << "\n";
+        std::cout << "  AS-G1 Fitted [" << bestFitTag << "] Min det(J): "
+                  << std::scientific << std::setprecision(4) << fMinDet << "\n";
     }
 
     std::cout << "  AS-G1 Gluing Residuals: Alpha = " << std::scientific << rec.maxAlpha

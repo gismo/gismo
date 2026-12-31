@@ -2548,6 +2548,52 @@ inline bool sliceNecksAndBalanceParity(
                 addOrGetLoopNode(l, c.arcS, true, c.interiorAngleDeg, c.targetPatchValence);
         }
 
+        // Safe cross-cut endpoint snapping to nearby pinned corners (avoids micro-edge slivers)
+        for (size_t ci = 0; ci < out.cuts.size(); ++ci) {
+            auto& c = out.cuts[ci];
+            auto trySnapEnd = [&](int lIdx, T& arcS, gsPoint2D<T>& pt, const gsPoint2D<T>& otherPt) {
+                if (lIdx < 0 || lIdx >= nLoops) return;
+                const auto& vl = bb.vloops[lIdx];
+                if (vl.corners.empty()) return;
+                const T mergeTol = std::max(T(1e-6), T(0.004) * vl.totalArcLen);
+                const T snapTol  = std::min(T(0.025) * vl.totalArcLen, T(0.015) * bb.domDiag);
+                T bestD = snapTol;
+                int bestCr = -1;
+                for (int k = 0; k < static_cast<int>(vl.corners.size()); ++k) {
+                    T d = std::abs(vl.corners[k].arcS - arcS);
+                    d = std::min(d, vl.totalArcLen - d);
+                    if (d > mergeTol && d < bestD) {
+                        bestD = d;
+                        bestCr = k;
+                    }
+                }
+                if (bestCr < 0) return;
+                T candS = vl.corners[bestCr].arcS;
+                gsPoint2D<T> candPt = evalVirtualLoopPoint(vl, candS);
+                if (candPt.dist(otherPt) <= T(1e-3) * bb.domDiag) return;
+                // Never snap onto a corner already occupied by another cut endpoint (prevents pinched hole corners)
+                for (size_t oj = 0; oj < out.cuts.size(); ++oj) {
+                    if (oj == ci) continue;
+                    if (out.cuts[oj].ptA.dist(candPt) < T(1e-4) * bb.domDiag ||
+                        out.cuts[oj].ptB.dist(candPt) < T(1e-4) * bb.domDiag)
+                        return;
+                }
+                if (!isSegmentInsideDomain(candPt, otherPt, densePolys)) return;
+                for (size_t oj = 0; oj < out.cuts.size(); ++oj) {
+                    if (oj == ci) continue;
+                    const auto& oc = out.cuts[oj];
+                    if (oc.ptA.dist(candPt) < T(1e-5) || oc.ptB.dist(candPt) < T(1e-5) ||
+                        oc.ptA.dist(otherPt) < T(1e-5) || oc.ptB.dist(otherPt) < T(1e-5))
+                        continue;
+                    if (segProperIntersect(candPt, otherPt, oc.ptA, oc.ptB)) return;
+                }
+                arcS = candS;
+                pt = candPt;
+            };
+            trySnapEnd(c.loopA, c.arcSA, c.ptA, c.ptB);
+            trySnapEnd(c.loopB, c.arcSB, c.ptB, c.ptA);
+        }
+
         // Register cut endpoints
         std::vector<std::pair<int, int>> cutNodes(out.cuts.size(), {-1, -1});
         for (size_t ci = 0; ci < out.cuts.size(); ++ci) {
@@ -2620,12 +2666,27 @@ inline bool sliceNecksAndBalanceParity(
         }
 
         std::set<std::pair<int, int>> addedCutPairs;
+        struct AcceptedCutSeg { int u, v, ci; gsPoint2D<T> p, q; };
+        std::vector<AcceptedCutSeg> acceptedSegs;
+        const bool dcelDbg = (std::getenv("GISMO_MERGED_DEBUG") != nullptr);
         for (size_t ci = 0; ci < out.cuts.size(); ++ci) {
             int u = cutNodes[ci].first, v = cutNodes[ci].second;
             if (u < 0 || v < 0 || u == v) continue;
             std::pair<int, int> key(std::min(u, v), std::max(u, v));
             if (addedCutPairs.count(key)) continue;
+            bool crossesExisting = false;
+            for (const auto& ac : acceptedSegs) {
+                if (u == ac.u || u == ac.v || v == ac.u || v == ac.v) continue;
+                if (segProperIntersect(out.nodes[u].pt, out.nodes[v].pt, ac.p, ac.q)) {
+                    if (dcelDbg)
+                        std::cerr << "[MERGED] M3 WARNING skipped crossing cut ci=" << ci << " vs cj=" << ac.ci << "\n";
+                    crossesExisting = true;
+                    break;
+                }
+            }
+            if (crossesExisting) continue;
             addedCutPairs.insert(key);
+            acceptedSegs.push_back({u, v, static_cast<int>(ci), out.nodes[u].pt, out.nodes[v].pt});
             CurveSeg<T> fwd = makeStraightSeg(out.nodes[u].pt, out.nodes[v].pt, degree);
             CurveSeg<T> rev = fwd.reversed();
             int h0 = static_cast<int>(HEs.size());
@@ -2642,18 +2703,71 @@ inline bool sliceNecksAndBalanceParity(
         }
 
         const int nNodes = static_cast<int>(out.nodes.size());
-        struct IncRay { T ang; int heIdx; bool isOutgoing; };
+        struct IncRay { T ang; int heIdx; bool isOutgoing; T relKey; T tieKey; };
         std::vector<std::vector<IncRay>> vInc(nNodes);
         for (int h = 0; h < static_cast<int>(HEs.size()); ++h) {
-            vInc[HEs[h].origin].push_back({HEs[h].outAng, h, true});
+            vInc[HEs[h].origin].push_back({HEs[h].outAng, h, true, T(0), T(0)});
             if (!HEs[h].isCrossCut) {
                 gsPoint2D<T> d1 = evalCurveDeriv(*HEs[h].seg.bsp, T(1));
                 T backAng = std::atan2(-d1.y, -d1.x);
-                vInc[HEs[h].target].push_back({backAng, h, false});
+                vInc[HEs[h].target].push_back({backAng, h, false, T(0), T(0)});
             }
         }
+        const T twoPiDcel = T(2) * T(3.14159265358979323846);
+        auto ccwDiff = [&](T a, T b) -> T {
+            T d = b - a;
+            while (d < T(0)) d += twoPiDcel;
+            while (d >= twoPiDcel) d -= twoPiDcel;
+            return d;
+        };
         for (int v = 0; v < nNodes; ++v) {
-            std::sort(vInc[v].begin(), vInc[v].end(),
+            auto& rays = vInc[v];
+            int idxOut = -1, idxIn = -1;
+            int cntOut = 0, cntIn = 0;
+            for (int ri = 0; ri < static_cast<int>(rays.size()); ++ri) {
+                if (!HEs[rays[ri].heIdx].isCrossCut) {
+                    if (rays[ri].isOutgoing) { idxOut = ri; ++cntOut; }
+                    else                     { idxIn  = ri; ++cntIn; }
+                }
+            }
+            if (cntOut == 1 && cntIn == 1) {
+                T angOut = rays[idxOut].ang;
+                T angBack = rays[idxIn].ang;
+                T sectorRad = ccwDiff(angOut, angBack);
+                if (sectorRad > T(1e-4) && sectorRad < twoPiDcel - T(1e-4)) {
+                    for (int ri = 0; ri < static_cast<int>(rays.size()); ++ri) {
+                        if (ri == idxOut) {
+                            rays[ri].relKey = T(0);
+                            rays[ri].tieKey = T(0);
+                        } else if (ri == idxIn) {
+                            rays[ri].relKey = sectorRad;
+                            rays[ri].tieKey = sectorRad;
+                        } else {
+                            T rel = ccwDiff(angOut, rays[ri].ang);
+                            if (rel <= T(1e-6) || rel >= sectorRad - T(1e-6)) {
+                                T distToOut = std::min(rel, twoPiDcel - rel);
+                                T distToIn  = std::abs(rel - sectorRad);
+                                T clamped = (distToOut <= distToIn) ? T(1e-5) : (sectorRad - T(1e-5));
+                                T unwrapped = (rel > sectorRad && distToOut <= distToIn) ? (rel - twoPiDcel) : rel;
+                                rays[ri].relKey = clamped;
+                                rays[ri].tieKey = unwrapped;
+                                if (dcelDbg)
+                                    std::cerr << "[MERGED] M3 clamped cut ray at v=" << v
+                                              << " (rel=" << rel << " -> " << clamped << ")\n";
+                            } else {
+                                rays[ri].relKey = rel;
+                                rays[ri].tieKey = rel;
+                            }
+                        }
+                    }
+                    std::sort(rays.begin(), rays.end(), [](const IncRay& a, const IncRay& b) {
+                        if (a.relKey != b.relKey) return a.relKey < b.relKey;
+                        return a.tieKey < b.tieKey;
+                    });
+                    continue;
+                }
+            }
+            std::sort(rays.begin(), rays.end(),
                       [](const IncRay& a, const IncRay& b) { return a.ang < b.ang; });
         }
 
@@ -2774,7 +2888,6 @@ inline bool sliceNecksAndBalanceParity(
                         for (size_t k = st; k != en; k = (k + 1) % ns)
                             if (!sides[k].isCrossCut && sides[k].loopIdx >= 0) innerLoopsOut.insert(sides[k].loopIdx);
                     }
-                    break;
                 }
                 seenCut[sides[i].cutId] = i;
             }
@@ -2815,7 +2928,7 @@ inline bool sliceNecksAndBalanceParity(
         return nBad;
     };
 
-    for (int fixPass = 0; fixPass < nLoops + 4; ++fixPass) {
+    for (int fixPass = 0; fixPass < 2 * nLoops + 6; ++fixPass) {
         int badH = -1;
         std::set<int> innerLoops;
         int curBad = detectSlitOrPinchedHole(badH, innerLoops);
@@ -2824,19 +2937,46 @@ inline bool sliceNecksAndBalanceParity(
             std::cerr << "[MERGED] M3 Slit detected in hub=" << badH << " nBad=" << curBad << " nInnerLoops=" << innerLoops.size() << "\n";
 
         const auto& sides = out.hubs[badH].sidesCCW;
-        struct BndCand { int loopIdx; T s; gsPoint2D<T> pt; };
-        std::vector<BndCand> innerCands, outerCands, allHubCands;
+        std::vector<gsPoint2D<T>> badHubPoly;
+        badHubPoly.reserve(sides.size() * 6);
         for (const auto& sd : sides) {
+            if (!sd.seg.bsp) continue;
+            for (int k = 0; k < 6; ++k)
+                badHubPoly.push_back(evalCurvePoint(*sd.seg.bsp, static_cast<T>(k) / T(6)));
+        }
+
+        struct BndCand { int loopIdx; int sideIdx; T s; gsPoint2D<T> pt; };
+        std::vector<BndCand> innerCands, outerCands, allHubCands;
+        std::vector<BndCand> innerVertCands, outerVertCands;
+        for (int si = 0; si < static_cast<int>(sides.size()); ++si) {
+            const auto& sd = sides[si];
             if (sd.isCrossCut || sd.loopIdx < 0) continue;
             const auto& vl = bb.vloops[sd.loopIdx];
             T sp = mergedLoopForwardSpan(vl, sd.sStart, sd.sEnd);
-            for (T frac : {T(0.15), T(0.35), T(0.50), T(0.65), T(0.85)}) {
+            // Vertex candidate at sd.sStart (used in Tier 2 fallback)
+            {
+                T sv = virtualLoopWrapS(vl, sd.sStart);
+                BndCand bv{sd.loopIdx, si, sv, evalVirtualLoopPoint(vl, sv)};
+                if (innerLoops.count(sd.loopIdx)) innerVertCands.push_back(bv);
+                else outerVertCands.push_back(bv);
+            }
+            for (T frac : {T(0.10), T(0.25), T(0.40), T(0.50), T(0.60), T(0.75), T(0.90)}) {
                 T s = virtualLoopWrapS(vl, sd.sStart + frac * sp);
-                BndCand bc{sd.loopIdx, s, evalVirtualLoopPoint(vl, s)};
+                BndCand bc{sd.loopIdx, si, s, evalVirtualLoopPoint(vl, s)};
                 allHubCands.push_back(bc);
                 if (innerLoops.count(sd.loopIdx)) innerCands.push_back(bc);
                 else outerCands.push_back(bc);
             }
+        }
+        // Also collect vertex nodes on badH whose loopIdx >= 0
+        for (int si = 0; si < static_cast<int>(sides.size()); ++si) {
+            int un = sides[si].uNode;
+            if (un < 0 || un >= static_cast<int>(out.nodes.size())) continue;
+            const auto& nd = out.nodes[un];
+            if (nd.loopIdx < 0) continue;
+            BndCand bv{nd.loopIdx, si, nd.arcS, nd.pt};
+            if (innerLoops.count(nd.loopIdx)) innerVertCands.push_back(bv);
+            else outerVertCands.push_back(bv);
         }
         if (outerCands.empty()) {
             for (int l = 0; l < nLoops; ++l) {
@@ -2844,7 +2984,7 @@ inline bool sliceNecksAndBalanceParity(
                 const auto& vl = bb.vloops[l];
                 for (int k = 0; k < 24; ++k) {
                     T s = (vl.totalArcLen * static_cast<T>(k)) / T(24);
-                    outerCands.push_back({l, s, evalVirtualLoopPoint(vl, s)});
+                    outerCands.push_back({l, -1, s, evalVirtualLoopPoint(vl, s)});
                 }
             }
         }
@@ -2855,25 +2995,55 @@ inline bool sliceNecksAndBalanceParity(
 
         bool fixedOne = false;
         const T relaxTol = std::max(T(1e-5), T(0.002) * bb.domDiag);
-        for (T minDeg : {T(12.0), T(6.0), T(2.5)}) {
-            struct PairCut { T dist; BndCand a, b; };
-            std::map<std::pair<int, int>, PairCut> bestPerPair;
-            for (const auto& ca : innerCands) {
-                for (const auto& cb : outerCands) {
-                    if (ca.loopIdx == cb.loopIdx) continue;
-                    std::pair<int, int> lkey(std::min(ca.loopIdx, cb.loopIdx), std::max(ca.loopIdx, cb.loopIdx));
+        const T tightTol = std::max(T(1e-5), T(1e-4) * bb.domDiag);
+        const T dedupTol = T(0.03) * bb.domDiag;
+        const int nSidesH = static_cast<int>(sides.size());
+        auto tryCutCandidates = [&](const std::vector<BndCand>& setA, const std::vector<BndCand>& setB,
+                                    bool allowSameLoop, T minDeg, T useTol, bool strictPolyFilter) -> bool {
+            struct PairCut { bool inBad; T dist; BndCand a, b; };
+            std::vector<PairCut> allValid;
+            for (const auto& ca : setA) {
+                for (const auto& cb : setB) {
+                    if (!allowSameLoop) {
+                        if (ca.loopIdx == cb.loopIdx) continue;
+                    } else {
+                        if (ca.loopIdx != 0) continue; // Same-loop chords ONLY on outer loop 0!
+                        if (ca.loopIdx != cb.loopIdx) continue;
+                        if (ca.sideIdx < 0 || cb.sideIdx < 0) continue;
+                        int ds = std::abs(ca.sideIdx - cb.sideIdx);
+                        if (ds <= 1 || ds >= nSidesH - 1) continue;
+                    }
                     T d = ca.pt.dist(cb.pt);
-                    auto itP = bestPerPair.find(lkey);
-                    if (d <= relaxTol || (itP != bestPerPair.end() && d >= itP->second.dist)) continue;
-                    if (!isCrossCutClear(ca.pt, cb.pt, densePolys, out.cuts, relaxTol)) continue;
+                    if (d <= useTol) continue;
+                    gsPoint2D<T> mid(T(0.5) * (ca.pt.x + cb.pt.x), T(0.5) * (ca.pt.y + cb.pt.y));
+                    bool inBad = badHubPoly.empty() || pointInPolyStrict(mid, badHubPoly, T(1e-6));
+                    if (strictPolyFilter && !inBad) continue;
+                    if (!isCrossCutClear(ca.pt, cb.pt, densePolys, out.cuts, useTol)) continue;
                     if (!isCrossCutTangentClear(bb.vloops, ca.loopIdx, ca.s, cb.loopIdx, cb.s, minDeg)) continue;
-                    bestPerPair[lkey] = {d, ca, cb};
+                    allValid.push_back({inBad, d, ca, cb});
                 }
             }
+            std::sort(allValid.begin(), allValid.end(), [](const PairCut& x, const PairCut& y) {
+                if (x.inBad != y.inBad) return x.inBad > y.inBad;
+                return x.dist < y.dist;
+            });
             std::vector<PairCut> tried;
-            tried.reserve(bestPerPair.size());
-            for (const auto& kv : bestPerPair) tried.push_back(kv.second);
-            std::sort(tried.begin(), tried.end(), [](const PairCut& x, const PairCut& y) { return x.dist < y.dist; });
+            std::map<std::pair<int, int>, std::vector<PairCut>> keptPerPair;
+            for (const auto& pc : allValid) {
+                if (tried.size() >= 48) break;
+                std::pair<int, int> lkey(std::min(pc.a.loopIdx, pc.b.loopIdx), std::max(pc.a.loopIdx, pc.b.loopIdx));
+                auto& kp = keptPerPair[lkey];
+                if (kp.size() >= 8) continue;
+                bool dup = false;
+                for (const auto& ex : kp) {
+                    T d1 = pc.a.pt.dist(ex.a.pt) + pc.b.pt.dist(ex.b.pt);
+                    T d2 = pc.a.pt.dist(ex.b.pt) + pc.b.pt.dist(ex.a.pt);
+                    if (std::min(d1, d2) < dedupTol) { dup = true; break; }
+                }
+                if (dup) continue;
+                kp.push_back(pc);
+                tried.push_back(pc);
+            }
             for (const auto& pc : tried) {
                 CrossCut<T> cc;
                 cc.id = static_cast<int>(out.cuts.size());
@@ -2884,17 +3054,62 @@ inline bool sliceNecksAndBalanceParity(
                 cc.costJ = T(0);
                 out.cuts.push_back(cc);
                 int chkH = -1; std::set<int> chkL;
-                if (buildDCELAndTraceHubs() && detectSlitOrPinchedHole(chkH, chkL) < curBad) {
-                    fixedOne = true;
-                    break;
-                } else {
-                    out.cuts.pop_back();
-                    buildDCELAndTraceHubs();
+                if (buildDCELAndTraceHubs()) {
+                    int newBad = detectSlitOrPinchedHole(chkH, chkL);
+                    bool improved = (newBad < curBad) ||
+                                    (newBad == curBad && !chkL.empty() && chkL.size() < innerLoops.size());
+                    if (improved) return true;
                 }
+                out.cuts.pop_back();
+                buildDCELAndTraceHubs();
             }
-            if (fixedOne) break;
+            return false;
+        };
+
+        // Tier 1: interior-of-edge samples, strict midpoint inside badHubPoly
+        for (T minDeg : {T(12.0), T(6.0), T(2.5), T(0.5)}) {
+            if (tryCutCandidates(innerCands, outerCands, false, minDeg, relaxTol, true)) { fixedOne = true; break; }
+        }
+        // Tier 2: include vertex candidates (sStart / uNode), relaxed tolerance & prioritize (not hard-reject) badHubPoly
+        if (!fixedOne) {
+            std::vector<BndCand> innerAll = innerCands;
+            innerAll.insert(innerAll.end(), innerVertCands.begin(), innerVertCands.end());
+            std::vector<BndCand> outerAll = outerCands;
+            outerAll.insert(outerAll.end(), outerVertCands.begin(), outerVertCands.end());
+            for (T minDeg : {T(6.0), T(1.0), T(0.05)}) {
+                if (tryCutCandidates(innerAll, outerAll, false, minDeg, tightTol, false)) { fixedOne = true; break; }
+            }
+        }
+        // Tier 3: same-loop chord ONLY on outer loop 0
+        if (!fixedOne) {
+            for (T minDeg : {T(12.0), T(6.0), T(2.5), T(0.5)}) {
+                if (tryCutCandidates(allHubCands, allHubCands, true, minDeg, relaxTol, true)) { fixedOne = true; break; }
+            }
         }
         if (!fixedOne) break;
+    }
+    if (std::getenv("GISMO_MERGED_DEBUG") != nullptr) {
+        int chkH = -1; std::set<int> chkL;
+        int remBad = detectSlitOrPinchedHole(chkH, chkL);
+        if (remBad > 0) {
+            std::cerr << "[MERGED] M3 post-slit nBad=" << remBad << " badH=" << chkH << " innerL={";
+            for (int l : chkL) std::cerr << l << ",";
+            std::cerr << "} sides=[";
+            if (chkH >= 0 && chkH < static_cast<int>(out.hubs.size())) {
+                for (const auto& sd : out.hubs[chkH].sidesCCW) {
+                    if (sd.isCrossCut) {
+                        int cid = sd.cutId;
+                        if (cid >= 0 && cid < static_cast<int>(out.cuts.size()))
+                            std::cerr << "C" << cid << "(" << out.cuts[cid].loopA << "-" << out.cuts[cid].loopB << ") ";
+                        else
+                            std::cerr << "C" << cid << " ";
+                    } else {
+                        std::cerr << "L" << sd.loopIdx << " ";
+                    }
+                }
+            }
+            std::cerr << "]\n";
+        }
     }
 
     // Stage 1B: Absorb redundant B=2 boundary blisters and B=3 triangular pockets/junctions into their neighbor hub
@@ -4369,6 +4584,10 @@ inline bool quadrangulateByTriangulationBlossomShift(
             }
             T diag = std::max(T(1e-6), std::hypot(maxX - minX, maxY - minY));
             T minSp = T(0.065) * diag;
+            gsPoint2D<T> poleC; T rPoleC = T(0);
+            bool hasPoleC = mergedFindDeepInteriorPoint(hubPoly, densePolys, poleC, rPoleC);
+            if (hasPoleC && rPoleC > T(0))
+                minSp = std::min(minSp, std::max(T(0.008) * diag, T(0.45) * rPoleC));
 
             std::vector<gsPoint2D<T>> pts = bndPts;
             auto tryAddSteiner = [&](const gsPoint2D<T>& q) {
@@ -4378,14 +4597,30 @@ inline bool quadrangulateByTriangulationBlossomShift(
                     if (ex.dist(q) < minSp) return;
                 pts.push_back(q);
             };
-            gsPoint2D<T> poleC; T rPoleC = T(0);
-            if (mergedFindDeepInteriorPoint(hubPoly, densePolys, poleC, rPoleC))
+            if (hasPoleC)
                 tryAddSteiner(poleC);
             for (int gy = 1; gy <= 7; ++gy) {
                 for (int gx = 1; gx <= 7; ++gx) {
                     gsPoint2D<T> q(minX + (maxX - minX) * static_cast<T>(gx) / T(8),
                                    minY + (maxY - minY) * static_cast<T>(gy) / T(8));
                     tryAddSteiner(q);
+                }
+            }
+            if (pts.size() < static_cast<size_t>(N + 4)) {
+                for (int gy = 1; gy <= 11; ++gy) {
+                    for (int gx = 1; gx <= 11; ++gx) {
+                        gsPoint2D<T> q(minX + (maxX - minX) * static_cast<T>(gx) / T(12),
+                                       minY + (maxY - minY) * static_cast<T>(gy) / T(12));
+                        tryAddSteiner(q);
+                    }
+                }
+                for (int i = 0; i < N; ++i) {
+                    for (int j = i + 2; j < N; ++j) {
+                        if (i == 0 && j == N - 1) continue;
+                        gsPoint2D<T> mid(T(0.5) * (bndPts[i].x + bndPts[j].x),
+                                         T(0.5) * (bndPts[i].y + bndPts[j].y));
+                        tryAddSteiner(mid);
+                    }
                 }
             }
 
@@ -4467,22 +4702,25 @@ inline bool quadrangulateByTriangulationBlossomShift(
                 while (polyIdx.size() > 3 && guard++ < 500) {
                     int m = static_cast<int>(polyIdx.size());
                     bool clipped = false;
-                    for (int k = 0; k < m; ++k) {
-                        int ia = polyIdx[(k + m - 1) % m], ib = polyIdx[k], ic = polyIdx[(k + 1) % m];
-                        if (cross2(pts[ia], pts[ib], pts[ic]) <= T(1e-12)) continue;
-                        bool anyIn = false;
-                        for (int j = 0; j < m; ++j) {
-                            int id = polyIdx[j];
-                            if (id == ia || id == ib || id == ic) continue;
-                            if (cross2(pts[ia], pts[ib], pts[id]) >= -T(1e-10) &&
-                                cross2(pts[ib], pts[ic], pts[id]) >= -T(1e-10) &&
-                                cross2(pts[ic], pts[ia], pts[id]) >= -T(1e-10)) { anyIn = true; break; }
+                    for (int passTol = 0; passTol < 2 && !clipped; ++passTol) {
+                        const T minA2 = (passTol == 0) ? T(1e-12) : -T(1e-11);
+                        for (int k = 0; k < m; ++k) {
+                            int ia = polyIdx[(k + m - 1) % m], ib = polyIdx[k], ic = polyIdx[(k + 1) % m];
+                            if (cross2(pts[ia], pts[ib], pts[ic]) <= minA2) continue;
+                            bool anyIn = false;
+                            for (int j = 0; j < m; ++j) {
+                                int id = polyIdx[j];
+                                if (id == ia || id == ib || id == ic) continue;
+                                if (cross2(pts[ia], pts[ib], pts[id]) >= -T(1e-10) &&
+                                    cross2(pts[ib], pts[ic], pts[id]) >= -T(1e-10) &&
+                                    cross2(pts[ic], pts[ia], pts[id]) >= -T(1e-10)) { anyIn = true; break; }
+                            }
+                            if (anyIn) continue;
+                            dst.push_back({{ia, ib, ic}});
+                            polyIdx.erase(polyIdx.begin() + k);
+                            clipped = true;
+                            break;
                         }
-                        if (anyIn) continue;
-                        dst.push_back({{ia, ib, ic}});
-                        polyIdx.erase(polyIdx.begin() + k);
-                        clipped = true;
-                        break;
                     }
                     if (!clipped) return false;
                 }
@@ -4888,7 +5126,82 @@ inline bool quadrangulateByTriangulationBlossomShift(
                     if (dist[t] < bestD) { bestD = dist[t]; bestSrc = s; bestDst = t; bestPrev = prevT; }
                 }
             }
-            if (bestSrc < 0 || bestDst < 0 || bestD >= 999 || bestD < 2) break;
+            if (bestSrc < 0 || bestDst < 0 || bestD >= 999 || bestD < 2) {
+                // Fallback: BFS on pure topological dual graph (ignores geometric edge filtering)
+                std::vector<std::vector<int>> topoAdj(mT);
+                for (int i = 0; i < mT; ++i) {
+                    for (int ka = 0; ka < 3; ++ka) {
+                        int a = curTris[i].v[ka], b = curTris[i].v[(ka + 1) % 3];
+                        if (isBndEdge(a, b)) continue;
+                        for (int j = i + 1; j < mT; ++j) {
+                            for (int kb = 0; kb < 3; ++kb) {
+                                int u = curTris[j].v[kb], v = curTris[j].v[(kb + 1) % 3];
+                                if (u == b && v == a) {
+                                    int c = curTris[i].v[(ka + 2) % 3];
+                                    int d = curTris[j].v[(kb + 2) % 3];
+                                    if (c != d) {
+                                        topoAdj[i].push_back(j);
+                                        topoAdj[j].push_back(i);
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                bestSrc = -1; bestDst = -1; bestD = 999; bestPrev.clear();
+                for (size_t ui = 0; ui < unmatched.size(); ++ui) {
+                    int s = unmatched[ui];
+                    std::vector<int> prevT(mT, -1), dist(mT, 999);
+                    std::queue<int> q;
+                    q.push(s); dist[s] = 0;
+                    while (!q.empty()) {
+                        int u = q.front(); q.pop();
+                        for (int nb : topoAdj[u]) {
+                            if (dist[nb] > dist[u] + 1) { dist[nb] = dist[u] + 1; prevT[nb] = u; q.push(nb); }
+                        }
+                    }
+                    for (size_t uj = ui + 1; uj < unmatched.size(); ++uj) {
+                        int t = unmatched[uj];
+                        if (dist[t] < bestD) { bestD = dist[t]; bestSrc = s; bestDst = t; bestPrev = prevT; }
+                    }
+                }
+                if (bestSrc < 0 || bestDst < 0 || bestD >= 999 || bestD < 2) break;
+                int p1Pick = -1;
+                int curW = bestPrev[bestDst];
+                while (curW >= 0 && curW != bestSrc) {
+                    const auto& A_ = curPts[curTris[curW].v[0]];
+                    const auto& B_ = curPts[curTris[curW].v[1]];
+                    const auto& C_ = curPts[curTris[curW].v[2]];
+                    if (cross2(A_, B_, C_) > T(1e-12)) p1Pick = curW;
+                    curW = bestPrev[curW];
+                }
+                if (p1Pick < 0) {
+                    T bestArea = -T(1);
+                    for (int ti : {bestSrc, bestDst}) {
+                        T ar = cross2(curPts[curTris[ti].v[0]], curPts[curTris[ti].v[1]], curPts[curTris[ti].v[2]]);
+                        if (ar > bestArea) { bestArea = ar; p1Pick = ti; }
+                        for (int nb : topoAdj[ti]) {
+                            T an = cross2(curPts[curTris[nb].v[0]], curPts[curTris[nb].v[1]], curPts[curTris[nb].v[2]]);
+                            if (an > bestArea) { bestArea = an; p1Pick = nb; }
+                        }
+                    }
+                }
+                if (p1Pick < 0 || p1Pick >= mT) break;
+                const auto& A2 = curPts[curTris[p1Pick].v[0]];
+                const auto& B2 = curPts[curTris[p1Pick].v[1]];
+                const auto& C2 = curPts[curTris[p1Pick].v[2]];
+                if (cross2(A2, B2, C2) <= T(1e-14)) break;
+                gsPoint2D<T> G((A2.x + B2.x + C2.x) / T(3), (A2.y + B2.y + C2.y) / T(3));
+                int vG = static_cast<int>(curPts.size());
+                curPts.push_back(G);
+                LTri oldT = curTris[p1Pick];
+                curTris[p1Pick] = {{oldT.v[0], oldT.v[1], vG}};
+                curTris.push_back({{oldT.v[1], oldT.v[2], vG}});
+                curTris.push_back({{oldT.v[2], oldT.v[0], vG}});
+                okMatch = solveBlossom(curTris, qvListOut, unmatched);
+                continue;
+            }
             int cur = bestDst;
             while (bestPrev[cur] >= 0 && bestPrev[cur] != bestSrc) cur = bestPrev[cur];
             int p1 = cur;
@@ -4910,17 +5223,198 @@ inline bool quadrangulateByTriangulationBlossomShift(
     };
 
     std::vector<std::array<int, 4>> qvList;
+    std::vector<LTri> savedCdtTris;
+    std::vector<gsPoint2D<T>> savedCdtPts;
+    bool hasSavedCdt = false;
     bool okMatch = runBlossomMatchingPipeline(tris, allPts, qvList);
     if (!okMatch) {
         // Retry seamlessly on a fresh Constrained Delaunay triangulation of hubPoly!
         std::vector<LTri> cdtTris;
         std::vector<gsPoint2D<T>> savedPts = allPts;
         if (tryConstrainedInteriorCDT(cdtTris)) {
+            savedCdtTris = cdtTris;
+            savedCdtPts = allPts;
+            hasSavedCdt = true;
             if (runBlossomMatchingPipeline(cdtTris, allPts, qvList)) {
                 tris = std::move(cdtTris);
                 okMatch = true;
             } else {
                 allPts = std::move(savedPts);
+            }
+        }
+    }
+
+    // Guaranteed Topological Matching Finisher (Ramaswami-Ramos-Toussaint dual-tree claw-destroyer):
+    // Runs only if geometric Blossom failed on both primary and CDT triangulations.
+    if (!okMatch) {
+        std::vector<LTri> workTris;
+        std::vector<gsPoint2D<T>> workPts;
+        if (hasSavedCdt && !savedCdtTris.empty() && (savedCdtTris.size() % 2) == 0) {
+            workTris = savedCdtTris;
+            workPts = savedCdtPts;
+        } else if (!tris.empty() && (tris.size() % 2) == 0) {
+            workTris = tris;
+            workPts = allPts;
+        }
+        if (!workTris.empty()) {
+            struct TEdge { int t0, t1, a, b, c, d, tier; T cost; };
+            auto buildTopoEdges = [&](const std::vector<LTri>& tList, const std::vector<gsPoint2D<T>>& ptsRef,
+                                      std::vector<TEdge>& outE) {
+                outE.clear();
+                const int mT = static_cast<int>(tList.size());
+                for (int i = 0; i < mT; ++i) {
+                    for (int ka = 0; ka < 3; ++ka) {
+                        int a = tList[i].v[ka], b = tList[i].v[(ka + 1) % 3], c = tList[i].v[(ka + 2) % 3];
+                        if (isBndEdge(a, b)) continue;
+                        for (int j = i + 1; j < mT; ++j) {
+                            for (int kb = 0; kb < 3; ++kb) {
+                                int u = tList[j].v[kb], v = tList[j].v[(kb + 1) % 3];
+                                if (u == b && v == a) {
+                                    int d = tList[j].v[(kb + 2) % 3];
+                                    if (c == d) break;
+                                    T a1 = cross2(ptsRef[a], ptsRef[b], ptsRef[c]);
+                                    T a2 = cross2(ptsRef[b], ptsRef[a], ptsRef[d]);
+                                    gsPoint2D<T> q[4] = {ptsRef[c], ptsRef[a], ptsRef[d], ptsRef[b]};
+                                    bool validGeom = (a1 > T(1e-14) && a2 > T(1e-14) &&
+                                                      !segProperIntersect(q[0], q[1], q[2], q[3]) &&
+                                                      !segProperIntersect(q[1], q[2], q[3], q[0]));
+                                    bool conv = validGeom && isStrictlyConvexQuad(q);
+                                    int tier = conv ? 0 : (validGeom ? 1 : 2);
+                                    T cost = (tier == 0) ? T(0) : ((tier == 1) ? T(50) : T(5000));
+                                    if (validGeom) {
+                                        for (int k = 0; k < 4; ++k) {
+                                            gsPoint2D<T> du(q[(k + 1) % 4].x - q[k].x, q[(k + 1) % 4].y - q[k].y);
+                                            gsPoint2D<T> dv(q[(k + 3) % 4].x - q[k].x, q[(k + 3) % 4].y - q[k].y);
+                                            T dev = std::abs(mergedCcwAngleDeg(du, dv) - T(90.0)) / T(45.0);
+                                            cost += dev * dev;
+                                        }
+                                    }
+                                    outE.push_back({i, j, a, b, c, d, tier, cost});
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                std::sort(outE.begin(), outE.end(), [](const TEdge& x, const TEdge& y) { return x.cost < y.cost; });
+            };
+            auto solveTopoBlossom = [&](const std::vector<LTri>& tList, const std::vector<gsPoint2D<T>>& ptsRef,
+                                        std::vector<std::array<int, 4>>& qvOut, std::vector<int>& unmOut) -> bool {
+                const int mT = static_cast<int>(tList.size());
+                std::vector<TEdge> tEdges;
+                buildTopoEdges(tList, ptsRef, tEdges);
+                std::vector<int> partner(mT, -1), matchedPair(mT, -1);
+                auto alwaysOk = [](const std::vector<int>&, const std::vector<int>&) { return true; };
+                for (int ph = 0; ph < 3; ++ph) {
+                    std::vector<std::vector<std::pair<int, int>>> adj(mT);
+                    for (int ei = 0; ei < static_cast<int>(tEdges.size()); ++ei) {
+                        if (tEdges[ei].tier > ph) continue;
+                        adj[tEdges[ei].t0].push_back({tEdges[ei].t1, ei});
+                        adj[tEdges[ei].t1].push_back({tEdges[ei].t0, ei});
+                    }
+                    for (int ei = 0; ei < static_cast<int>(tEdges.size()); ++ei) {
+                        if (tEdges[ei].tier > ph) continue;
+                        int u = tEdges[ei].t0, v = tEdges[ei].t1;
+                        if (partner[u] < 0 && partner[v] < 0) {
+                            partner[u] = v; partner[v] = u;
+                            matchedPair[u] = ei; matchedPair[v] = ei;
+                        }
+                    }
+                    for (int r = 0; r < mT; ++r) {
+                        if (partner[r] < 0)
+                            augmentBlossomMatchingFrom(r, mT, adj, partner, matchedPair, alwaysOk);
+                    }
+                }
+                unmOut.clear();
+                for (int i = 0; i < mT; ++i)
+                    if (partner[i] < 0) unmOut.push_back(i);
+                if (!unmOut.empty()) return false;
+                qvOut.clear();
+                for (int i = 0; i < mT; ++i) {
+                    if (partner[i] > i) {
+                        const auto& de = tEdges[matchedPair[i]];
+                        if (de.c == de.a || de.a == de.d || de.d == de.b || de.b == de.c || de.c == de.d || de.a == de.b)
+                            return false;
+                        T qa2 = cross2(ptsRef[de.c], ptsRef[de.a], ptsRef[de.d])
+                              + cross2(ptsRef[de.c], ptsRef[de.d], ptsRef[de.b]);
+                        if (qa2 >= T(0)) qvOut.push_back({de.c, de.a, de.d, de.b});
+                        else             qvOut.push_back({de.b, de.d, de.a, de.c});
+                    }
+                }
+                return (static_cast<int>(qvOut.size()) == mT / 2);
+            };
+
+            std::vector<int> unmT;
+            bool okT = solveTopoBlossom(workTris, workPts, qvList, unmT);
+            for (int sp = 0; !okT && unmT.size() >= 2 && sp < 32; ++sp) {
+                const int mT = static_cast<int>(workTris.size());
+                std::vector<TEdge> tEdges;
+                buildTopoEdges(workTris, workPts, tEdges);
+                std::vector<std::vector<int>> tAdj(mT);
+                for (const auto& de : tEdges) {
+                    tAdj[de.t0].push_back(de.t1);
+                    tAdj[de.t1].push_back(de.t0);
+                }
+                int bestSrc = -1, bestDst = -1, bestD = 999;
+                std::vector<int> bestPrev;
+                for (size_t ui = 0; ui < unmT.size(); ++ui) {
+                    int s = unmT[ui];
+                    std::vector<int> prevT(mT, -1), dist(mT, 999);
+                    std::queue<int> q;
+                    q.push(s); dist[s] = 0;
+                    while (!q.empty()) {
+                        int u = q.front(); q.pop();
+                        for (int nb : tAdj[u]) {
+                            if (dist[nb] > dist[u] + 1) { dist[nb] = dist[u] + 1; prevT[nb] = u; q.push(nb); }
+                        }
+                    }
+                    for (size_t uj = ui + 1; uj < unmT.size(); ++uj) {
+                        int t = unmT[uj];
+                        if (dist[t] < bestD) { bestD = dist[t]; bestSrc = s; bestDst = t; bestPrev = prevT; }
+                    }
+                }
+                if (bestSrc < 0 || bestDst < 0 || bestD >= 999) break;
+                int p1 = -1;
+                if (bestD >= 2) {
+                    int curW = bestPrev[bestDst];
+                    while (curW >= 0 && curW != bestSrc) {
+                        T ar = cross2(workPts[workTris[curW].v[0]], workPts[workTris[curW].v[1]], workPts[workTris[curW].v[2]]);
+                        if (ar > T(1e-12)) p1 = curW;
+                        curW = bestPrev[curW];
+                    }
+                    if (p1 < 0) {
+                        curW = bestPrev[bestDst];
+                        if (curW >= 0 && curW != bestSrc) p1 = curW;
+                    }
+                }
+                if (p1 < 0) {
+                    T bestArea = -T(1);
+                    for (int ti : {bestSrc, bestDst}) {
+                        T ar = cross2(workPts[workTris[ti].v[0]], workPts[workTris[ti].v[1]], workPts[workTris[ti].v[2]]);
+                        if (ar > bestArea) { bestArea = ar; p1 = ti; }
+                        for (int nb : tAdj[ti]) {
+                            T an = cross2(workPts[workTris[nb].v[0]], workPts[workTris[nb].v[1]], workPts[workTris[nb].v[2]]);
+                            if (an > bestArea) { bestArea = an; p1 = nb; }
+                        }
+                    }
+                }
+                if (p1 < 0 || p1 >= mT) break;
+                const auto& A2 = workPts[workTris[p1].v[0]];
+                const auto& B2 = workPts[workTris[p1].v[1]];
+                const auto& C2 = workPts[workTris[p1].v[2]];
+                gsPoint2D<T> G((A2.x + B2.x + C2.x) / T(3), (A2.y + B2.y + C2.y) / T(3));
+                int vG = static_cast<int>(workPts.size());
+                workPts.push_back(G);
+                LTri oldT = workTris[p1];
+                workTris[p1] = {{oldT.v[0], oldT.v[1], vG}};
+                workTris.push_back({{oldT.v[1], oldT.v[2], vG}});
+                workTris.push_back({{oldT.v[2], oldT.v[0], vG}});
+                okT = solveTopoBlossom(workTris, workPts, qvList, unmT);
+            }
+            if (okT) {
+                tris = std::move(workTris);
+                allPts = std::move(workPts);
+                okMatch = true;
             }
         }
     }
@@ -5591,6 +6085,26 @@ inline bool pairJunctionHubsExact(
             }
             emitQuadFace(gv, rq, isB);
         }
+    }
+
+    if (std::getenv("GISMO_MERGED_DEBUG") != nullptr) {
+        std::map<std::pair<int, int>, int> edgeInc;
+        int degF = 0;
+        for (const auto& f : outGraph.faces) {
+            if (f.v[0] == f.v[1] || f.v[1] == f.v[2] || f.v[2] == f.v[3] || f.v[3] == f.v[0] ||
+                f.v[0] == f.v[2] || f.v[1] == f.v[3])
+                ++degF;
+            for (int k = 0; k < 4; ++k) {
+                int lo = std::min(f.v[k], f.v[(k + 1) % 4]);
+                int hi = std::max(f.v[k], f.v[(k + 1) % 4]);
+                edgeInc[{lo, hi}]++;
+            }
+        }
+        int nonManE = 0;
+        for (const auto& kv : edgeInc)
+            if (kv.second > 2) ++nonManE;
+        if (nonManE > 0 || degF > 0)
+            std::cerr << "[MERGED] M4 audit nonManE=" << nonManE << " degF=" << degF << "\n";
     }
 
     return !outGraph.faces.empty();
