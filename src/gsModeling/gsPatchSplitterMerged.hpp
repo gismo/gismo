@@ -2128,7 +2128,8 @@ inline bool sliceNecksAndBalanceParity(
     const MedialBackbone<T>& bb,
     const GuidedCrossField<T>& gcf,
     int degree,
-    SlicedDecomposition<T>& out)
+    SlicedDecomposition<T>& out,
+    bool strictCutSnap = true)
 {
     out = SlicedDecomposition<T>();
     const int nLoops = static_cast<int>(bb.vloops.size());
@@ -2161,18 +2162,61 @@ inline bool sliceNecksAndBalanceParity(
     };
 
     // Helper: locally refine a candidate cross-cut (loopA, sA) <-> (loopB, sB) minimizing J(gamma)
+    auto isOnReflexCorner = [&](int lIdx, T s) -> bool {
+        const auto& vl = bb.vloops[lIdx];
+        T ws = virtualLoopWrapS(vl, s);
+        for (const auto& c : vl.corners) {
+            if (c.targetPatchValence < 2 || c.interiorAngleDeg < T(195.0)) continue;
+            T d = std::abs(ws - c.arcS);
+            d = std::min(d, vl.totalArcLen - d);
+            if (d <= T(1e-4)) return true;
+        }
+        return false;
+    };
+    auto inSmoothCutDeadZone = [&](int lIdx, T s) -> bool {
+        const auto& vl = bb.vloops[lIdx];
+        T ws = virtualLoopWrapS(vl, s);
+        for (const auto& c : vl.corners) {
+            T d = std::abs(ws - c.arcS);
+            d = std::min(d, vl.totalArcLen - d);
+            if (d <= T(1e-4)) return false; // pinned corners are always allowed
+        }
+        T stubGap = std::min(T(0.03) * vl.totalArcLen, T(0.025) * bb.domDiag);
+        for (const auto& ec : out.cuts) {
+            if (ec.loopA == lIdx) {
+                T d = std::abs(ws - ec.arcSA);
+                d = std::min(d, vl.totalArcLen - d);
+                if (d > T(1e-4) && d < stubGap) return true;
+            }
+            if (ec.loopB == lIdx) {
+                T d = std::abs(ws - ec.arcSB);
+                d = std::min(d, vl.totalArcLen - d);
+                if (d > T(1e-4) && d < stubGap) return true;
+            }
+        }
+        return false;
+    };
     auto optimizeCutLocally = [&](int lA, T& sA, int lB, T& sB, T rMAT, T minTanDeg) -> T {
         sA = snapToPinnedCorner(lA, sA, rMAT);
         sB = snapToPinnedCorner(lB, sB, rMAT);
+        const bool pinA = strictCutSnap && isOnReflexCorner(lA, sA);
+        const bool pinB = strictCutSnap && isOnReflexCorner(lB, sB);
         T bestCost = evalCrossCutCostJ(bb, gcf, lA, sA, lB, sB, rMAT, triHint);
         T step = std::min(T(0.28) * rMAT, T(0.04) * bb.domDiag);
         for (int iter = 0; iter < 3; ++iter) {
             bool moved = false;
             for (T dsA : {-step, T(0), step}) {
+                if (pinA && dsA != T(0)) continue;
                 for (T dsB : {-step, T(0), step}) {
+                    if (pinB && dsB != T(0)) continue;
                     if (dsA == T(0) && dsB == T(0)) continue;
                     T cA = virtualLoopWrapS(bb.vloops[lA], sA + dsA);
                     T cB = virtualLoopWrapS(bb.vloops[lB], sB + dsB);
+                    if (strictCutSnap) {
+                        cA = snapToPinnedCorner(lA, cA, rMAT);
+                        cB = snapToPinnedCorner(lB, cB, rMAT);
+                        if (inSmoothCutDeadZone(lA, cA) || inSmoothCutDeadZone(lB, cB)) continue;
+                    }
                     gsPoint2D<T> pA = evalVirtualLoopPoint(bb.vloops[lA], cA);
                     gsPoint2D<T> pB = evalVirtualLoopPoint(bb.vloops[lB], cB);
                     if (!isCrossCutClear(pA, pB, densePolys, out.cuts, minEndTol)) continue;
@@ -2185,6 +2229,24 @@ inline bool sliceNecksAndBalanceParity(
             }
             if (!moved) break;
             step *= T(0.5);
+        }
+        if (strictCutSnap) {
+            T snapA = snapToPinnedCorner(lA, sA, rMAT);
+            if (snapA != sA) {
+                gsPoint2D<T> pA = evalVirtualLoopPoint(bb.vloops[lA], snapA);
+                gsPoint2D<T> pB = evalVirtualLoopPoint(bb.vloops[lB], sB);
+                if (isCrossCutClear(pA, pB, densePolys, out.cuts, minEndTol) &&
+                    isCrossCutTangentClear(bb.vloops, lA, snapA, lB, sB, minTanDeg))
+                    sA = snapA;
+            }
+            T snapB = snapToPinnedCorner(lB, sB, rMAT);
+            if (snapB != sB) {
+                gsPoint2D<T> pA = evalVirtualLoopPoint(bb.vloops[lA], sA);
+                gsPoint2D<T> pB = evalVirtualLoopPoint(bb.vloops[lB], snapB);
+                if (isCrossCutClear(pA, pB, densePolys, out.cuts, minEndTol) &&
+                    isCrossCutTangentClear(bb.vloops, lA, sA, lB, snapB, minTanDeg))
+                    sB = snapB;
+            }
         }
         return bestCost;
     };
@@ -6368,7 +6430,8 @@ inline bool buildFieldGuidedMedialMultiPatch(
     T targetHFrac = T(1.0) / T(24.0),
     T thetaPruneDeg = T(45.0),
     T junctionMergeRatio = T(0.32),
-    T alphaMAT = T(2.5))
+    T alphaMAT = T(2.5),
+    bool strictCutSnap = true)
 {
     const bool dbg = (std::getenv("GISMO_MERGED_DEBUG") != nullptr);
     outMp.clear();
@@ -6696,7 +6759,7 @@ inline bool buildFieldGuidedMedialMultiPatch(
 
     // Module 3: Optimal Neck Slicing & 1-Layer Parity Balancing
     SlicedDecomposition<T> sliced;
-    if (!sliceNecksAndBalanceParity(bb, gcf, degree, sliced)) {
+    if (!sliceNecksAndBalanceParity(bb, gcf, degree, sliced, strictCutSnap)) {
         if (dbg) std::cerr << "[MERGED] Module 3 (sliceNecksAndBalanceParity) failed.\n";
         return false;
     }
@@ -7796,6 +7859,479 @@ inline int pruneParasiticORings(
     }
 
     return totalPruned;
+}
+
+// ============================================================================
+// Stage 4B: Post-Split Micro-Stub Sliver Absorption & Widening (C1a / C1b)
+// ============================================================================
+template <class T>
+inline int eliminateMicroStubSlivers(
+    const gsPlanarDomain<T>& dom,
+    gsMultiPatch<T>& mp,
+    int degree,
+    T effMinAng,
+    T effMaxAng,
+    bool dbg = false)
+{
+    if (mp.nPatches() < 3 || mp.nPatches() > 140) return 0;
+
+    auto boxToCcw = [](int bIdx) -> int {
+        if (bIdx == 3) return 0; // south
+        if (bIdx == 2) return 1; // east
+        if (bIdx == 4) return 2; // north
+        return 3;                // west
+    };
+
+    auto extractPatchCcwSides = [&](const gsGeometry<T>& patch, std::array<CurveSeg<T>, 4>& outSegs) -> bool {
+        typename gsGeometry<T>::uPtr sS = patch.boundary(boundary::south);
+        typename gsGeometry<T>::uPtr sE = patch.boundary(boundary::east);
+        typename gsGeometry<T>::uPtr sN = patch.boundary(boundary::north);
+        typename gsGeometry<T>::uPtr sW = patch.boundary(boundary::west);
+        auto* bS = dynamic_cast<gsBSpline<T>*>(sS.get());
+        auto* bE = dynamic_cast<gsBSpline<T>*>(sE.get());
+        auto* bN = dynamic_cast<gsBSpline<T>*>(sN.get());
+        auto* bW = dynamic_cast<gsBSpline<T>*>(sW.get());
+        if (!bS || !bE || !bN || !bW) return false;
+        outSegs[0] = CurveSeg<T>(*bS);
+        outSegs[1] = CurveSeg<T>(*bE);
+        outSegs[2] = CurveSeg<T>(*bN).reversed();
+        outSegs[3] = CurveSeg<T>(*bW).reversed();
+        return true;
+    };
+
+    auto segArcLen = [](const CurveSeg<T>& seg, int nSamples = 17) -> T {
+        if (!seg.bsp) return T(0);
+        T len = T(0);
+        gsPoint2D<T> prev = evalCurvePoint(*seg.bsp, T(0));
+        for (int i = 1; i < nSamples; ++i) {
+            gsPoint2D<T> cur = evalCurvePoint(*seg.bsp, static_cast<T>(i) / static_cast<T>(nSamples - 1));
+            len += prev.dist(cur);
+            prev = cur;
+        }
+        return len;
+    };
+
+    auto smoothAndSnap = [&](const CurveSeg<T>& rawArc, const gsPoint2D<T>& pStart, const gsPoint2D<T>& pEnd,
+                             CurveSeg<T>& outArc) -> bool {
+        if (!rawArc.bsp) return false;
+        CurveSeg<T> sm = smoothMergedCADCurveSeg(rawArc, degree, T(5e-6));
+        if (!sm.bsp) return false;
+        gsBSpline<T> sn(*sm.bsp);
+        safeNormalizeKnots01(sn);
+        auto& cf = sn.coefs();
+        index_t nC = cf.rows();
+        if (nC < 2) return false;
+        T dx0 = pStart.x - cf(0, 0), dy0 = pStart.y - cf(0, 1);
+        T dx1 = pEnd.x - cf(nC - 1, 0), dy1 = pEnd.y - cf(nC - 1, 1);
+        if (std::hypot(dx0, dy0) >= T(1e-3) || std::hypot(dx1, dy1) >= T(1e-3)) return false;
+        gsMatrix<T> gr = sn.knots().greville();
+        for (index_t k = 0; k < nC; ++k) {
+            T t = gr(0, k);
+            cf(k, 0) += (T(1) - t) * dx0 + t * dx1;
+            cf(k, 1) += (T(1) - t) * dy0 + t * dy1;
+        }
+        cf(0, 0) = pStart.x; cf(0, 1) = pStart.y;
+        cf(nC - 1, 0) = pEnd.x; cf(nC - 1, 1) = pEnd.y;
+        outArc = CurveSeg<T>(sn);
+        return true;
+    };
+
+    auto joinSmoothSnap = [&](const CurveSeg<T>& sA, const CurveSeg<T>& sB, CurveSeg<T>& outArc) -> bool {
+        if (!sA.bsp || !sB.bsp) return false;
+        CurveSeg<T> a = sA, b = sB;
+        if (a.p1().dist(b.p0()) > T(5e-4)) {
+            if (a.p1().dist(b.p1()) < T(5e-4)) b = b.reversed();
+            else if (a.p0().dist(b.p0()) < T(5e-4)) a = a.reversed();
+            else if (a.p0().dist(b.p1()) < T(5e-4)) { a = a.reversed(); b = b.reversed(); }
+            else return false;
+        }
+        auto jPtr = joinCurveSegsExact(std::vector<CurveSeg<T>>{a, b}, degree);
+        if (!jPtr) return false;
+        return smoothAndSnap(CurveSeg<T>(*jPtr), a.p0(), b.p1(), outArc);
+    };
+
+    auto rampEdgeEndpoint = [&](const CurveSeg<T>& edge, const gsPoint2D<T>& vOld, const gsPoint2D<T>& vNew,
+                                CurveSeg<T>& outEdge) -> bool {
+        if (!edge.bsp) return false;
+        gsBSpline<T> bs(*edge.bsp);
+        gsMatrix<T>& cf = bs.coefs();
+        const int nC = static_cast<int>(cf.rows());
+        if (nC < 2) return false;
+        T d0 = edge.p0().dist(vOld), d1 = edge.p1().dist(vOld);
+        if (std::min(d0, d1) > T(5e-4)) return false;
+        bool moveEnd = (d1 <= d0);
+        T dx = vNew.x - vOld.x, dy = vNew.y - vOld.y;
+        for (int k = 0; k < nC; ++k) {
+            T t = static_cast<T>(k) / static_cast<T>(nC - 1);
+            T ramp = moveEnd ? t : (T(1) - t);
+            cf(k, 0) += ramp * dx;
+            cf(k, 1) += ramp * dy;
+        }
+        if (moveEnd) { cf(nC - 1, 0) = vNew.x; cf(nC - 1, 1) = vNew.y; }
+        else { cf(0, 0) = vNew.x; cf(0, 1) = vNew.y; }
+        outEdge = CurveSeg<T>(bs);
+        return true;
+    };
+
+    auto chain4ToCCW = [&](const std::array<CurveSeg<T>, 4>& raw, std::array<CurveSeg<T>, 4>& out) -> bool {
+        bool used[4] = {true, false, false, false};
+        out[0] = raw[0];
+        gsPoint2D<T> cur = out[0].p1();
+        for (int step = 1; step < 4; ++step) {
+            int hit = -1;
+            bool rev = false;
+            T bestD = T(5e-4);
+            for (int k = 1; k < 4; ++k) {
+                if (used[k]) continue;
+                T d0 = raw[k].p0().dist(cur), d1 = raw[k].p1().dist(cur);
+                if (d0 < bestD) { bestD = d0; hit = k; rev = false; }
+                if (d1 < bestD) { bestD = d1; hit = k; rev = true; }
+            }
+            if (hit < 0) return false;
+            used[hit] = true;
+            out[step] = rev ? raw[hit].reversed() : raw[hit];
+            cur = out[step].p1();
+        }
+        if (cur.dist(out[0].p0()) > T(5e-4)) return false;
+        std::vector<gsPoint2D<T>> poly;
+        poly.reserve(32);
+        for (int k = 0; k < 4; ++k)
+            for (int s = 0; s < 8; ++s)
+                poly.push_back(evalCurvePoint(*out[k].bsp, static_cast<T>(s) / T(8)));
+        T a2 = T(0);
+        for (size_t i = 0; i < poly.size(); ++i)
+            a2 += poly[i].x * poly[(i + 1) % poly.size()].y - poly[(i + 1) % poly.size()].x * poly[i].y;
+        if (std::abs(a2) <= T(1e-10)) return false;
+        if (a2 < T(0))
+            out = {out[3].reversed(), out[2].reversed(), out[1].reversed(), out[0].reversed()};
+        return true;
+    };
+
+    auto buildCertified = [&](const std::array<CurveSeg<T>, 4>& raw4) -> std::unique_ptr<gsTensorBSpline<2, T>> {
+        std::array<CurveSeg<T>, 4> c4;
+        if (!chain4ToCCW(raw4, c4)) return nullptr;
+        T mnA = 0, mxA = 180, ef = 0;
+        eval4SegCornerAnglesDeg(c4[0], c4[1], c4[2], c4[3], mnA, mxA, ef);
+        if (mnA < effMinAng + T(0.5) || mxA > effMaxAng - T(0.5)) return nullptr;
+        std::unique_ptr<gsTensorBSpline<2, T>> np(makeCoonsFromCCWCycle(c4[0], c4[1], c4[2], c4[3], degree));
+        if (!np) return nullptr;
+        if (evalPatchMinDetDense(*np, 25) <= T(1e-7))
+            quickHarmonicPatchRepair(*np, T(1e-6));
+        if (!isPatchDetSingleSign(*np, 21, T(1e-7)) || evalPatchMinDetDense(*np, 49) <= T(1e-7))
+            polishSinglePatchWinslow(*np, T(1e-6));
+        if (!isPatchDetSingleSign(*np, 21, T(1e-7)) || evalPatchMinDetDense(*np, 49) <= T(1e-7))
+            return nullptr;
+        if (countInvertedControlNetCells(*np) > 0) return nullptr;
+        T angs[4], pMinA = 0, pMaxA = 180; bool deg = false;
+        evalPatchCornerAnglesDeg(*np, angs, pMinA, pMaxA, deg);
+        if (deg || pMinA < effMinAng + T(0.5) || pMaxA > effMaxAng - T(0.5)) return nullptr;
+        return np;
+    };
+
+    auto commitPatchSwap = [&](const std::set<int>& dropSet,
+                               std::vector<std::unique_ptr<gsTensorBSpline<2, T>>>& addPatches) -> bool {
+        gsMultiPatch<T> trial;
+        const int nP = static_cast<int>(mp.nPatches());
+        for (int q = 0; q < nP; ++q) {
+            if (!dropSet.count(q))
+                trial.addPatch(mp.patch(q).clone());
+        }
+        for (auto& np : addPatches)
+            trial.addPatch(typename gsGeometry<T>::uPtr(np->clone()));
+        gsASG1LocalFitter<T>::unifyPatchOrientations(trial);
+        trial.computeTopology(T(1e-4), false, false);
+        if (2 * trial.nInterfaces() + trial.nBoundary() != 4 * trial.nPatches()) return false;
+        if (trial.nBoundary() > mp.nBoundary()) return false;
+        (void)dom;
+        mp = give(trial);
+        return true;
+    };
+
+    int totalFixed = 0;
+    for (int pass = 0; pass < 8; ++pass) {
+        const int nP = static_cast<int>(mp.nPatches());
+        if (nP < 3 || nP > 140) break;
+        mp.computeTopology(T(1e-4), false, false);
+
+        std::vector<std::array<CurveSeg<T>, 4>> sides(nP);
+        std::vector<std::array<T, 4>> sideLen(nP);
+        std::vector<std::array<bool, 4>> isBndSide(nP, {true, true, true, true});
+        std::vector<std::array<std::pair<int, int>, 4>> adj(nP, {std::make_pair(-1, -1), std::make_pair(-1, -1), std::make_pair(-1, -1), std::make_pair(-1, -1)});
+        std::vector<std::array<int, 4>> pVs(nP);
+        std::vector<gsPoint2D<T>> verts;
+
+        auto getVid = [&](const gsPoint2D<T>& pt) -> int {
+            for (int i = 0; i < static_cast<int>(verts.size()); ++i)
+                if (verts[i].dist(pt) < T(1e-4)) return i;
+            verts.push_back(pt);
+            return static_cast<int>(verts.size()) - 1;
+        };
+
+        bool extractOk = true;
+        for (int p = 0; p < nP; ++p) {
+            if (!extractPatchCcwSides(mp.patch(p), sides[p])) { extractOk = false; break; }
+            for (int k = 0; k < 4; ++k) {
+                sideLen[p][k] = segArcLen(sides[p][k], 17);
+                pVs[p][k] = getVid(sides[p][k].p0());
+            }
+        }
+        if (!extractOk) break;
+
+        for (auto it = mp.iBegin(); it != mp.iEnd(); ++it) {
+            int p1 = static_cast<int>(it->first().patch), k1 = boxToCcw(it->first().side().m_index);
+            int p2 = static_cast<int>(it->second().patch), k2 = boxToCcw(it->second().side().m_index);
+            if (p1 >= 0 && p1 < nP && p2 >= 0 && p2 < nP) {
+                adj[p1][k1] = {p2, k2};
+                adj[p2][k2] = {p1, k1};
+                isBndSide[p1][k1] = false;
+                isBndSide[p2][k2] = false;
+            }
+        }
+
+        const int nV = static_cast<int>(verts.size());
+        std::vector<std::vector<int>> vPatches(nV);
+        std::vector<bool> vIsBnd(nV, false);
+        std::vector<T> vAngSum(nV, T(0));
+        for (int p = 0; p < nP; ++p) {
+            T angs[4], mnA = 0, mxA = 180; bool deg = false;
+            evalPatchCornerAnglesDeg(mp.patch(p), angs, mnA, mxA, deg);
+            // Map evalPatchCornerAnglesDeg (SW=0, SE=1, NW=2, NE=3? verify via sides[p] tangents!)
+            for (int k = 0; k < 4; ++k) {
+                int v = pVs[p][k];
+                if (std::find(vPatches[v].begin(), vPatches[v].end(), p) == vPatches[v].end())
+                    vPatches[v].push_back(p);
+                if (isBndSide[p][k] || isBndSide[p][(k + 3) % 4])
+                    vIsBnd[v] = true;
+                gsPoint2D<T> tPrev = evalCurveDeriv(*sides[p][(k + 3) % 4].bsp, T(1));
+                gsPoint2D<T> tNext = evalCurveDeriv(*sides[p][k].bsp, T(0));
+                gsPoint2D<T> t1(-tPrev.x, -tPrev.y), t2(tNext.x, tNext.y);
+                T n1 = std::hypot(t1.x, t1.y), n2 = std::hypot(t2.x, t2.y);
+                if (n1 > T(1e-12) && n2 > T(1e-12)) {
+                    T c = std::max(T(-1), std::min(T(1), (t1.x * t2.x + t1.y * t2.y) / (n1 * n2)));
+                    vAngSum[v] += std::acos(c) * T(180.0 / 3.14159265358979323846);
+                }
+            }
+            (void)angs;
+        }
+
+        auto isSmoothVert = [&](int v) -> bool {
+            return v >= 0 && v < nV && vIsBnd[v] && vAngSum[v] >= T(165.0) && vAngSum[v] <= T(195.0);
+        };
+
+        std::vector<std::tuple<T, int, int>> cands;
+        for (int p = 0; p < nP; ++p) {
+            T mxL = *std::max_element(sideLen[p].begin(), sideLen[p].end());
+            if (mxL <= T(1e-8)) continue;
+            for (int k = 0; k < 4; ++k) {
+                if (!isBndSide[p][k]) continue;
+                T rat = sideLen[p][k] / mxL;
+                if (rat < T(0.085))
+                    cands.emplace_back(rat, p, k);
+            }
+        }
+        std::sort(cands.begin(), cands.end(),
+                  [](const std::tuple<T, int, int>& a, const std::tuple<T, int, int>& b) {
+                      return std::get<0>(a) < std::get<0>(b);
+                  });
+
+        bool didOne = false;
+        for (const auto& sc : cands) {
+            const int p = std::get<1>(sc), kShort = std::get<2>(sc);
+            const int kOpp = (kShort + 2) % 4;
+            const T mxL = *std::max_element(sideLen[p].begin(), sideLen[p].end());
+
+            // Op S1: Ribbon Sliver Absorption (P -> P - 1)
+            if (isBndSide[p][kOpp] && sideLen[p][kOpp] < T(0.45) * mxL) {
+                for (int kLong : {(kShort + 1) % 4, (kShort + 3) % 4}) {
+                    int qMain = adj[p][kLong].first;
+                    int sQMain = adj[p][kLong].second;
+                    if (qMain < 0 || qMain == p) continue;
+                    int kOtherLong = (kLong + 2) % 4;
+
+                    // Identify endpoints: kLong connects one endpoint of kShort (vS) to one endpoint of kOpp (vOppS)
+                    int vA = pVs[p][kShort], vB = pVs[p][(kShort + 1) % 4];
+                    int vL0 = pVs[p][kLong], vL1 = pVs[p][(kLong + 1) % 4];
+                    int vS = (vL0 == vA || vL1 == vA) ? vA : vB;
+                    int vC = (vS == vA) ? vB : vA;
+                    int vOppA = pVs[p][kOpp], vOppB = pVs[p][(kOpp + 1) % 4];
+                    int vOppS = (vL0 == vOppA || vL1 == vOppA) ? vOppA : vOppB;
+                    int vOppC = (vOppS == vOppA) ? vOppB : vOppA;
+
+                    if (!isSmoothVert(vS) || !isSmoothVert(vOppS)) continue;
+                    int valS = static_cast<int>(vPatches[vS].size());
+                    int valOpp = static_cast<int>(vPatches[vOppS].size());
+                    if ((valS != 2 && valS != 3) || valOpp != 2) continue;
+
+                    // Identify qMain's sides touching vOppS (must be boundary) and opposite kLong
+                    int sQ_Opp = -1, sQ_S = -1, sQ_4th = (sQMain + 2) % 4;
+                    for (int k = 0; k < 4; ++k) {
+                        if (k == sQMain || k == sQ_4th) continue;
+                        int u0 = pVs[qMain][k], u1 = pVs[qMain][(k + 1) % 4];
+                        if (u0 == vOppS || u1 == vOppS) sQ_Opp = k;
+                        if (u0 == vS || u1 == vS) sQ_S = k;
+                    }
+                    if (sQ_Opp < 0 || sQ_S < 0 || !isBndSide[qMain][sQ_Opp]) continue;
+
+                    CurveSeg<T> extOpp;
+                    if (!joinSmoothSnap(sides[qMain][sQ_Opp], sides[p][kOpp], extOpp)) continue;
+
+                    if (valS == 2 && isBndSide[qMain][sQ_S]) {
+                        CurveSeg<T> extS;
+                        if (!joinSmoothSnap(sides[qMain][sQ_S], sides[p][kShort], extS)) continue;
+                        std::array<CurveSeg<T>, 4> rawMain = {extS, extOpp, sides[p][kOtherLong], sides[qMain][sQ_4th]};
+                        auto npMain = buildCertified(rawMain);
+                        if (npMain) {
+                            std::set<int> dropSet = {p, qMain};
+                            std::vector<std::unique_ptr<gsTensorBSpline<2, T>>> add;
+                            add.push_back(std::move(npMain));
+                            if (commitPatchSwap(dropSet, add)) {
+                                if (dbg) std::cerr << "[MERGED] OpS1 Ribbon absorb 2->1 (p=" << p << ",q=" << qMain << ",vS=" << vS << "->vC=" << vC << ") P=" << mp.nPatches() << "\n";
+                                ++totalFixed;
+                                didOne = true;
+                                break;
+                            }
+                        }
+                    } else if (valS == 3 && !isBndSide[qMain][sQ_S]) {
+                        int qFan = adj[qMain][sQ_S].first;
+                        int sFanSpoke = adj[qMain][sQ_S].second;
+                        if (qFan < 0 || qFan == p || qFan == qMain) continue;
+                        int sFanBnd = -1;
+                        for (int k = 0; k < 4; ++k) {
+                            if (k == sFanSpoke) continue;
+                            if (isBndSide[qFan][k] && (pVs[qFan][k] == vS || pVs[qFan][(k + 1) % 4] == vS)) {
+                                sFanBnd = k;
+                                break;
+                            }
+                        }
+                        if (sFanBnd < 0) continue;
+                        CurveSeg<T> extFanBnd, rampedSpoke;
+                        if (!joinSmoothSnap(sides[qFan][sFanBnd], sides[p][kShort], extFanBnd)) continue;
+                        if (!rampEdgeEndpoint(sides[qMain][sQ_S], verts[vS], verts[vC], rampedSpoke)) continue;
+                        std::array<CurveSeg<T>, 4> rawFan;
+                        int fi = 0;
+                        rawFan[fi++] = extFanBnd;
+                        rawFan[fi++] = rampedSpoke;
+                        for (int k = 0; k < 4; ++k)
+                            if (k != sFanBnd && k != sFanSpoke) rawFan[fi++] = sides[qFan][k];
+                        std::array<CurveSeg<T>, 4> rawMain = {rampedSpoke, sides[p][kOtherLong], extOpp, sides[qMain][sQ_4th]};
+                        auto npFan = buildCertified(rawFan);
+                        auto npMain = buildCertified(rawMain);
+                        if (npFan && npMain) {
+                            std::set<int> dropSet = {p, qMain, qFan};
+                            std::vector<std::unique_ptr<gsTensorBSpline<2, T>>> add;
+                            add.push_back(std::move(npMain));
+                            add.push_back(std::move(npFan));
+                            if (commitPatchSwap(dropSet, add)) {
+                                if (dbg) std::cerr << "[MERGED] OpS1 Ribbon absorb 3->2 (p=" << p << ",q=" << qMain << ",fan=" << qFan << ",vS=" << vS << "->vC=" << vC << ") P=" << mp.nPatches() << "\n";
+                                ++totalFixed;
+                                didOne = true;
+                                break;
+                            }
+                        }
+                    }
+                    (void)vOppC;
+                }
+                if (didOne) break;
+            }
+
+            // Op S2: Stub-Widening Vertex Slide (val(vS) in {2, 3})
+            int vEnd[2] = {pVs[p][kShort], pVs[p][(kShort + 1) % 4]};
+            for (int ei = 0; ei < 2 && !didOne; ++ei) {
+                int vS = vEnd[ei], vC = vEnd[1 - ei];
+                if (!isSmoothVert(vS)) continue;
+                int valS = static_cast<int>(vPatches[vS].size());
+                if (valS != 2 && valS != 3) continue;
+
+                // Find continuation boundary edge sCont touching vS on qCont != p
+                int qCont = -1, sCont = -1;
+                for (int q : vPatches[vS]) {
+                    if (q == p) continue;
+                    for (int k = 0; k < 4; ++k) {
+                        if (isBndSide[q][k] && (pVs[q][k] == vS || pVs[q][(k + 1) % 4] == vS)) {
+                            qCont = q; sCont = k; break;
+                        }
+                    }
+                    if (qCont >= 0) break;
+                }
+                if (qCont < 0) continue;
+
+                CurveSeg<T> kSeg = (sides[p][kShort].p1().dist(verts[vS]) < sides[p][kShort].p0().dist(verts[vS]))
+                                 ? sides[p][kShort] : sides[p][kShort].reversed();
+                CurveSeg<T> cSeg = (sides[qCont][sCont].p0().dist(verts[vS]) < sides[qCont][sCont].p1().dist(verts[vS]))
+                                 ? sides[qCont][sCont] : sides[qCont][sCont].reversed();
+                auto jPtr = joinCurveSegsExact(std::vector<CurveSeg<T>>{kSeg, cSeg}, degree);
+                if (!jPtr) continue;
+                CurveSeg<T> joinedArc(*jPtr);
+                T Ltot = segArcLen(joinedArc, 25);
+                if (Ltot <= T(1e-7)) continue;
+                T Lshort = sideLen[p][kShort];
+                gsPoint2D<T> pFar = cSeg.p1();
+
+                auto patchER = [&](const gsGeometry<T>& g) -> T {
+                    std::array<CurveSeg<T>, 4> ss;
+                    if (!extractPatchCcwSides(g, ss)) return T(1e6);
+                    T mn = T(1e30), mx = T(0);
+                    for (int k = 0; k < 4; ++k) {
+                        T ll = segArcLen(ss[k], 13);
+                        mn = std::min(mn, ll); mx = std::max(mx, ll);
+                    }
+                    return mx / std::max(mn, T(1e-12));
+                };
+                T oldWorstER = T(0);
+                for (int q : vPatches[vS]) oldWorstER = std::max(oldWorstER, patchER(mp.patch(q)));
+
+                T bestNewER = oldWorstER;
+                std::vector<std::unique_ptr<gsTensorBSpline<2, T>>> bestAdd;
+                std::set<int> dropSet(vPatches[vS].begin(), vPatches[vS].end());
+                for (T frac : {T(0.10), T(0.16), T(0.22), T(0.30), T(0.38)}) {
+                    if (frac * Ltot <= T(1.5) * Lshort || (T(1) - frac) * Ltot <= T(0.08) * Ltot) continue;
+                    auto sp = joinedArc.splitArc(frac);
+                    if (!sp.first.bsp || !sp.second.bsp) continue;
+                    gsPoint2D<T> vNew = sp.first.p1();
+                    CurveSeg<T> arc1, arc2;
+                    if (!smoothAndSnap(sp.first, verts[vC], vNew, arc1) ||
+                        !smoothAndSnap(sp.second, vNew, pFar, arc2))
+                        continue;
+
+                    std::vector<std::unique_ptr<gsTensorBSpline<2, T>>> candAdd;
+                    bool okAll = true;
+                    T worstER = T(0);
+                    for (int q : vPatches[vS]) {
+                        std::array<CurveSeg<T>, 4> qRaw;
+                        for (int k = 0; k < 4; ++k) {
+                            if (q == p && k == kShort) {
+                                qRaw[k] = arc1;
+                            } else if (q == qCont && k == sCont) {
+                                qRaw[k] = arc2;
+                            } else if (pVs[q][k] == vS || pVs[q][(k + 1) % 4] == vS) {
+                                if (!rampEdgeEndpoint(sides[q][k], verts[vS], vNew, qRaw[k])) { okAll = false; break; }
+                            } else {
+                                qRaw[k] = sides[q][k];
+                            }
+                        }
+                        if (!okAll) break;
+                        auto npq = buildCertified(qRaw);
+                        if (!npq) { okAll = false; break; }
+                        worstER = std::max(worstER, patchER(*npq));
+                        candAdd.push_back(std::move(npq));
+                    }
+                    if (okAll && static_cast<int>(candAdd.size()) == valS && worstER < T(0.75) * oldWorstER && worstER < bestNewER) {
+                        bestNewER = worstER;
+                        bestAdd = std::move(candAdd);
+                    }
+                }
+                if (!bestAdd.empty() && commitPatchSwap(dropSet, bestAdd)) {
+                    if (dbg) std::cerr << "[MERGED] OpS2 Stub slide (p=" << p << ",vS=" << vS << ",ER " << oldWorstER << "->" << bestNewER << ")\n";
+                    ++totalFixed;
+                    didOne = true;
+                    break;
+                }
+            }
+            if (didOne) break;
+        }
+        if (!didOne) break;
+    }
+    return totalFixed;
 }
 
 } // namespace internal_splitter

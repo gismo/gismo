@@ -419,6 +419,24 @@ void gsASG1LocalFitter<T>::step0_computeGluingFunctions()
         }
     }
 
+    // Guard against Winslow-compressed interface speed |t| blowing up |b| at unconstrained Bv2 corners:
+    // scaling (b1, b2) by 1/s leaves (a1, a2) invariant and corresponds to uniformizing |t| -> s*|t|.
+    for (index_t m = 0; m < nI; ++m) {
+        auto& gd = m_gluing[m];
+        auto clampBv2B = [](T& b1, T& b2) {
+            T bMax = std::max(std::abs(b1), std::abs(b2));
+            if (bMax > T(0.85)) {
+                T sc = std::max(T(0.40), T(0.85) / bMax);
+                b1 *= sc;
+                b2 *= sc;
+            }
+        };
+        if (ifV0[m] >= 0 && !vIsInterior[ifV0[m]] && vVal[ifV0[m]] <= 2)
+            clampBv2B(gd.b0_1, gd.b0_2);
+        if (ifV1[m] >= 0 && !vIsInterior[ifV1[m]] && vVal[ifV1[m]] <= 2)
+            clampBv2B(gd.b1_1, gd.b1_2);
+    }
+
     // Zero b on interfaces connecting two even-valence near-orthogonal interior vertices
     for (index_t m = 0; m < nI; ++m) {
         auto& gd = m_gluing[m];
@@ -537,7 +555,17 @@ void gsASG1LocalFitter<T>::step0_computeGluingFunctions()
                 ie.sJ = a0n / Dj;
                 ie.f1J = (nNext - b0n_o * ie.tOut) / std::max(a0n, T(1e-12));
 
+                bool farIsSmoothBnd = false;
                 if (!vIsInterior[ie.farV] && vVal[ie.farV] <= 2) {
+                    T xiFar = ie.atStart ? T(1) : T(0);
+                    gsVector<T> n1Far, t1Far, n2Far, t2Far;
+                    evalSTangAndNorm(m_target.patch(gd.ps1.patch), gd.ps1, false, xiFar, n1Far, t1Far);
+                    evalSTangAndNorm(m_target.patch(gd.ps2.patch), gd.ps2, gd.reversed2, xiFar, n2Far, t2Far);
+                    T l1 = n1Far.norm(), l2 = n2Far.norm();
+                    if (l1 > T(1e-12) && l2 > T(1e-12) && (n1Far.dot(n2Far) / (l1 * l2)) < T(-0.82))
+                        farIsSmoothBnd = true;
+                }
+                if (!vIsInterior[ie.farV] && vVal[ie.farV] <= 2 && !farIsSmoothBnd) {
                     ie.wB = T(2.0); ie.wA = T(2.0); ie.wL = T(0.0); ie.wG = T(0.0);
                     ie.isProtected = false;
                 } else {
@@ -608,14 +636,15 @@ void gsASG1LocalFitter<T>::step0_computeGluingFunctions()
                             else if (sumA > T(8.0)) { T s = T(8.0) / sumA; newA1n *= s; newA1p *= s; }
                         }
                         if (ie.wG > T(0)) {
+                            const T bMaxG = (!vIsInterior[ie.farV] && vVal[ie.farV] <= 2) ? T(1.2) : T(4.0);
                             T gUse = ie.wG * colG[j].dot(mu);
                             if (a1n[j] > T(1e-12)) {
-                                gUse = std::max((T(-4.0) - b1n_o[j]) / a1n[j],
-                                                std::min((T(4.0) - b1n_o[j]) / a1n[j], gUse));
+                                gUse = std::max((-bMaxG - b1n_o[j]) / a1n[j],
+                                                std::min((bMaxG - b1n_o[j]) / a1n[j], gUse));
                             }
                             if (a1p[j] > T(1e-12)) {
-                                gUse = std::max((b1p_o[j] - T(4.0)) / a1p[j],
-                                                std::min((b1p_o[j] + T(4.0)) / a1p[j], gUse));
+                                gUse = std::max((b1p_o[j] - bMaxG) / a1p[j],
+                                                std::min((b1p_o[j] + bMaxG) / a1p[j], gUse));
                             }
                             newB1n_o = b1n_o[j] + gUse * a1n[j];
                             newB1p_o = b1p_o[j] - gUse * a1p[j];

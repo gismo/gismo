@@ -4415,6 +4415,8 @@ gsPatchSplitter<T>::computeFieldGuidedMedialSplitting()
     using namespace internal_splitter;
     SplittingCandidate bestCand;
     T bestAreaRat = std::numeric_limits<T>::max();
+    T bestMaxER = std::numeric_limits<T>::max();
+    T bestMaxJrat = std::numeric_limits<T>::max();
     int bestORings = 1000000;
     auto approxQuadAreaMP = [](const gsGeometry<T>& p) -> T {
         gsMatrix<T> uv(2, 4), val;
@@ -4474,10 +4476,24 @@ gsPatchSplitter<T>::computeFieldGuidedMedialSplitting()
             if (spokes == 4) ++outORings;
         }
     };
-    auto candScore = [&](const SplittingCandidate& c, T aRat, int nO) -> T {
+    auto computeMaxJrat = [&](const gsMultiPatch<T>& m) -> T {
+        T maxJR = T(1);
+        for (size_t p = 0; p < m.nPatches(); ++p) {
+            T md = 0, mxd = 0, ma = 0, en = 0;
+            evalPatchJacobianAndWinslow(m.patch(p), 15, md, mxd, ma, en);
+            if (md > T(1e-12) && mxd > md) maxJR = std::max(maxJR, mxd / md);
+            else if (mxd < -T(1e-12) && md < mxd) maxJR = std::max(maxJR, (-md) / (-mxd));
+        }
+        return maxJR;
+    };
+    auto candScore = [&](const SplittingCandidate& c, T aRat, int nO, T maxER, T maxJrat) -> T {
         T s = m_weightPatches * c.numPatches + m_weightDistortion * c.distortionEnergy;
         s += T(1.5) * static_cast<T>(nO);
         s += T(2.0) * std::log(std::max(T(1), aRat / T(15)));
+        if (maxER > T(12))   s += T(2.5) * std::log(maxER / T(12));
+        if (maxJrat > T(60)) s += T(2.0) * std::log(maxJrat / T(60));
+        if (c.maxCornerAngleDeg > T(148)) s += T(0.30) * (c.maxCornerAngleDeg - T(148));
+        if (c.minCornerAngleDeg < T(18))  s += T(0.40) * (T(18) - c.minCornerAngleDeg);
         if (c.minJacobianDet < T(1e-5)) s += T(10.0);
         if (aRat > T(500))  s += T(10.0);
         if (aRat > T(2000)) s += T(10.0);
@@ -4535,12 +4551,22 @@ gsPatchSplitter<T>::computeFieldGuidedMedialSplitting()
         {T(1.0) / T(36.0), T(34.0), T(0.55), T(1.5)}
     };
 
-    for (int ci = 0; ci < 4; ++ci) {
-        gsMultiPatch<T> mp;
-        if (!buildFieldGuidedMedialMultiPatch(
-                m_domain, m_degree, smoothJointTol, mp,
-                configs[ci].hFrac, configs[ci].thetaPrune, configs[ci].jMerge, configs[ci].alphaMAT))
-            continue;
+    const int compactCapSnap = std::max(10, 5 * m_domain.numHoles() + 6);
+    for (int snapPass = 0; snapPass < 2; ++snapPass) {
+        if (snapPass == 1 && bestCand.isValid &&
+            bestORings == 0 && bestAreaRat <= T(60.0) &&
+            bestMaxER <= T(12.0) && bestMaxJrat <= T(120.0) &&
+            bestCand.minCornerAngleDeg >= T(20.0) &&
+            bestCand.numPatches <= compactCapSnap + 8)
+            break;
+        const bool strictCutSnap = (snapPass == 0);
+        for (int ci = 0; ci < 4; ++ci) {
+            gsMultiPatch<T> mp;
+            if (!buildFieldGuidedMedialMultiPatch(
+                    m_domain, m_degree, smoothJointTol, mp,
+                    configs[ci].hFrac, configs[ci].thetaPrune, configs[ci].jMerge, configs[ci].alphaMAT,
+                    strictCutSnap))
+                continue;
         if (mp.nPatches() == 0 || static_cast<int>(mp.nPatches()) > maxPatchesCap + 40)
             continue;
 
@@ -4668,6 +4694,24 @@ gsPatchSplitter<T>::computeFieldGuidedMedialSplitting()
             }
         }
         (void)initBndSides;
+
+        // 2c-b. Stage 4B: Post-split micro-stub sliver absorption & widening (C1a / C1b)
+        if (mp.nPatches() >= 3 && mp.nPatches() <= 140) {
+            gsMultiPatch<T> preStub(mp);
+            int negBeforeStub = countNegDense(mp);
+            int nStubFixed = eliminateMicroStubSlivers(m_domain, mp, m_degree, effMinAng, effMaxAng, dbg);
+            if (nStubFixed > 0) {
+                harmonizeMultiPatchKnots(mp);
+                repairMicroFolds(mp);
+                if (mp.nPatches() >= 2 && mp.nPatches() <= 140)
+                    optimizeCoupledInterfacesAndInteriors(mp, T(1e-7), 14, true);
+                repairMicroFolds(mp);
+                if (!checkConforming(mp) || countNegDense(mp) > negBeforeStub ||
+                    !verifyBoundaryMatch(m_domain, mp, T(1e-4))) {
+                    mp = give(preStub);
+                }
+            }
+        }
 
         // 2d. Targeted Local 1-to-5 O-Grid / Sharp-Kite Rescue ONLY on the 1..14 individual stubborn patches
         //     that remain folded (matching validateMultiPatch's exact 1e-7 threshold!) or have out-of-bounds angles.
@@ -4933,25 +4977,32 @@ gsPatchSplitter<T>::computeFieldGuidedMedialSplitting()
         T candAreaRat = T(1);
         int candORings = 0;
         computeAreaRatioAndORings(cand.multiPatch, candAreaRat, candORings);
+        T candMaxER = evalMultiPatchMaxEdgeRatio(cand.multiPatch);
+        T candMaxJrat = computeMaxJrat(cand.multiPatch);
         if (dbg) {
             std::cerr << "[MERGED] cfg=" << ci << " VALID! P=" << cand.numPatches
                       << " O=" << candORings << " aR=" << candAreaRat
+                      << " maxER=" << candMaxER << " maxJR=" << candMaxJrat
                       << " minDet=" << minDet << " ang=[" << minA << "," << maxA << "]\n";
         }
 
         if (!bestCand.isValid ||
-            candScore(cand, candAreaRat, candORings) < candScore(bestCand, bestAreaRat, bestORings)) {
+            candScore(cand, candAreaRat, candORings, candMaxER, candMaxJrat) <
+            candScore(bestCand, bestAreaRat, bestORings, bestMaxER, bestMaxJrat)) {
             bestCand = give(cand);
             bestAreaRat = candAreaRat;
             bestORings = candORings;
+            bestMaxER = candMaxER;
+            bestMaxJrat = candMaxJrat;
         }
 
         // Early exit if already compact, O-ring-free, well-graded, and well-conditioned
         int compactCap = std::max(10, 5 * m_domain.numHoles() + 6);
         if (bestCand.isValid && bestCand.numPatches <= compactCap &&
-            bestORings == 0 && bestAreaRat <= T(25.0) &&
+            bestORings == 0 && bestAreaRat <= T(25.0) && bestMaxER <= T(12.0) &&
             bestCand.maxCornerAngleDeg <= T(148.0) && bestCand.minCornerAngleDeg >= T(20.0))
             break;
+        }
     }
 
     return bestCand;
@@ -5618,10 +5669,19 @@ bool gsPatchSplitter<T>::computeSplitting()
             c.multiPatch.topology().getEVs(evs, false);
             int nEV = static_cast<int>(evs.size());
             T angPen = (c.maxCornerAngleDeg > T(145.0)) ? T(0.1) * (c.maxCornerAngleDeg - T(145.0)) : T(0);
+            T maxJrat = T(1);
+            for (size_t p = 0; p < c.multiPatch.nPatches(); ++p) {
+                T md = 0, mxd = 0, ma = 0, en = 0;
+                internal_splitter::evalPatchJacobianAndWinslow(c.multiPatch.patch(p), 15, md, mxd, ma, en);
+                if (md > T(1e-12) && mxd > md) maxJrat = std::max(maxJrat, mxd / md);
+                else if (mxd < -T(1e-12) && md < mxd) maxJrat = std::max(maxJrat, (-md) / (-mxd));
+            }
+            T jratPen = (maxJrat > T(50)) ? T(3.0) * std::log(maxJrat / T(50)) : T(0);
             return m_weightPatches * c.numPatches
                  + m_weightDistortion * c.distortionEnergy
                  + T(0.25) * nEV
-                 + angPen;
+                 + angPen
+                 + jratPen;
         };
 
         std::sort(validPool.begin(), validPool.end(),

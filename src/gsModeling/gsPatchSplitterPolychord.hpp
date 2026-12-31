@@ -1228,6 +1228,8 @@ bool gsPatchSplitter<T>::reducePolychordStrips(gsMultiPatch<T>& mp)
             }
 
             bool buildOk = true;
+            std::vector<T> pairBeforeJrat;
+            pairBeforeJrat.reserve(pairs.size());
             for (const auto& pr : pairs) {
                 const auto* tbP = dynamic_cast<const gsTensorBSpline<2, T>*>(&mp.patch(pr.p));
                 const auto* tbQ = dynamic_cast<const gsTensorBSpline<2, T>*>(&mp.patch(pr.q));
@@ -1300,6 +1302,12 @@ bool gsPatchSplitter<T>::reducePolychordStrips(gsMultiPatch<T>& mp)
                     buildOk = false;
                     break;
                 }
+                T mdP = 0, mxdP = 0, maP = 0, enP = 0, mdQ = 0, mxdQ = 0, maQ = 0, enQ = 0;
+                evalPatchJacobianAndWinslow(*tbP, 15, mdP, mxdP, maP, enP);
+                evalPatchJacobianAndWinslow(*tbQ, 15, mdQ, mxdQ, maQ, enQ);
+                T jrP = std::max(std::abs(mdP), std::abs(mxdP)) / std::max(std::min(std::abs(mdP), std::abs(mxdP)), T(1e-15));
+                T jrQ = std::max(std::abs(mdQ), std::abs(mxdQ)) / std::max(std::min(std::abs(mdQ), std::abs(mxdQ)), T(1e-15));
+                pairBeforeJrat.push_back(std::max(jrP, jrQ));
                 candMp.addPatch(typename gsGeometry<T>::uPtr(merged));
             }
             if (!buildOk || candMp.nPatches() >= mp.nPatches()) continue;
@@ -1329,6 +1337,15 @@ bool gsPatchSplitter<T>::reducePolychordStrips(gsMultiPatch<T>& mp)
                         localOk = false;
                         break;
                     }
+                    evalPatchJacobianAndWinslow(candMp.patch(p), 15, md, mxd, ma, en);
+                }
+                T jRatMerged = mxd / std::max(md, T(1e-15));
+                T jRatBefore = pairBeforeJrat[p - nOrigKept];
+                if ((candMp.nPatches() <= 2 && jRatMerged > T(80)) ||
+                    (jRatMerged > T(200) && jRatMerged > T(3.0) * jRatBefore)) {
+                    hopelessAngle = true;
+                    localOk = false;
+                    break;
                 }
             }
             if (!localOk && !hopelessAngle && candMp.nPatches() <= 96 && coupledRescues < 8) {
