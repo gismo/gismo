@@ -43,8 +43,57 @@
 #include <fstream>
 #include <sstream>
 #include <dirent.h>
+#include <set>
 
 using namespace gismo;
+
+static std::vector<std::pair<std::string, std::string>> g_optOverrides;
+static real_t g_wPatches = -1;
+static real_t g_wDistortion = -1;
+
+static void applyOptionOverrides(gsPatchSplitter<real_t>& splitter)
+{
+    static const std::set<std::string> kRealOpts = {
+        "TargetAspectRatio", "MaxAspectRatio", "PatchCountWeight",
+        "AngleThresholdDeg", "MinCornerAngleDeg", "MaxCornerAngleDeg",
+        "StripCollapseRatio", "SmoothJointTolDeg", "TMeshARWeight",
+        "PolychordCollapseMaxSeconds", "LayoutScorePatchW", "LayoutScoreAngleW",
+        "LayoutScoreThinW", "LayoutScoreGradeW", "LayoutScoreJacW",
+        "CandidatePoolCollapseSeconds", "CandidatePoolMaxSeconds"
+    };
+    static const std::set<std::string> kIntOpts = {
+        "Strategy", "Degree", "Regularity", "MinKnotSpans",
+        "MaxPatches", "ParameterizationMethod", "PolychordCollapseMaxTrials",
+        "CollapseCheckPerOp", "CandidatePoolSize"
+    };
+    static const std::set<std::string> kSwitchOpts = {
+        "EnablePolychordSplitting", "ApplyASG1Fitting", "PolychordCollapse",
+        "DiagonalCollapse", "SeparatrixRemoval"
+    };
+    for (const auto& kv : g_optOverrides) {
+        const std::string& name = kv.first;
+        const std::string& val  = kv.second;
+        if (kRealOpts.count(name)) {
+            splitter.options().setReal(name, static_cast<real_t>(std::stod(val)));
+            std::cout << "  -> Option override: " << name << " = " << val << "\n";
+        } else if (kIntOpts.count(name)) {
+            splitter.options().setInt(name, static_cast<index_t>(std::stoll(val)));
+            std::cout << "  -> Option override: " << name << " = " << val << "\n";
+        } else if (kSwitchOpts.count(name)) {
+            std::string lo = val;
+            std::transform(lo.begin(), lo.end(), lo.begin(), ::tolower);
+            bool b = (lo == "1" || lo == "true" || lo == "on");
+            splitter.options().setSwitch(name, b);
+            std::cout << "  -> Option override: " << name << " = " << (b ? "true" : "false") << "\n";
+        } else {
+            std::cout << "  [WARN] unknown option: " << name << "\n";
+        }
+    }
+    if (g_wPatches > 0) {
+        splitter.setWeights(g_wPatches, g_wDistortion);
+        std::cout << "  -> Option override: weights = (" << g_wPatches << ", " << g_wDistortion << ")\n";
+    }
+}
 
 void printUsage(const char* prog)
 {
@@ -61,6 +110,8 @@ void printUsage(const char* prog)
               << "                            (default: auto)\n"
               << "  -d, --degree <int>        Polynomial degree (default: 3, for C^1 Argyris)\n"
               << "  -o, --output <prefix>     ParaView export prefix (default: splitter_out)\n"
+              << "  --opt <Name=Value>        Override a gsPatchSplitter option (repeatable)\n"
+              << "  --weights <wp,wd>         Override patch/distortion weights (default: 2.0,0.01)\n"
               << "  -b, --benchmark           Run comprehensive multi-topology benchmark suite\n"
               << "  -c, --compare             Head-to-head multi-strategy benchmark (cross, mat, template, auto)\n"
               << "  --csv <file>              CSV output path for comparison results (default: comparison_results.csv)\n"
@@ -222,6 +273,7 @@ bool processDomainFile(
         gsPatchSplitter<real_t> splitter(dom);
         splitter.setStrategy(strategy);
         splitter.setDegree(3);
+        applyOptionOverrides(splitter);
         if (!splitter.computeSplitting()) {
             std::cerr << "  [FAILED] gsPatchSplitter failed on " << filename << "\n";
             return false;
@@ -414,6 +466,14 @@ int runBatchSuite(const std::string& inDir,
     std::cout << "  Layout Strategy:  " << stratStr << "\n";
     std::cout << "  Output Split:     " << splitDir << "\n";
     std::cout << "  Output AS-G1:     " << asg1Dir << "\n";
+    if (!g_optOverrides.empty()) {
+        std::cout << "  Option Overrides:";
+        for (const auto& kv : g_optOverrides) std::cout << " " << kv.first << "=" << kv.second;
+        std::cout << "\n";
+    }
+    if (g_wPatches > 0) {
+        std::cout << "  Weight Override:  (" << g_wPatches << ", " << g_wDistortion << ")\n";
+    }
     std::cout << "======================================================================\n";
 
     std::vector<BatchRecord> records;
@@ -653,6 +713,26 @@ int main(int argc, char* argv[])
             if (i + 1 < argc) degree = std::stoi(argv[++i]);
         } else if (arg == "-o" || arg == "--output") {
             if (i + 1 < argc) outPrefix = argv[++i];
+        } else if (arg == "--opt") {
+            if (i + 1 < argc) {
+                std::string spec = argv[++i];
+                size_t eq = spec.find('=');
+                if (eq != std::string::npos)
+                    g_optOverrides.emplace_back(spec.substr(0, eq), spec.substr(eq + 1));
+                else
+                    std::cout << "[WARN] malformed --opt (expected Name=Value): " << spec << "\n";
+            }
+        } else if (arg == "--weights") {
+            if (i + 1 < argc) {
+                std::string spec = argv[++i];
+                size_t comma = spec.find(',');
+                if (comma != std::string::npos) {
+                    g_wPatches = static_cast<real_t>(std::stod(spec.substr(0, comma)));
+                    g_wDistortion = static_cast<real_t>(std::stod(spec.substr(comma + 1)));
+                } else {
+                    std::cout << "[WARN] malformed --weights (expected wp,wd): " << spec << "\n";
+                }
+            }
         } else if (arg == "-b" || arg == "--benchmark") {
             runBenchmark = true;
         }

@@ -83,6 +83,20 @@ gsOptionList gsPatchSplitter<T>::defaultOptions()
     opt.addSwitch("EnablePolychordSplitting", "Run global polychord aspect-ratio optimization in compute()", true);
     opt.addSwitch("ApplyASG1Fitting", "Run gsASG1LocalFitter in formatForArgyris()", false);
     opt.addInt("ParameterizationMethod", "0: Coons + Spring + Winslow, 1: Coons + gsBarrierPatch (if enabled)", 0);
+    opt.addSwitch("PolychordCollapse", "Run polychord sheet collapse with re-optimization in postProcessSplit()", true);
+    opt.addInt("PolychordCollapseMaxTrials", "Maximum collapse trials per domain", 150);
+    opt.addReal("PolychordCollapseMaxSeconds", "Wall-time budget (s) for polychord collapse per domain", 180.0);
+    opt.addReal("LayoutScorePatchW", "Layout score patch-count weight", 1.5);
+    opt.addReal("LayoutScoreAngleW", "Layout score corner-angle weight", 1.0);
+    opt.addReal("LayoutScoreThinW", "Layout score thinness/aspect weight", 1.0);
+    opt.addReal("LayoutScoreGradeW", "Layout score grading weight", 1.0);
+    opt.addReal("LayoutScoreJacW", "Layout score Jacobian-ratio weight", 1.0);
+    opt.addSwitch("DiagonalCollapse", "Run interior valence-3 pair diagonal collapse in simplifyLayoutByPolychordCollapse()", true);
+    opt.addSwitch("SeparatrixRemoval", "Run smooth wall-to-wall separatrix removal in simplifyLayoutByPolychordCollapse()", true);
+    opt.addInt("CollapseCheckPerOp", "Max diagonal/separatrix candidates evaluated per round", 8);
+    opt.addInt("CandidatePoolSize", "Number of top pool alternatives evaluated with collapse (0 disables)", 4);
+    opt.addReal("CandidatePoolCollapseSeconds", "Per-alternative collapse wall-time budget (s)", 40.0);
+    opt.addReal("CandidatePoolMaxSeconds", "Total pool evaluation wall-time budget (s)", 150.0);
     return opt;
 }
 
@@ -117,6 +131,8 @@ void gsPatchSplitter<T>::setDomain(const gsPlanarDomain<T>& domain)
     m_didDomainReblock = false;
     m_cachedDomainMinCornerAngle = -1;
     m_bestCandidate = SplittingCandidate();
+    m_candidatePool.clear();
+    m_poolCollapsed = false;
 }
 
 template <class T>
@@ -126,6 +142,8 @@ void gsPatchSplitter<T>::setMultiPatch(const gsMultiPatch<T>& inputMp)
     m_hasInputMp = true;
     m_didDomainReblock = false;
     m_bestCandidate = SplittingCandidate();
+    m_candidatePool.clear();
+    m_poolCollapsed = false;
 }
 
 template <class T>
@@ -140,6 +158,8 @@ void gsPatchSplitter<T>::loadDomainFromXml(const std::string& xml_file)
         m_didDomainReblock = false;
         m_cachedDomainMinCornerAngle = -1;
         m_bestCandidate = SplittingCandidate();
+        m_candidatePool.clear();
+        m_poolCollapsed = false;
     } else {
         GISMO_ERROR("XML file " << xml_file << " does not contain a gsPlanarDomain.");
     }
@@ -281,6 +301,7 @@ gsPatchSplitter<T>::computeCrossFieldSplitting()
 
     const int compactTarget = (m_domain.numHoles() == 0) ? 6
                             : (m_domain.numHoles() == 1 ? 6 : std::max(12, 5 * m_domain.numHoles() + 4));
+    std::set<std::tuple<int, long long, long long>> seenCfPool;
     auto evaluateAndRegister = [&](gsMultiPatch<T>& candMp, const std::string& label) -> bool {
         if (candMp.nPatches() == 0 || static_cast<int>(candMp.nPatches()) > maxPatchesCap + 80) {
             if (cfDbg) std::cerr << "[CF_DBG] " << label << " P=" << candMp.nPatches() << " skip: empty or > headroom\n";
@@ -444,6 +465,13 @@ gsPatchSplitter<T>::computeCrossFieldSplitting()
         cand.maxCornerAngleDeg = maxA;
         cand.methodUsed = label.empty() ? "HarmonicCrossField" : label;
         cand.isValid = true;
+
+        auto cfPoolKey = std::make_tuple(
+            cand.numPatches,
+            static_cast<long long>(std::llround(cand.minJacobianDet * T(1e9))),
+            static_cast<long long>(std::llround(cand.minCornerAngleDeg * T(1e3))));
+        if (seenCfPool.insert(cfPoolKey).second)
+            m_candidatePool.push_back(cand);
 
         if (!bestCand.isValid || scoreCand(cand) < scoreCand(bestCand))
             bestCand = give(cand);
@@ -4986,6 +5014,8 @@ gsPatchSplitter<T>::computeFieldGuidedMedialSplitting()
                       << " minDet=" << minDet << " ang=[" << minA << "," << maxA << "]\n";
         }
 
+        m_candidatePool.push_back(cand);
+
         if (!bestCand.isValid ||
             candScore(cand, candAreaRat, candORings, candMaxER, candMaxJrat) <
             candScore(bestCand, bestAreaRat, bestORings, bestMaxER, bestMaxJrat)) {
@@ -5582,6 +5612,9 @@ gsMultiPatch<T> gsPatchSplitter<T>::compute()
 template <class T>
 bool gsPatchSplitter<T>::computeSplitting()
 {
+    m_candidatePool.clear();
+    m_poolCollapsed = false;
+
     if (m_hasInputMp && !m_hasDomain) {
         m_bestCandidate = computeModeACoarseLayout();
         if (m_bestCandidate.multiPatch.nPatches() > 0)
@@ -5637,10 +5670,16 @@ bool gsPatchSplitter<T>::computeSplitting()
             mergedCand = computeFieldGuidedMedialSplitting();
             cfCand = computeCrossFieldSplitting();
             matCand = computeMedialAxisSplitting();
+            if (matCand.isValid && matCand.numPatches > 0)
+                m_candidatePool.push_back(matCand);
         } else {
             tmplCand = computeHoleFreeStructuralSplitting();
             if (!matCand.isValid)
                 matCand = computeMedialAxisSplitting();
+            if (tmplCand.isValid && tmplCand.numPatches > 0)
+                m_candidatePool.push_back(tmplCand);
+            if (matCand.isValid && matCand.numPatches > 0)
+                m_candidatePool.push_back(matCand);
             bool haveCompact =
                 (tmplCand.isValid && tmplCand.numPatches <= 6 && tmplCand.maxCornerAngleDeg <= T(150.0)) ||
                 (matCand.isValid  && matCand.numPatches <= 6  && matCand.maxCornerAngleDeg <= T(150.0));
@@ -5692,9 +5731,154 @@ bool gsPatchSplitter<T>::computeSplitting()
                   });
 
         m_bestCandidate = validPool.front();
+
+        const int poolSize = static_cast<int>(m_options.getInt("CandidatePoolSize"));
+        if (poolSize > 0 && m_hasDomain && !m_hasInputMp && m_candidatePool.size() > 1) {
+            const auto tPoolStart = std::chrono::steady_clock::now();
+            const T wP     = static_cast<T>(m_options.getReal("LayoutScorePatchW"));
+            const T wAng   = static_cast<T>(m_options.getReal("LayoutScoreAngleW"));
+            const T wThin  = static_cast<T>(m_options.getReal("LayoutScoreThinW"));
+            const T wGrade = static_cast<T>(m_options.getReal("LayoutScoreGradeW"));
+            const T wJac   = static_cast<T>(m_options.getReal("LayoutScoreJacW"));
+            const double fullCollapseSec = static_cast<double>(m_options.getReal("PolychordCollapseMaxSeconds"));
+            const double altCollapseSec  = static_cast<double>(m_options.getReal("CandidatePoolCollapseSeconds"));
+            const double poolMaxSec      = static_cast<double>(m_options.getReal("CandidatePoolMaxSeconds"));
+
+            const T domMinAng = getDomainMinCornerAngleDeg();
+            const T minAngTol = std::min(static_cast<T>(m_options.getReal("MinCornerAngleDeg")), T(0.85) * domMinAng);
+            const T effMinAng = (m_domain.numHoles() > 0)
+                              ? std::min(minAngTol, std::max(T(4.0), minAngTol - T(4.0)))
+                              : std::min(minAngTol, std::max(T(4.0), minAngTol - T(3.5)));
+            const T maxAngTol = static_cast<T>(m_options.getReal("MaxCornerAngleDeg"));
+            const T effMaxAng = std::max(maxAngTol, T(164.9));
+
+            auto countDupIfPairs = [](const gsMultiPatch<T>& m) -> int {
+                std::map<std::pair<size_t, size_t>, int> pairCnt;
+                for (auto it = m.iBegin(); it != m.iEnd(); ++it) {
+                    size_t p1 = static_cast<size_t>(it->first().patch);
+                    size_t p2 = static_cast<size_t>(it->second().patch);
+                    if (p1 == p2) continue;
+                    ++pairCnt[{std::min(p1, p2), std::max(p1, p2)}];
+                }
+                int dups = 0;
+                for (const auto& kv : pairCnt)
+                    if (kv.second >= 2) ++dups;
+                return dups;
+            };
+
+            // 1. Baseline first (with full collapse budget)
+            gsMultiPatch<T> baseMp(m_bestCandidate.multiPatch);
+            ensureExactBoundaryConformity(baseMp);
+            lightPostProcess(baseMp, fullCollapseSec);
+            baseMp.computeTopology(T(1e-4), false, false);
+            const T S0 = internal_splitter::evalLayoutScore(baseMp, wP, wAng, wThin, wGrade, wJac);
+            const int baseDupPairs = countDupIfPairs(baseMp);
+
+            // 2. Dedupe & rank alternatives by raw layout score
+            auto keyOf = [](const SplittingCandidate& c) {
+                return std::make_tuple(
+                    c.numPatches,
+                    static_cast<long long>(std::llround(c.minJacobianDet * T(1e9))),
+                    static_cast<long long>(std::llround(c.minCornerAngleDeg * T(1e3))),
+                    static_cast<long long>(std::llround(c.maxCornerAngleDeg * T(1e3))));
+            };
+            std::set<std::tuple<int, long long, long long, long long>> seenKeys;
+            seenKeys.insert(keyOf(m_bestCandidate));
+
+            std::vector<std::pair<T, size_t>> ranked;
+            for (size_t idx = 0; idx < m_candidatePool.size(); ++idx) {
+                const auto& c = m_candidatePool[idx];
+                if (!c.isValid || c.numPatches <= 0 || c.numPatches > maxPatchesCap) continue;
+                if (!seenKeys.insert(keyOf(c)).second) continue;
+                gsMultiPatch<T> tmp(c.multiPatch);
+                tmp.computeTopology(T(1e-4), false, false);
+                T rawS = internal_splitter::evalLayoutScore(tmp, wP, wAng, wThin, wGrade, wJac);
+                ranked.emplace_back(rawS, idx);
+            }
+            std::sort(ranked.begin(), ranked.end(),
+                      [](const std::pair<T, size_t>& a, const std::pair<T, size_t>& b) {
+                          return a.first < b.first;
+                      });
+            const size_t nTry = std::min<size_t>(static_cast<size_t>(poolSize), ranked.size());
+
+            // 3. Evaluate top alternatives within poolMaxSec
+            gsMultiPatch<T> bestMp(baseMp);
+            T bestS = S0;
+            std::string bestMethod = m_bestCandidate.methodUsed;
+            bool altWon = false;
+            int nEval = 0;
+
+            for (size_t ri = 0; ri < nTry; ++ri) {
+                double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - tPoolStart).count();
+                if (elapsed >= poolMaxSec) break;
+
+                const T rawS = ranked[ri].first;
+                const size_t idx = ranked[ri].second;
+                const auto& altCand = m_candidatePool[idx];
+
+                gsMultiPatch<T> altMp(altCand.multiPatch);
+                ensureExactBoundaryConformity(altMp);
+                const double remBudget = std::min(altCollapseSec, std::max(5.0, poolMaxSec - elapsed));
+                lightPostProcess(altMp, remBudget);
+                gsASG1LocalFitter<T>::unifyPatchOrientations(altMp);
+                altMp.computeTopology(T(1e-4), false, false);
+                ++nEval;
+
+                bool ok = (altMp.nPatches() > 0 &&
+                           2 * altMp.nInterfaces() + altMp.nBoundary() == 4 * altMp.nPatches());
+                if (ok && baseDupPairs == 0 && countDupIfPairs(altMp) > 0)
+                    ok = false;
+                if (ok) {
+                    for (size_t p = 0; p < altMp.nPatches(); ++p) {
+                        if (!internal_splitter::isPatchDetSingleSign(altMp.patch(p), 21, T(1e-7)) ||
+                            internal_splitter::evalPatchMinDetDense(altMp.patch(p), 49) <= T(1e-8)) {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                if (ok && !verifyBoundaryMatch(m_domain, altMp, T(1e-4)))
+                    ok = false;
+                std::string vErr;
+                if (ok && !validateMultiPatch(m_domain, altMp, T(1e-4), &vErr, effMinAng, effMaxAng))
+                    ok = false;
+
+                T altS = internal_splitter::evalLayoutScore(altMp, wP, wAng, wThin, wGrade, wJac);
+                std::cout << "  [Pool] alt #" << ri << " (" << altCand.methodUsed
+                          << ", rawP=" << altCand.numPatches
+                          << ", rawS=" << std::fixed << std::setprecision(1) << rawS
+                          << ") -> postP=" << altMp.nPatches()
+                          << ", postS=" << altS
+                          << " (valid=" << (ok ? 1 : 0) << ")\n";
+
+                if (ok && altS < bestS - (altWon ? T(0.0) : T(1.0))) {
+                    bestS = altS;
+                    bestMp = give(altMp);
+                    bestMethod = altCand.methodUsed + "+Pool";
+                    altWon = true;
+                }
+            }
+
+            // 4. Commit winner
+            m_bestCandidate.multiPatch = give(bestMp);
+            m_bestCandidate.numPatches = static_cast<int>(m_bestCandidate.multiPatch.nPatches());
+            m_bestCandidate.distortionEnergy = evaluateDistortionEnergy(
+                m_bestCandidate.multiPatch,
+                &m_bestCandidate.minJacobianDet,
+                &m_bestCandidate.minCornerAngleDeg,
+                &m_bestCandidate.maxCornerAngleDeg);
+            m_bestCandidate.methodUsed = bestMethod;
+            m_bestCandidate.isValid = true;
+            m_poolCollapsed = true;
+
+            std::cout << "  Candidate pool: " << nEval << " evaluated, S0="
+                      << std::fixed << std::setprecision(1) << S0
+                      << " -> best=" << bestS << " (" << bestMethod
+                      << ", P=" << m_bestCandidate.numPatches << ")\n";
+        }
     }
 
-    if (m_bestCandidate.multiPatch.nPatches() > 0) {
+    if (!m_poolCollapsed && m_bestCandidate.multiPatch.nPatches() > 0) {
         ensureExactBoundaryConformity(m_bestCandidate.multiPatch);
     }
 
@@ -7219,8 +7403,323 @@ void gsPatchSplitter<T>::configureAsG1Generator(gsAsG1GeometryGenerator<T>& gene
     generator.setUseVirtualParallelogram(true);
 }
 
+// ============================================================================
+// P5-B: Polychord Sheet Collapse with Re-Optimization & Unified Layout Score
+// ============================================================================
 template <class T>
-bool gsPatchSplitter<T>::postProcessSplit(gsMultiPatch<T>& mp)
+bool gsPatchSplitter<T>::simplifyLayoutByPolychordCollapse(gsMultiPatch<T>& mp)
+{
+    using namespace internal_splitter;
+    if (!m_hasDomain || mp.nPatches() <= 2) return false;
+
+    const bool dbg = (std::getenv("GISMO_COLLAPSE_DEBUG") != nullptr);
+    const char* dumpDirEnv = std::getenv("GISMO_COLLAPSE_DUMP");
+    const std::string dumpDir = (dumpDirEnv && dumpDirEnv[0] != '\0') ? std::string(dumpDirEnv) : std::string();
+    int dumpCount = 0;
+    const auto tStart = std::chrono::steady_clock::now();
+
+    const int maxTrials = std::max(0, static_cast<int>(m_options.getInt("PolychordCollapseMaxTrials")));
+    const double maxSec = static_cast<double>(m_options.getReal("PolychordCollapseMaxSeconds"));
+    const bool doDiag = m_options.getSwitch("DiagonalCollapse");
+    const bool doSep  = m_options.getSwitch("SeparatrixRemoval");
+    const int checkPerOp = std::max(0, static_cast<int>(m_options.getInt("CollapseCheckPerOp")));
+    const T wP     = static_cast<T>(m_options.getReal("LayoutScorePatchW"));
+    const T wAng   = static_cast<T>(m_options.getReal("LayoutScoreAngleW"));
+    const T wThin  = static_cast<T>(m_options.getReal("LayoutScoreThinW"));
+    const T wGrade = static_cast<T>(m_options.getReal("LayoutScoreGradeW"));
+    const T wJac   = static_cast<T>(m_options.getReal("LayoutScoreJacW"));
+    const T smoothJointTol = static_cast<T>(m_options.getReal("SmoothJointTolDeg"));
+
+    const T domMinAng = getDomainMinCornerAngleDeg();
+    const T minAngTol = std::min(static_cast<T>(m_options.getReal("MinCornerAngleDeg")), T(0.85) * domMinAng);
+    const T effMinAng = (m_domain.numHoles() > 0)
+                      ? std::min(minAngTol, std::max(T(4.0), minAngTol - T(4.0)))
+                      : std::min(minAngTol, std::max(T(4.0), minAngTol - T(3.5)));
+    const T maxAngTol = static_cast<T>(m_options.getReal("MaxCornerAngleDeg"));
+    const T effMaxAng = std::max(maxAngTol, T(164.9));
+
+    auto evalAngleBounds = [](const gsMultiPatch<T>& m, T& outMinA, T& outMaxA) {
+        outMinA = T(360);
+        outMaxA = T(0);
+        for (size_t p = 0; p < m.nPatches(); ++p) {
+            T angs[4], mnA = 0, mxA = 180;
+            bool degen = false;
+            evalPatchCornerAnglesDeg(m.patch(p), angs, mnA, mxA, degen);
+            outMinA = std::min(outMinA, mnA);
+            outMaxA = std::max(outMaxA, mxA);
+        }
+    };
+    auto repairMicroFolds = [](gsMultiPatch<T>& m) {
+        for (size_t p = 0; p < m.nPatches(); ++p) {
+            T d0 = evalPatchMinDetDense(m.patch(p), 49);
+            if (d0 <= T(1e-8)) {
+                if (auto* tb = dynamic_cast<gsTensorBSpline<2, T>*>(&m.patch(p))) {
+                    gsTensorBSpline<2, T> bk(*tb);
+                    quickHarmonicPatchRepair(*tb, T(1e-7));
+                    if (evalPatchMinDetDense(*tb, 49) < d0)
+                        *tb = bk;
+                }
+            }
+        }
+    };
+
+    const size_t initP = mp.nPatches();
+    T curScore = evalLayoutScore(mp, wP, wAng, wThin, wGrade, wJac);
+    int nAccepted = 0, nTrials = 0;
+    int nAccSheet = 0, nAccDiag = 0, nAccSep = 0;
+    auto opNameOf = [](int v) -> const char* {
+        if (v < 10) return "sheet";
+        if (v < 20) return "diag";
+        return "sep";
+    };
+    auto sortCandTuple = [](std::vector<std::tuple<T, int, int, gsMultiPatch<T>>>& vec) {
+        std::sort(vec.begin(), vec.end(),
+                  [](const std::tuple<T, int, int, gsMultiPatch<T>>& a,
+                     const std::tuple<T, int, int, gsMultiPatch<T>>& b) {
+                      if (std::abs(std::get<0>(a) - std::get<0>(b)) > T(1e-12))
+                          return std::get<0>(a) > std::get<0>(b);
+                      if (std::get<1>(a) != std::get<1>(b))
+                          return std::get<1>(a) > std::get<1>(b);
+                      return std::get<2>(a) < std::get<2>(b);
+                  });
+    };
+
+    auto maybeDump = [&](const gsMultiPatch<T>& rawMp, const gsMultiPatch<T>& optMp,
+                         int sheetLen, int variant, const std::string& reason) {
+        if (dumpDir.empty() || dumpCount >= 3) return;
+        std::string rawPath = dumpDir + "/" + std::to_string(dumpCount) + "_raw.xml";
+        std::string optPath = dumpDir + "/" + std::to_string(dumpCount) + "_opt.xml";
+        gsFileData<T> fdRaw, fdOpt;
+        fdRaw << rawMp;
+        fdRaw.save(rawPath);
+        fdOpt << optMp;
+        fdOpt.save(optPath);
+        std::cout << "  [Collapse-DUMP] sheet=" << sheetLen << " variant=" << variant
+                  << " reason=" << reason << " raw=" << rawPath << " opt=" << optPath << "\n";
+        ++dumpCount;
+    };
+
+    auto countDupInterfacePairs = [](const gsMultiPatch<T>& m) -> int {
+        std::map<std::pair<size_t, size_t>, int> pairCnt;
+        for (auto it = m.iBegin(); it != m.iEnd(); ++it) {
+            size_t p1 = static_cast<size_t>(it->first().patch);
+            size_t p2 = static_cast<size_t>(it->second().patch);
+            if (p1 == p2) continue;
+            ++pairCnt[{std::min(p1, p2), std::max(p1, p2)}];
+        }
+        int dups = 0;
+        for (const auto& kv : pairCnt)
+            if (kv.second >= 2) ++dups;
+        return dups;
+    };
+
+    while (nTrials < maxTrials && mp.nPatches() > 2) {
+        double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - tStart).count();
+        if (elapsed >= maxSec) break;
+
+        mp.computeTopology(T(1e-4), false, false);
+        const size_t oldBnd = mp.nBoundary();
+        const size_t oldP = mp.nPatches();
+        const int oldDupPairs = countDupInterfacePairs(mp);
+        T oldMinA = T(0), oldMaxA = T(180);
+        evalAngleBounds(mp, oldMinA, oldMaxA);
+        const T minAFloor = std::min(oldMinA, T(25.0)) - T(1.0);
+        const T maxACeil  = std::max(oldMaxA, T(150.0)) + T(1.5);
+
+        std::vector<std::tuple<T, int, int, gsMultiPatch<T>>> sheetCands;
+        for (int rv = 0; rv < 3; ++rv) {
+            std::vector<std::tuple<T, int, int, gsMultiPatch<T>>> sub;
+            buildPolychordCollapseCandidates(mp, m_degree, smoothJointTol, sub, rv);
+            for (auto& item : sub) sheetCands.push_back(give(item));
+        }
+        sortCandTuple(sheetCands);
+        if (sheetCands.size() > 24) sheetCands.resize(24);
+
+        std::vector<std::tuple<T, int, int, gsMultiPatch<T>>> diagCands;
+        if (doDiag && checkPerOp > 0) {
+            for (int rv : {10, 11}) {
+                std::vector<std::tuple<T, int, int, gsMultiPatch<T>>> sub;
+                buildDiagonalCollapseCandidates(mp, m_degree, smoothJointTol, sub, rv);
+                for (auto& item : sub) diagCands.push_back(give(item));
+            }
+            sortCandTuple(diagCands);
+            if (static_cast<int>(diagCands.size()) > checkPerOp) diagCands.resize(checkPerOp);
+        }
+
+        std::vector<std::tuple<T, int, int, gsMultiPatch<T>>> sepCands;
+        if (doSep && checkPerOp > 0) {
+            buildSeparatrixRemovalCandidates(mp, m_degree, smoothJointTol, sepCands);
+            sortCandTuple(sepCands);
+            if (static_cast<int>(sepCands.size()) > checkPerOp) sepCands.resize(checkPerOp);
+        }
+
+        std::vector<std::tuple<T, int, int, gsMultiPatch<T>>> cands;
+        cands.reserve(sheetCands.size() + diagCands.size() + sepCands.size());
+        for (auto& item : sheetCands) cands.push_back(give(item));
+        for (auto& item : diagCands)  cands.push_back(give(item));
+        for (auto& item : sepCands)   cands.push_back(give(item));
+        if (cands.empty()) break;
+
+        const size_t nCheck = cands.size();
+        bool hasBest = false;
+        T bestScore = curScore - T(0.25);
+        int bestSheetLen = 0, bestVariant = 0;
+        gsMultiPatch<T> bestMp;
+
+        for (size_t ci = 0; ci < nCheck && nTrials < maxTrials; ++ci) {
+            elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - tStart).count();
+            if (elapsed >= maxSec) break;
+            ++nTrials;
+
+            const int sheetLen = std::get<1>(cands[ci]);
+            const int variant  = std::get<2>(cands[ci]);
+            gsMultiPatch<T> c = give(std::get<3>(cands[ci]));
+            gsMultiPatch<T> rawCopy;
+            const bool needRaw = (!dumpDir.empty() && dumpCount < 3);
+            if (needRaw) rawCopy = c;
+
+            harmonizeMultiPatchKnots(c);
+            repairMicroFolds(c);
+            if (c.nPatches() >= 2)
+                relaxInteriorVertices(c, 8);
+            repairMicroFolds(c);
+            optimizeWinslowBarrier(c);
+            if (c.nPatches() >= 2 && c.nPatches() <= 140)
+                optimizeCoupledInterfacesAndInteriors(c, T(1e-7), 18, true);
+            relaxInteriorVertices(c, 4);
+            relaxBadCornerAngles(c, effMinAng, effMaxAng, 6);
+            repairMicroFolds(c);
+
+            // Targeted knot-insertion + harmonic/Winslow rescue when 1..3 patches remain folded
+            std::vector<size_t> badDet;
+            for (size_t p = 0; p < c.nPatches(); ++p) {
+                if (!isPatchDetSingleSign(c.patch(p), 21, T(1e-7)) ||
+                    evalPatchMinDetDense(c.patch(p), 49) <= T(1e-8))
+                    badDet.push_back(p);
+            }
+            if (!badDet.empty() && badDet.size() <= 3) {
+                for (size_t p : badDet) {
+                    if (auto* tb = dynamic_cast<gsTensorBSpline<2, T>*>(&c.patch(p))) {
+                        for (int d = 0; d < 2; ++d)
+                            if (tb->knots(d).unique().size() < 3)
+                                tb->insertKnot(T(0.5), d, 1);
+                        quickHarmonicPatchRepair(*tb, T(1e-7));
+                        polishSinglePatchWinslow(*tb, T(1e-6));
+                    }
+                }
+                harmonizeMultiPatchKnots(c);
+                if (c.nPatches() >= 2 && c.nPatches() <= 140)
+                    optimizeCoupledInterfacesAndInteriors(c, T(1e-7), 12, true);
+                repairMicroFolds(c);
+            }
+
+            gsASG1LocalFitter<T>::unifyPatchOrientations(c);
+            c.computeTopology(T(1e-4), false, false);
+
+            if (2 * c.nInterfaces() + c.nBoundary() != 4 * c.nPatches() || c.nBoundary() > oldBnd) {
+                std::string r = "non-conforming/bnd";
+                if (dbg) std::cout << "  [Collapse-REJ] op=" << opNameOf(variant) << " sheet=" << sheetLen << " variant=" << variant
+                                   << " reason=" << r << " (" << c.nBoundary() << ">" << oldBnd << ")\n";
+                if (needRaw) maybeDump(rawCopy, c, sheetLen, variant, r);
+                continue;
+            }
+            if (m_domain.numHoles() > 0 && c.nPatches() < 4 && c.nPatches() < oldP) {
+                std::string r = "minHolePatches";
+                if (dbg) std::cout << "  [Collapse-REJ] op=" << opNameOf(variant) << " sheet=" << sheetLen
+                                   << " variant=" << variant << " reason=" << r << "\n";
+                if (needRaw) maybeDump(rawCopy, c, sheetLen, variant, r);
+                continue;
+            }
+            if (countDupInterfacePairs(c) > oldDupPairs) {
+                std::string r = "dupIfPair";
+                if (dbg) std::cout << "  [Collapse-REJ] op=" << opNameOf(variant) << " sheet=" << sheetLen
+                                   << " variant=" << variant << " reason=" << r << "\n";
+                if (needRaw) maybeDump(rawCopy, c, sheetLen, variant, r);
+                continue;
+            }
+            bool posOk = true;
+            size_t badP = 0;
+            for (size_t p = 0; p < c.nPatches(); ++p) {
+                if (!isPatchDetSingleSign(c.patch(p), 21, T(1e-7)) ||
+                    evalPatchMinDetDense(c.patch(p), 49) <= T(1e-8)) {
+                    posOk = false;
+                    badP = p;
+                    break;
+                }
+            }
+            if (!posOk) {
+                std::string r = "det<=0 patch=" + std::to_string(badP);
+                if (dbg) std::cout << "  [Collapse-REJ] op=" << opNameOf(variant) << " sheet=" << sheetLen << " variant=" << variant
+                                   << " reason=" << r << "\n";
+                if (needRaw) maybeDump(rawCopy, c, sheetLen, variant, r);
+                continue;
+            }
+
+            if (!verifyBoundaryMatch(m_domain, c, T(1e-4))) {
+                std::string r = "bdrMismatch";
+                if (dbg) std::cout << "  [Collapse-REJ] op=" << opNameOf(variant) << " sheet=" << sheetLen << " variant=" << variant
+                                   << " reason=" << r << "\n";
+                if (needRaw) maybeDump(rawCopy, c, sheetLen, variant, r);
+                continue;
+            }
+            std::string vErr;
+            if (!validateMultiPatch(m_domain, c, T(1e-4), &vErr, effMinAng, effMaxAng)) {
+                std::string r = "validate: " + vErr;
+                if (dbg) std::cout << "  [Collapse-REJ] op=" << opNameOf(variant) << " sheet=" << sheetLen << " variant=" << variant
+                                   << " reason=" << r << "\n";
+                if (needRaw) maybeDump(rawCopy, c, sheetLen, variant, r);
+                continue;
+            }
+            T cMinA = T(0), cMaxA = T(180);
+            evalAngleBounds(c, cMinA, cMaxA);
+            if (cMinA < minAFloor || cMaxA > maxACeil) {
+                std::string r = "angBound";
+                if (dbg) std::cout << "  [Collapse-REJ] op=" << opNameOf(variant) << " sheet=" << sheetLen << " variant=" << variant
+                                   << " reason=angBound [" << cMinA << "," << cMaxA
+                                   << "] vs [" << minAFloor << "," << maxACeil << "]\n";
+                if (needRaw) maybeDump(rawCopy, c, sheetLen, variant, r);
+                continue;
+            }
+            T cScore = evalLayoutScore(c, wP, wAng, wThin, wGrade, wJac);
+            if (cScore >= curScore - T(0.25)) {
+                std::string r = "score";
+                if (dbg) std::cout << "  [Collapse-REJ] op=" << opNameOf(variant) << " sheet=" << sheetLen << " variant=" << variant
+                                   << " reason=score " << cScore << " >= " << (curScore - T(0.25)) << "\n";
+                if (needRaw) maybeDump(rawCopy, c, sheetLen, variant, r);
+                continue;
+            }
+
+            if (!hasBest || cScore < bestScore) {
+                hasBest = true;
+                bestScore = cScore;
+                bestSheetLen = sheetLen;
+                bestVariant = variant;
+                bestMp = give(c);
+            }
+        }
+        if (!hasBest) break;
+        if (bestVariant < 10) ++nAccSheet;
+        else if (bestVariant < 20) ++nAccDiag;
+        else ++nAccSep;
+        std::cout << "  [Collapse] op=" << opNameOf(bestVariant) << " sheet=" << bestSheetLen
+                  << " variant=" << bestVariant
+                  << " P " << oldP << "->" << bestMp.nPatches()
+                  << " score " << std::fixed << std::setprecision(1) << curScore << "->" << bestScore << "\n";
+        mp = give(bestMp);
+        curScore = bestScore;
+        ++nAccepted;
+    }
+
+    double totSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - tStart).count();
+    std::cout << "  Polychord collapse: P " << initP << " -> " << mp.nPatches()
+              << " (accepted " << nAccepted << " / trials " << nTrials
+              << ", " << std::fixed << std::setprecision(2) << totSec << " s)"
+              << " [sheet=" << nAccSheet << " diag=" << nAccDiag << " sep=" << nAccSep << "]\n";
+    return (nAccepted > 0);
+}
+
+template <class T>
+bool gsPatchSplitter<T>::lightPostProcess(gsMultiPatch<T>& mp, double collapseMaxSec)
 {
     if (mp.nPatches() == 0) return false;
     bool changed = false;
@@ -7251,6 +7750,36 @@ bool gsPatchSplitter<T>::postProcessSplit(gsMultiPatch<T>& mp)
                 changed = true;
             }
         }
+    }
+
+    if (m_hasDomain && !m_hasInputMp && m_options.getSwitch("PolychordCollapse") && mp.nPatches() > 2) {
+        const T oldMaxSec = static_cast<T>(m_options.getReal("PolychordCollapseMaxSeconds"));
+        m_options.setReal("PolychordCollapseMaxSeconds", static_cast<T>(collapseMaxSec));
+        const bool didCollapse = simplifyLayoutByPolychordCollapse(mp);
+        m_options.setReal("PolychordCollapseMaxSeconds", oldMaxSec);
+        if (didCollapse)
+            changed = true;
+    }
+
+    return changed;
+}
+
+template <class T>
+bool gsPatchSplitter<T>::postProcessSplit(gsMultiPatch<T>& mp)
+{
+    if (mp.nPatches() == 0) return false;
+    bool changed = false;
+
+    auto multiPatchMinDetDense = [](const gsMultiPatch<T>& m) -> T {
+        T gMin = std::numeric_limits<T>::max();
+        for (size_t p = 0; p < m.nPatches(); ++p)
+            gMin = std::min(gMin, internal_splitter::evalPatchMinDetDense(m.patch(p), 49));
+        return gMin;
+    };
+
+    if (!m_poolCollapsed) {
+        if (lightPostProcess(mp, static_cast<double>(m_options.getReal("PolychordCollapseMaxSeconds"))))
+            changed = true;
     }
 
     gsMultiPatch<T> preOpt(mp);

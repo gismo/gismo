@@ -160,6 +160,8 @@ private:
     // Stage 2 & 3 Helpers
     bool optimizePolychordSplits(gsMultiPatch<T>& mp) const;
     bool reducePolychordStrips(gsMultiPatch<T>& mp);
+    bool simplifyLayoutByPolychordCollapse(gsMultiPatch<T>& mp);
+    bool lightPostProcess(gsMultiPatch<T>& mp, double collapseMaxSec);
     bool harmonizeMultiPatchKnots(gsMultiPatch<T>& mp) const;
     bool relaxAndParameterize(gsMultiPatch<T>& mp, bool runBarrier = true);
     bool formatForArgyris(gsMultiPatch<T>& mp) const;
@@ -194,6 +196,8 @@ private:
     T                   m_weightDistortion = 0.01;
 
     SplittingCandidate  m_bestCandidate;
+    std::vector<SplittingCandidate> m_candidatePool;
+    bool                m_poolCollapsed = false;
 };
 
 } // namespace gismo

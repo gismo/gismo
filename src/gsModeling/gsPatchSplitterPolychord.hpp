@@ -16,6 +16,7 @@
 
 #include <queue>
 #include <numeric>
+#include <chrono>
 
 namespace gismo {
 namespace internal_splitter {
