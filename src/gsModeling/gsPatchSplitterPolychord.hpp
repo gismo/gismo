@@ -1516,8 +1516,10 @@ bool gsPatchSplitter<T>::relaxAndParameterize(gsMultiPatch<T>& mp, bool runBarri
     T preMinDet49 = std::numeric_limits<T>::max();
     int preNeg49 = 0;
     int maxPatchKnots = 0;
+    std::vector<T> preDets49(mp.nPatches(), T(0));
     for (size_t p = 0; p < mp.nPatches(); ++p) {
         T d49 = internal_splitter::evalPatchMinDetDense(mp.patch(p), 49);
+        preDets49[p] = d49;
         preMinDet49 = std::min(preMinDet49, d49);
         if (d49 <= T(1e-8)) ++preNeg49;
         if (const auto* tb = dynamic_cast<const gsTensorBSpline<2, T>*>(&mp.patch(p)))
@@ -1527,42 +1529,44 @@ bool gsPatchSplitter<T>::relaxAndParameterize(gsMultiPatch<T>& mp, bool runBarri
     gsMultiPatch<T> preRelaxMp = mp;
 
     // Repair any individual patch with dense micro-fold first (safe per-patch interior-only repair)
-    for (size_t p = 0; p < mp.nPatches(); ++p) {
-        T d49 = internal_splitter::evalPatchMinDetDense(mp.patch(p), 49);
-        if (d49 <= T(1e-8)) {
-            if (auto* tb = dynamic_cast<gsTensorBSpline<2, T>*>(&mp.patch(p))) {
-                gsTensorBSpline<2, T> backup(*tb);
-                internal_splitter::quickHarmonicPatchRepair(*tb, T(1e-7));
-                if (internal_splitter::evalPatchMinDetDense(*tb, 49) < d49)
-                    *tb = backup;
+    if (preNeg49 > 0) {
+        for (size_t p = 0; p < mp.nPatches(); ++p) {
+            T d49 = preDets49[p];
+            if (d49 <= T(1e-8)) {
+                if (auto* tb = dynamic_cast<gsTensorBSpline<2, T>*>(&mp.patch(p))) {
+                    gsTensorBSpline<2, T> backup(*tb);
+                    internal_splitter::quickHarmonicPatchRepair(*tb, T(1e-7));
+                    if (internal_splitter::evalPatchMinDetDense(*tb, 49) < d49)
+                        *tb = backup;
+                }
             }
         }
-    }
 
-    // Check if any patch still needs SpringPatch recovery (e.g. folded Coons interior)
-    for (size_t p = 0; p < mp.nPatches(); ++p) {
-        T minDet = 0, maxDet = 0, minAbs = 0, en = 0;
-        internal_splitter::evalPatchJacobianAndWinslow(mp.patch(p), 17, minDet, maxDet, minAbs, en);
-        if (minDet <= T(1e-7) && maxDet >= -T(1e-7)) {
-            if (auto* tb = dynamic_cast<gsTensorBSpline<2, T>*>(&mp.patch(p))) {
-                // Try native gsSpringPatch from the 4 boundary curves
-                gsMultiPatch<T> bndCurves;
-                bndCurves.addPatch(tb->boundary(boundary::south));
-                bndCurves.addPatch(tb->boundary(boundary::east));
-                bndCurves.addPatch(tb->boundary(boundary::north));
-                bndCurves.addPatch(tb->boundary(boundary::west));
-                try {
-                    gsSpringPatch<T> spring(bndCurves);
-                    const gsGeometry<T>& res = spring.compute();
-                    T sMinDet = 0, sMaxDet = 0, sMinAbs = 0, sEn = 0;
-                    internal_splitter::evalPatchJacobianAndWinslow(res, 17, sMinDet, sMaxDet, sMinAbs, sEn);
-                    if ((sMinDet > T(1e-7)) || (sMaxDet < -T(1e-7)) || (sMinDet > minDet)) {
-                        if (const auto* sTb = dynamic_cast<const gsTensorBSpline<2, T>*>(&res)) {
-                            *tb = *sTb;
+        // Check if any patch still needs SpringPatch recovery (e.g. folded Coons interior)
+        for (size_t p = 0; p < mp.nPatches(); ++p) {
+            T minDet = 0, maxDet = 0, minAbs = 0, en = 0;
+            internal_splitter::evalPatchJacobianAndWinslow(mp.patch(p), 17, minDet, maxDet, minAbs, en);
+            if (minDet <= T(1e-7) && maxDet >= -T(1e-7)) {
+                if (auto* tb = dynamic_cast<gsTensorBSpline<2, T>*>(&mp.patch(p))) {
+                    // Try native gsSpringPatch from the 4 boundary curves
+                    gsMultiPatch<T> bndCurves;
+                    bndCurves.addPatch(tb->boundary(boundary::south));
+                    bndCurves.addPatch(tb->boundary(boundary::east));
+                    bndCurves.addPatch(tb->boundary(boundary::north));
+                    bndCurves.addPatch(tb->boundary(boundary::west));
+                    try {
+                        gsSpringPatch<T> spring(bndCurves);
+                        const gsGeometry<T>& res = spring.compute();
+                        T sMinDet = 0, sMaxDet = 0, sMinAbs = 0, sEn = 0;
+                        internal_splitter::evalPatchJacobianAndWinslow(res, 17, sMinDet, sMaxDet, sMinAbs, sEn);
+                        if ((sMinDet > T(1e-7)) || (sMaxDet < -T(1e-7)) || (sMinDet > minDet)) {
+                            if (const auto* sTb = dynamic_cast<const gsTensorBSpline<2, T>*>(&res)) {
+                                *tb = *sTb;
+                            }
                         }
+                    } catch (...) {
+                        // Keep existing patch if spring construction fails
                     }
-                } catch (...) {
-                    // Keep existing patch if spring construction fails
                 }
             }
         }

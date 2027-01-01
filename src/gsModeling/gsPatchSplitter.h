@@ -143,14 +143,12 @@ public:
 
 private:
     // Splitting Core
-    SplittingCandidate computeCrossFieldSplitting();
+    SplittingCandidate computeCrossFieldSplitting(int extBestP = -1);
     SplittingCandidate computeMedialAxisSplitting();
     SplittingCandidate computeFieldGuidedMedialSplitting();
     SplittingCandidate computeTemplateSplitting();
     SplittingCandidate computeHoleFreeStructuralSplitting();
     SplittingCandidate computeMultiHoleStructuralTemplates();
-    SplittingCandidate computeHoleFreeTriangulationSplitting();
-    SplittingCandidate computeMultiHoleTriangulationSplitting(bool coarseOnly = false);
 
     // Mode A Helpers
     SplittingCandidate computeModeACoarseLayout();

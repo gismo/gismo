@@ -999,8 +999,6 @@ inline bool buildHarmonicCurvedOGrid(
 
     // 3. Evaluate 5-patch curved O-grid candidates across Poisson level sets
     //    using BOTH outward -grad(phi) streamlines from the core AND inward +grad(phi) streamlines from the outer loop!
-    const bool oDbg = (std::getenv("GISMO_CF_DEBUG") != nullptr);
-    int dbgTraced = 0, dbgOrderOk = 0, dbgAngOk = 0, dbgDetOk = 0;
     T bestScore = -T(1e9);
     gsMultiPatch<T> bestMp;
     T bestFallbackScore = -T(1e9);
@@ -1018,7 +1016,6 @@ inline bool buildHarmonicCurvedOGrid(
                               std::array<std::vector<gsPoint2D<T>>, 4>& spokePolys,
                               const std::function<std::vector<gsPoint2D<T>>(T, T)>& extractIsoSubPoly,
                               T isoTot) {
-        ++dbgTraced;
         // Verify cyclic CCW order on both outer loop and core loop
         T sumB = T(0), sumI = T(0);
         for (int k = 0; k < 4; ++k) {
@@ -1034,7 +1031,6 @@ inline bool buildHarmonicCurvedOGrid(
         }
         if (std::abs(sumB - vl.totalArcLen) > T(0.05) * vl.totalArcLen ||
             std::abs(sumI - isoTot) > T(0.05) * isoTot) return;
-        ++dbgOrderOk;
 
         CurveSeg<T> bEdge[4], cCore[4], spoke[4];
         for (int k = 0; k < 4; ++k) {
@@ -1102,10 +1098,8 @@ inline bool buildHarmonicCurvedOGrid(
             minDetAll = std::min(minDetAll, d49);
             if (d49 <= T(1e-8)) ++nNeg;
         }
-        ++dbgAngOk;
         T maxER = evalMultiPatchMaxEdgeRatio(candMp);
         if (nNeg == 0) {
-            ++dbgDetOk;
             T sc = minEfAll + T(4.0) * std::log(std::max(T(1e-9), minDetAll)) - T(4.0) * std::max(T(0), maxER - T(3.2));
             if (sc > bestScore) { bestScore = sc; bestMp = give(candMp); }
         } else {
@@ -1288,10 +1282,6 @@ inline bool buildHarmonicCurvedOGrid(
         }
     }
 
-    if (oDbg) {
-        std::cerr << "[CF_DBG] Stage2A stats: traced=" << dbgTraced << " orderOk=" << dbgOrderOk
-                  << " angOk=" << dbgAngOk << " detOk=" << dbgDetOk << "\n";
-    }
     if (bestMp.nPatches() == 5) {
         outMp = give(bestMp);
         return true;
@@ -2625,8 +2615,6 @@ inline bool buildSimultaneousMotorcycleTMesh(
         }
     };
 
-    const bool mDbg = (std::getenv("GISMO_CF_DEBUG") != nullptr);
-
     // Rectify loop: convert ALL raw faces into exact 4-corner non-reflex RectFaces!
     std::vector<std::vector<int>> rawFaces;
     for (int rectIter = 0; rectIter < 120; ++rectIter) {
@@ -2976,7 +2964,6 @@ inline bool buildSimultaneousMotorcycleTMesh(
 
     // Build final RectFaces from rectified rawFaces
     if (!buildHalfEdgesAndExtractRawFaces(rawFaces)) {
-        if (mDbg) std::cerr << "[CF_DBG] MotoFail: rawFaces empty\n";
         return false;
     }
     // Verify 100% forward boundary half-edge coverage (catches any unbridged hole or dropped face early!)
@@ -2989,7 +2976,6 @@ inline bool buildSimultaneousMotorcycleTMesh(
             if (G.halfEdges[h].forward && G.segs[G.halfEdges[h].segIdx].isBoundary && !heUsed[h])
                 ++missBnd;
         if (missBnd > 0) {
-            if (mDbg) std::cerr << "[CF_DBG] MotoFail: missing " << missBnd << " forward boundary HEs\n";
             return false;
         }
     }
@@ -3022,12 +3008,6 @@ inline bool buildSimultaneousMotorcycleTMesh(
             for (size_t i = 4; i < scored.size(); ++i)
                 if (vAng[scored[i].second] < T(115.0) || vAng[scored[i].second] > T(240.0)) mildDrop = false;
             if (!mildDrop) {
-                if (mDbg) {
-                    std::cerr << "[CF_DBG] MotoFail: face " << fi << "/" << rawFaces.size()
-                              << " M=" << M << " K=" << cPos.size() << " angs=[";
-                    for (int k : cPos) std::cerr << vAng[k] << " ";
-                    std::cerr << "]\n";
-                }
                 return false;
             }
             cPos.clear();
@@ -3035,10 +3015,6 @@ inline bool buildSimultaneousMotorcycleTMesh(
             std::sort(cPos.begin(), cPos.end());
         }
         if (cPos.size() != 4) {
-            if (mDbg) {
-                std::cerr << "[CF_DBG] MotoFail: face " << fi << "/" << rawFaces.size()
-                          << " M=" << M << " K=" << cPos.size() << "\n";
-            }
             return false;
         }
 

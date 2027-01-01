@@ -566,8 +566,6 @@ inline bool emitRobustOGrid5(
     T bestScore = T(1e18);
     T bestFallbackAng = -T(1e18);
     std::vector<std::array<CurveSeg<T>, 4>> fallbackQuads;
-    int dbgGeomOk = 0;
-    T dbgMaxWorstDet = -T(1e18), dbgBestMinA = T(0), dbgBestMaxA = T(180);
 
     for (const auto& ctr : centers) {
         T rLoc = mergedPointToPolyDist(ctr, capPoly);
@@ -706,11 +704,6 @@ inline bool emitRobustOGrid5(
                         worstDet = std::min(worstDet, md);
                         if (worstDet <= T(1e-7)) break; // Early exit on first unrepairable sub-patch!
                     }
-                    if (worstDet > dbgMaxWorstDet) {
-                        dbgMaxWorstDet = worstDet;
-                        dbgBestMinA = worstMinA;
-                        dbgBestMaxA = worstMaxA;
-                    }
 
                     if (worstDet > T(1e-7) && worstMinA >= minAllowedA && worstMaxA < T(172.0)) {
                         T efAng = std::min(worstMinA, T(180.0) - worstMaxA);
@@ -737,7 +730,6 @@ inline bool emitRobustOGrid5(
                 }
                 bool straightClean = false;
                 if (straightOk) {
-                    ++dbgGeomOk;
                     CurveSeg<T> spoke[4];
                     for (int k = 0; k < 4; ++k) spoke[k] = makeStraightSeg(Q[k], P[k], degree);
                     straightClean = evalSpokeCandidate(spoke);
@@ -788,7 +780,6 @@ inline bool emitRobustOGrid5(
                             if (!kBuilt) { hOk = false; break; }
                         }
                         if (!hOk || !spokesDisjoint(hSpoke)) continue;
-                        ++dbgGeomOk;
                         if (evalSpokeCandidate(hSpoke)) break;
                     }
                 }
@@ -942,7 +933,6 @@ inline bool emitRobustOGrid5(
                 T minAllowedA = std::max(T(1.8), std::min(origMinA * T(0.44), std::max(T(4.2), minTargetAngDeg - T(1.0))));
                 if (worstMaxA >= T(172.0) || worstMinA < minAllowedA) continue;
 
-                ++dbgGeomOk;
                 T worstDet = std::numeric_limits<T>::max();
                 for (int p = 0; p < 5; ++p) {
                     std::unique_ptr<gsTensorBSpline<2, T>> tb(
@@ -1002,11 +992,6 @@ inline bool emitRobustOGrid5(
                     }
                     worstDet = std::min(worstDet, md);
                     if (worstDet <= T(1e-7)) break;
-                }
-                if (worstDet > dbgMaxWorstDet) {
-                    dbgMaxWorstDet = worstDet;
-                    dbgBestMinA = worstMinA;
-                    dbgBestMaxA = worstMaxA;
                 }
                 if (worstDet > T(1e-7)) {
                     for (auto& q : cand5) outQuads.push_back(std::move(q));
@@ -1165,7 +1150,6 @@ inline bool emitRobustOGrid5(
                     T minAllowedA = std::max(T(1.8), std::min(origMinA * T(0.44), std::max(T(4.2), minTargetAngDeg - T(1.0))));
                     if (worstMaxA >= T(172.0) || worstMinA < minAllowedA) continue;
 
-                    ++dbgGeomOk;
                     T worstDet = std::numeric_limits<T>::max();
                     for (int p = 0; p < 5; ++p) {
                         std::unique_ptr<gsTensorBSpline<2, T>> tb(
@@ -1225,11 +1209,6 @@ inline bool emitRobustOGrid5(
                         worstDet = std::min(worstDet, md);
                         if (worstDet <= T(1e-7)) break;
                     }
-                    if (worstDet > dbgMaxWorstDet) {
-                        dbgMaxWorstDet = worstDet;
-                        dbgBestMinA = worstMinA;
-                        dbgBestMaxA = worstMaxA;
-                    }
                     if (worstDet > T(1e-7)) {
                         for (auto& q : cand5) outQuads.push_back(std::move(q));
                         return true;
@@ -1239,11 +1218,6 @@ inline bool emitRobustOGrid5(
         }
     }
 
-    if (std::getenv("GISMO_MERGED_DEBUG") != nullptr) {
-        std::cerr << "  [emitOGrid FAIL] origAngs=[" << origAngs[0] << "," << origAngs[1] << "," << origAngs[2] << "," << origAngs[3]
-                  << "] geomOk=" << dbgGeomOk << " bestDet=" << dbgMaxWorstDet
-                  << " ang=[" << dbgBestMinA << "," << dbgBestMaxA << "]\n";
-    }
     return false;
 }
 
@@ -2730,7 +2704,6 @@ inline bool sliceNecksAndBalanceParity(
         std::set<std::pair<int, int>> addedCutPairs;
         struct AcceptedCutSeg { int u, v, ci; gsPoint2D<T> p, q; };
         std::vector<AcceptedCutSeg> acceptedSegs;
-        const bool dcelDbg = (std::getenv("GISMO_MERGED_DEBUG") != nullptr);
         for (size_t ci = 0; ci < out.cuts.size(); ++ci) {
             int u = cutNodes[ci].first, v = cutNodes[ci].second;
             if (u < 0 || v < 0 || u == v) continue;
@@ -2740,8 +2713,6 @@ inline bool sliceNecksAndBalanceParity(
             for (const auto& ac : acceptedSegs) {
                 if (u == ac.u || u == ac.v || v == ac.u || v == ac.v) continue;
                 if (segProperIntersect(out.nodes[u].pt, out.nodes[v].pt, ac.p, ac.q)) {
-                    if (dcelDbg)
-                        std::cerr << "[MERGED] M3 WARNING skipped crossing cut ci=" << ci << " vs cj=" << ac.ci << "\n";
                     crossesExisting = true;
                     break;
                 }
@@ -2813,9 +2784,6 @@ inline bool sliceNecksAndBalanceParity(
                                 T unwrapped = (rel > sectorRad && distToOut <= distToIn) ? (rel - twoPiDcel) : rel;
                                 rays[ri].relKey = clamped;
                                 rays[ri].tieKey = unwrapped;
-                                if (dcelDbg)
-                                    std::cerr << "[MERGED] M3 clamped cut ray at v=" << v
-                                              << " (rel=" << rel << " -> " << clamped << ")\n";
                             } else {
                                 rays[ri].relKey = rel;
                                 rays[ri].tieKey = rel;
@@ -2995,8 +2963,6 @@ inline bool sliceNecksAndBalanceParity(
         std::set<int> innerLoops;
         int curBad = detectSlitOrPinchedHole(badH, innerLoops);
         if (curBad == 0 || badH < 0) break;
-        if (std::getenv("GISMO_MERGED_DEBUG") != nullptr)
-            std::cerr << "[MERGED] M3 Slit detected in hub=" << badH << " nBad=" << curBad << " nInnerLoops=" << innerLoops.size() << "\n";
 
         const auto& sides = out.hubs[badH].sidesCCW;
         std::vector<gsPoint2D<T>> badHubPoly;
@@ -3107,6 +3073,9 @@ inline bool sliceNecksAndBalanceParity(
                 tried.push_back(pc);
             }
             for (const auto& pc : tried) {
+                auto savedCuts  = out.cuts;
+                auto savedNodes = out.nodes;
+                auto savedHubs  = out.hubs;
                 CrossCut<T> cc;
                 cc.id = static_cast<int>(out.cuts.size());
                 cc.sleeveIdx = -1;
@@ -3122,8 +3091,9 @@ inline bool sliceNecksAndBalanceParity(
                                     (newBad == curBad && !chkL.empty() && chkL.size() < innerLoops.size());
                     if (improved) return true;
                 }
-                out.cuts.pop_back();
-                buildDCELAndTraceHubs();
+                out.cuts  = std::move(savedCuts);
+                out.nodes = std::move(savedNodes);
+                out.hubs  = std::move(savedHubs);
             }
             return false;
         };
@@ -3149,29 +3119,6 @@ inline bool sliceNecksAndBalanceParity(
             }
         }
         if (!fixedOne) break;
-    }
-    if (std::getenv("GISMO_MERGED_DEBUG") != nullptr) {
-        int chkH = -1; std::set<int> chkL;
-        int remBad = detectSlitOrPinchedHole(chkH, chkL);
-        if (remBad > 0) {
-            std::cerr << "[MERGED] M3 post-slit nBad=" << remBad << " badH=" << chkH << " innerL={";
-            for (int l : chkL) std::cerr << l << ",";
-            std::cerr << "} sides=[";
-            if (chkH >= 0 && chkH < static_cast<int>(out.hubs.size())) {
-                for (const auto& sd : out.hubs[chkH].sidesCCW) {
-                    if (sd.isCrossCut) {
-                        int cid = sd.cutId;
-                        if (cid >= 0 && cid < static_cast<int>(out.cuts.size()))
-                            std::cerr << "C" << cid << "(" << out.cuts[cid].loopA << "-" << out.cuts[cid].loopB << ") ";
-                        else
-                            std::cerr << "C" << cid << " ";
-                    } else {
-                        std::cerr << "L" << sd.loopIdx << " ";
-                    }
-                }
-            }
-            std::cerr << "]\n";
-        }
     }
 
     // Stage 1B: Absorb redundant B=2 boundary blisters and B=3 triangular pockets/junctions into their neighbor hub
@@ -3317,14 +3264,17 @@ inline bool sliceNecksAndBalanceParity(
         }
         if (cutToDrop < 0) break;
 
-        auto backupCuts = out.cuts;
+        auto backupCuts  = out.cuts;
+        auto backupNodes = out.nodes;
+        auto backupHubs  = out.hubs;
         std::pair<gsPoint2D<T>, gsPoint2D<T>> droppedEnds = {out.cuts[cutToDrop].ptA, out.cuts[cutToDrop].ptB};
         out.cuts.erase(out.cuts.begin() + cutToDrop);
         int tmpBadH = -1;
         std::set<int> tmpInner;
         if (!buildDCELAndTraceHubs() || detectSlitOrPinchedHole(tmpBadH, tmpInner) > 0) {
-            out.cuts = std::move(backupCuts);
-            buildDCELAndTraceHubs();
+            out.cuts  = std::move(backupCuts);
+            out.nodes = std::move(backupNodes);
+            out.hubs  = std::move(backupHubs);
             blockedCuts.push_back(droppedEnds);
         }
     }
@@ -3598,13 +3548,6 @@ inline bool sliceNecksAndBalanceParity(
 // ============================================================================
 // Module 4: Singularity-Seeded Macro-Triangulation & Exact Flip/Bitmask Pairing
 // ============================================================================
-
-template <class T>
-struct HubLocalQuad {
-    // Vertices: [0..N-1] are boundary vertices of hub, [N..] are interior Steiner vertices
-    std::array<int, 4> v;
-    std::array<gsPoint2D<T>, 4> pts;
-};
 
 // Exact O(N^4) DP globally optimal chord quadrangulation of an even N-gon (I == 0, zero K_{1,3} deadlocks!)
 // Uses EXACT curved CAD boundary tangents from `edgesCCW` for every corner angle and chord clearance check!
@@ -4883,6 +4826,7 @@ inline bool quadrangulateByTriangulationBlossomShift(
             return true;
         };
 
+    bool usedCDTAlready = false;
     if (!tryEarClip(true, tris)) {
         // Try inserting deep interior pole + star fan if star-shaped
         gsPoint2D<T> pole; T rPole = T(0);
@@ -4907,17 +4851,13 @@ inline bool quadrangulateByTriangulationBlossomShift(
             }
         }
 
-        bool usedCDTAlready = false;
         if (!fanOk && !trySteinerEarClip(tris)) {
             if (tryConstrainedInteriorCDT(tris)) {
                 usedCDTAlready = true;
             } else if (!tryEarClip(false, tris)) {
-                if (std::getenv("GISMO_MERGED_DEBUG") != nullptr)
-                    std::cerr << "[MERGED] BlossomShift earClip+CDT fail N=" << N << "\n";
                 return false;
             }
         }
-        (void)usedCDTAlready;
     }
 
     auto isBndEdge = [&](int a, int b) -> bool {
@@ -5288,8 +5228,13 @@ inline bool quadrangulateByTriangulationBlossomShift(
     std::vector<LTri> savedCdtTris;
     std::vector<gsPoint2D<T>> savedCdtPts;
     bool hasSavedCdt = false;
+    if (usedCDTAlready) {
+        savedCdtTris = tris;
+        savedCdtPts = allPts;
+        hasSavedCdt = true;
+    }
     bool okMatch = runBlossomMatchingPipeline(tris, allPts, qvList);
-    if (!okMatch) {
+    if (!okMatch && !usedCDTAlready) {
         // Retry seamlessly on a fresh Constrained Delaunay triangulation of hubPoly!
         std::vector<LTri> cdtTris;
         std::vector<gsPoint2D<T>> savedPts = allPts;
@@ -5482,8 +5427,6 @@ inline bool quadrangulateByTriangulationBlossomShift(
     }
 
     if (!okMatch) {
-        if (std::getenv("GISMO_MERGED_DEBUG") != nullptr)
-            std::cerr << "[MERGED] BlossomShift fail N=" << N << " nT=" << tris.size() << "\n";
         return false;
     }
 
@@ -5879,8 +5822,6 @@ inline bool quadrangulateGeneralEvenPoly(
     }
 
     // Tier D: Universal polynomial-time Triangulation + Lawson + Edmonds' Blossom + Dual-Distance Claw-Flip finisher!
-    if (std::getenv("GISMO_MERGED_DEBUG") != nullptr)
-        std::cerr << "  [M4 TierD] N=" << N << " depth=" << depth << " budget=" << budget << "\n";
     return quadrangulateByTriangulationBlossomShift(edgesCCW, bndPts, hubPoly, densePolys, degree, outQuads);
 }
 
@@ -6116,8 +6057,6 @@ inline bool pairJunctionHubsExact(
         }
 
         if (!hasAnySolution) {
-            if (std::getenv("GISMO_MERGED_DEBUG") != nullptr)
-                std::cerr << "[MERGED] M4 hub fail id=" << hub.id << " N=" << hub.sidesCCW.size() << " I=" << singPts.size() << "\n";
             return false;
         }
 
@@ -6147,26 +6086,6 @@ inline bool pairJunctionHubsExact(
             }
             emitQuadFace(gv, rq, isB);
         }
-    }
-
-    if (std::getenv("GISMO_MERGED_DEBUG") != nullptr) {
-        std::map<std::pair<int, int>, int> edgeInc;
-        int degF = 0;
-        for (const auto& f : outGraph.faces) {
-            if (f.v[0] == f.v[1] || f.v[1] == f.v[2] || f.v[2] == f.v[3] || f.v[3] == f.v[0] ||
-                f.v[0] == f.v[2] || f.v[1] == f.v[3])
-                ++degF;
-            for (int k = 0; k < 4; ++k) {
-                int lo = std::min(f.v[k], f.v[(k + 1) % 4]);
-                int hi = std::max(f.v[k], f.v[(k + 1) % 4]);
-                edgeInc[{lo, hi}]++;
-            }
-        }
-        int nonManE = 0;
-        for (const auto& kv : edgeInc)
-            if (kv.second > 2) ++nonManE;
-        if (nonManE > 0 || degF > 0)
-            std::cerr << "[MERGED] M4 audit nonManE=" << nonManE << " degF=" << degF << "\n";
     }
 
     return !outGraph.faces.empty();
@@ -6293,7 +6212,8 @@ inline bool realizeHermiteMultiPatch(
 
     auto buildAndEvalFace = [&](int fi, const CurveSeg<T>* overrideSeg, int overrideEi,
                                 std::unique_ptr<gsTensorBSpline<2, T>>& outPatch,
-                                T& outMinDet, T& outMinA, T& outMaxA) -> bool {
+                                T& outMinDet, T& outMinA, T& outMaxA,
+                                bool rejectBadAngles = false) -> bool {
         const auto& f = graph.faces[fi];
         CurveSeg<T> c[4];
         for (int k = 0; k < 4; ++k) {
@@ -6303,6 +6223,8 @@ inline bool realizeHermiteMultiPatch(
         }
         T ef = T(0);
         eval4SegCornerAnglesDeg(c[0], c[1], c[2], c[3], outMinA, outMaxA, ef);
+        if (rejectBadAngles && (outMinA < T(10.0) || outMaxA > T(162.0)))
+            return false;
         outPatch.reset(makeCoonsFromCCWCycle(c[0], c[1], c[2], c[3], degree));
         if (!outPatch) return false;
         outMinDet = evalPatchMinDetDense(*outPatch, 25);
@@ -6376,7 +6298,7 @@ inline bool realizeHermiteMultiPatch(
             std::vector<int> tInv(edgeFaces[ei].size(), 0);
             for (size_t k = 0; k < edgeFaces[ei].size(); ++k) {
                 int fi = edgeFaces[ei][k];
-                if (!buildAndEvalFace(fi, &cand, ei, trialP[k], tDet[k], tMinA[k], tMaxA[k])) {
+                if (!buildAndEvalFace(fi, &cand, ei, trialP[k], tDet[k], tMinA[k], tMaxA[k], faceMinDet[fi] > T(1e-6))) {
                     accept = false; break;
                 }
                 tInv[k] = countInvertedControlNetCells(*trialP[k]);
@@ -6422,7 +6344,18 @@ inline bool realizeHermiteMultiPatch(
 // ============================================================================
 
 template <class T>
-inline bool buildFieldGuidedMedialMultiPatch(
+struct FieldGuidedMedialCache {
+    bool ready = false;
+    bool fastPathDone = false;
+    bool hasAnyCorner = false;
+    bool hasLastCutSig = false;
+    MedialBackbone<T> bb;
+    GuidedCrossField<T> gcf;
+    std::vector<std::tuple<int, int, long long, long long, long long, long long, long long, long long>> lastCutSig;
+};
+
+template <class T>
+inline bool buildFieldGuidedMedialMultiPatchCached(
     const gsPlanarDomain<T>& dom,
     int degree,
     T smoothJointTolDeg,
@@ -6431,11 +6364,22 @@ inline bool buildFieldGuidedMedialMultiPatch(
     T thetaPruneDeg = T(45.0),
     T junctionMergeRatio = T(0.32),
     T alphaMAT = T(2.5),
-    bool strictCutSnap = true)
+    bool strictCutSnap = true,
+    FieldGuidedMedialCache<T>* cache = nullptr)
 {
-    const bool dbg = (std::getenv("GISMO_MERGED_DEBUG") != nullptr);
     outMp.clear();
+    if (cache && cache->fastPathDone) return false;
 
+    MedialBackbone<T> bb;
+    GuidedCrossField<T> gcf;
+    const MedialBackbone<T>* bbPtr = nullptr;
+    const GuidedCrossField<T>* gcfPtr = nullptr;
+
+    if (cache && cache->ready) {
+        if (!strictCutSnap && !cache->hasAnyCorner) return false;
+        bbPtr = &cache->bb;
+        gcfPtr = &cache->gcf;
+    } else {
     // Fast canonical 0-hole convexish 4-corner quad -> 1 patch
     if (dom.numHoles() == 0 && dom.outer().size() == 4) {
         CurveSeg<T> s4[4];
@@ -6447,12 +6391,17 @@ inline bool buildFieldGuidedMedialMultiPatch(
         if (isStrictlyConvexQuad(c4)) {
             std::unique_ptr<gsTensorBSpline<2, T>> p0(makeCoonsFromCCWCycle(s4[0], s4[1], s4[2], s4[3], degree));
             if (p0) {
-                if (evalPatchMinDetDense(*p0, 49) <= T(1e-7)) quickHarmonicPatchRepair(*p0, T(1e-7));
+                T md0 = evalPatchMinDetDense(*p0, 49);
+                if (md0 <= T(1e-7)) {
+                    quickHarmonicPatchRepair(*p0, T(1e-7));
+                    md0 = evalPatchMinDetDense(*p0, 49);
+                }
                 T angs[4], mnA = 0, mxA = 180; bool degen = false;
                 evalPatchCornerAnglesDeg(*p0, angs, mnA, mxA, degen);
-                if (!degen && mnA > T(10) && mxA < T(162) && evalPatchMinDetDense(*p0, 49) > T(1e-7)) {
+                if (!degen && mnA > T(10) && mxA < T(162) && md0 > T(1e-7)) {
                     outMp.addPatch(typename gsGeometry<T>::uPtr(p0.release()));
                     outMp.computeTopology(T(1e-4), false, false);
+                    if (cache) cache->fastPathDone = true;
                     return true;
                 }
             }
@@ -6460,30 +6409,23 @@ inline bool buildFieldGuidedMedialMultiPatch(
     }
 
     // Module 1: Boundary CDT & Pruned MAT Backbone
-    MedialBackbone<T> bb;
-    if (!buildMedialBackbone(dom, degree, smoothJointTolDeg, targetHFrac, thetaPruneDeg, junctionMergeRatio, bb)) {
-        if (dbg) std::cerr << "[MERGED] Module 1 (buildMedialBackbone) failed.\n";
+    if (!buildMedialBackbone(dom, degree, smoothJointTolDeg, targetHFrac, thetaPruneDeg, junctionMergeRatio, bb))
         return false;
-    }
-    if (dbg) {
-        std::cerr << "[MERGED] M1: loops=" << bb.vloops.size()
-                  << " cdtT=" << bb.cdt.tris.size()
-                  << " sleeves=" << bb.sleeves.size()
-                  << " macroNodes=" << bb.macroNodes.size() << "\n";
-    }
 
     // Fast smooth 0-corner hole-free domain -> try 5-patch O-grid ONLY if all 5 patches are dense-injective
+    GuidedCrossField<T> gcf0;
+    bool hasGcf0 = false;
     if (dom.numHoles() == 0 && !bb.vloops.empty() && bb.vloops[0].corners.empty()) {
-        GuidedCrossField<T> gcf0;
         gsMultiPatch<T> ogridMp;
-        if (solveMATGuided4RoSy(bb, gcf0, alphaMAT) &&
+        hasGcf0 = solveMATGuided4RoSy(bb, gcf0, alphaMAT);
+        if (hasGcf0 &&
             buildHarmonicCurvedOGrid(dom, bb.vloops, gcf0.fineMesh, gcf0.accel, degree, ogridMp)) {
             bool oOk = (ogridMp.nPatches() > 0);
             for (size_t p = 0; p < ogridMp.nPatches() && oOk; ++p)
                 if (evalPatchMinDetDense(ogridMp.patch(p), 49) <= T(1e-7)) oOk = false;
             if (oOk) {
                 outMp = give(ogridMp);
-                if (dbg) std::cerr << "[MERGED] Fast smooth O-grid P=" << outMp.nPatches() << "\n";
+                if (cache) cache->fastPathDone = true;
                 return true;
             }
         }
@@ -6549,9 +6491,12 @@ inline bool buildFieldGuidedMedialMultiPatch(
                 if (!q[0].bsp || !q[1].bsp || !q[2].bsp || !q[3].bsp) return;
                 std::unique_ptr<gsTensorBSpline<2, T>> np(makeCoonsFromCCWCycle(q[0], q[1], q[2], q[3], degree));
                 if (!np) return;
-                if (evalPatchMinDetDense(*np, 49) <= T(1e-6))
+                T md = evalPatchMinDetDense(*np, 49);
+                if (md <= T(1e-6)) {
                     quickHarmonicPatchRepair(*np, T(1e-6));
-                if (!isPatchDetSingleSign(*np, 21, T(1e-7)) || evalPatchMinDetDense(*np, 49) <= T(1e-6))
+                    md = evalPatchMinDetDense(*np, 49);
+                }
+                if (md <= T(1e-6))
                     return;
                 T angs[4], mnA = 0, mxA = 180; bool deg = false;
                 evalPatchCornerAnglesDeg(*np, angs, mnA, mxA, deg);
@@ -6741,54 +6686,91 @@ inline bool buildFieldGuidedMedialMultiPatch(
         }
         if (found2Lane) {
             outMp = give(best2Lane);
-            if (dbg) std::cerr << "[MERGED] Fast 2-lane longitudinal mesh P=" << outMp.nPatches() << " (0 O-rings!)\n";
+            if (cache) cache->fastPathDone = true;
             return true;
         }
     }
 
-    // Module 2: MAT-Guided 4-RoSy Cross-Field
-    GuidedCrossField<T> gcf;
-    if (!solveMATGuided4RoSy(bb, gcf, alphaMAT)) {
-        if (dbg) std::cerr << "[MERGED] Module 2 (solveMATGuided4RoSy) failed.\n";
+    // Module 2: MAT-Guided 4-RoSy Cross-Field (reuse gcf0 if already solved for smooth 0-corner domain)
+    if (hasGcf0) {
+        gcf = std::move(gcf0);
+    } else if (!solveMATGuided4RoSy(bb, gcf, alphaMAT)) {
         return false;
     }
-    if (dbg) {
-        std::cerr << "[MERGED] M2: fineT=" << gcf.fineMesh.tris.size()
-                  << " sings=" << gcf.field.singularities.size() << "\n";
+
+    if (cache) {
+        cache->bb = std::move(bb);
+        cache->gcf = std::move(gcf);
+        cache->hasAnyCorner = false;
+        for (const auto& vl : cache->bb.vloops) {
+            if (!vl.corners.empty()) { cache->hasAnyCorner = true; break; }
+        }
+        cache->ready = true;
+        bbPtr = &cache->bb;
+        gcfPtr = &cache->gcf;
+    } else {
+        bbPtr = &bb;
+        gcfPtr = &gcf;
     }
+    } // end else (!cache || !cache->ready)
+
+    const MedialBackbone<T>& bbRef = *bbPtr;
+    const GuidedCrossField<T>& gcfRef = *gcfPtr;
 
     // Module 3: Optimal Neck Slicing & 1-Layer Parity Balancing
     SlicedDecomposition<T> sliced;
-    if (!sliceNecksAndBalanceParity(bb, gcf, degree, sliced, strictCutSnap)) {
-        if (dbg) std::cerr << "[MERGED] Module 3 (sliceNecksAndBalanceParity) failed.\n";
+    if (!sliceNecksAndBalanceParity(bbRef, gcfRef, degree, sliced, strictCutSnap))
         return false;
-    }
-    if (dbg) {
-        std::cerr << "[MERGED] M3: cuts=" << sliced.cuts.size()
-                  << " hubs=" << sliced.hubs.size() << " [sides:";
-        for (const auto& h : sliced.hubs)
-            std::cerr << " " << h.sidesCCW.size() << "(I=" << h.singularityIds.size() << ")";
-        std::cerr << "]\n";
+
+    if (cache) {
+        std::vector<std::tuple<int, int, long long, long long, long long, long long, long long, long long>> cutSig;
+        cutSig.reserve(sliced.cuts.size());
+        for (const auto& c : sliced.cuts) {
+            cutSig.emplace_back(
+                c.loopA, c.loopB,
+                static_cast<long long>(std::llround(c.arcSA * T(1e7))),
+                static_cast<long long>(std::llround(c.arcSB * T(1e7))),
+                static_cast<long long>(std::llround(c.ptA.x * T(1e7))),
+                static_cast<long long>(std::llround(c.ptA.y * T(1e7))),
+                static_cast<long long>(std::llround(c.ptB.x * T(1e7))),
+                static_cast<long long>(std::llround(c.ptB.y * T(1e7))));
+        }
+        std::sort(cutSig.begin(), cutSig.end());
+        if (strictCutSnap) {
+            cache->lastCutSig = std::move(cutSig);
+            cache->hasLastCutSig = true;
+        } else if (cache->hasLastCutSig && cutSig == cache->lastCutSig) {
+            return false;
+        }
     }
 
     // Module 4: Singularity-Seeded Macro-Triangulation & Exact Pairing
     MacroQuadGraph<T> graph;
-    if (!pairJunctionHubsExact(bb, gcf, sliced, degree, graph)) {
-        if (dbg) std::cerr << "[MERGED] Module 4 (pairJunctionHubsExact) failed.\n";
+    if (!pairJunctionHubsExact(bbRef, gcfRef, sliced, degree, graph))
         return false;
-    }
-    if (dbg) {
-        std::cerr << "[MERGED] M4: V=" << graph.verts.size()
-                  << " E=" << graph.edges.size()
-                  << " F=" << graph.faces.size() << "\n";
-    }
 
     // Module 5: Hermite Curve Realization & Coons Assembly
-    if (!realizeHermiteMultiPatch(bb, gcf, graph, degree, outMp)) {
-        if (dbg) std::cerr << "[MERGED] Module 5 (realizeHermiteMultiPatch) failed.\n";
+    if (!realizeHermiteMultiPatch(bbRef, gcfRef, graph, degree, outMp))
         return false;
-    }
     return true;
+}
+
+template <class T>
+inline bool buildFieldGuidedMedialMultiPatch(
+    const gsPlanarDomain<T>& dom,
+    int degree,
+    T smoothJointTolDeg,
+    gsMultiPatch<T>& outMp,
+    T targetHFrac = T(1.0) / T(24.0),
+    T thetaPruneDeg = T(45.0),
+    T junctionMergeRatio = T(0.32),
+    T alphaMAT = T(2.5),
+    bool strictCutSnap = true)
+{
+    return buildFieldGuidedMedialMultiPatchCached(
+        dom, degree, smoothJointTolDeg, outMp,
+        targetHFrac, thetaPruneDeg, junctionMergeRatio, alphaMAT,
+        strictCutSnap, nullptr);
 }
 
 // ============================================================================
@@ -6806,8 +6788,7 @@ inline int pruneParasiticORings(
     int degree,
     T smoothJointTolDeg,
     T effMinAng,
-    T effMaxAng,
-    bool dbg = false)
+    T effMaxAng)
 {
     if (mp.nPatches() < 5) return 0;
 
@@ -7082,9 +7063,7 @@ inline int pruneParasiticORings(
 
             auto tryBisect6Gon = [&](const std::set<int>& dropSet,
                                      const std::vector<CurveSeg<T>>& raw6,
-                                     size_t expectedBnd,
-                                     const char* dbgLabel,
-                                     int p0Dbg, int pNbrDbg) -> bool {
+                                     size_t expectedBnd) -> bool {
                 std::vector<CurveSeg<T>> cyc6;
                 if (raw6.size() != 6 || !chainNToCCW(raw6, cyc6)) return false;
 
@@ -7157,15 +7136,14 @@ inline int pruneParasiticORings(
                         std::array<CurveSeg<T>, 4> c4A = {cyc6[i0], cyc6[(i0 + 1) % 6], cyc6[(i0 + 2) % 6], chord.reversed()};
                         std::array<CurveSeg<T>, 4> c4B = {chord, cyc6[i3], cyc6[(i3 + 1) % 6], cyc6[(i3 + 2) % 6]};
                         auto npA = buildCertifiedSinglePatch(c4A);
+                        if (!npA) continue;
                         auto npB = buildCertifiedSinglePatch(c4B);
-                        if (npA && npB) {
+                        if (npB) {
                             std::vector<std::unique_ptr<gsTensorBSpline<2, T>>> add;
                             add.push_back(std::move(npA));
                             add.push_back(std::move(npB));
-                            if (commitReplacement(dropSet, add, expectedBnd)) {
-                                if (dbg) std::cerr << "[MERGED] " << dbgLabel << " (p0=" << p0Dbg << ",nbr=" << pNbrDbg << ") P=" << mp.nPatches() << "\n";
+                            if (commitReplacement(dropSet, add, expectedBnd))
                                 return true;
-                            }
                         }
                     }
                 }
@@ -7176,9 +7154,7 @@ inline int pruneParasiticORings(
                                      const std::array<CurveSeg<T>, 4>& c4ccw,
                                      const bool isBndSide[4],
                                      T minRefAng,
-                                     size_t expectedBnd,
-                                     const char* dbgLabel,
-                                     int p0Dbg) -> bool {
+                                     size_t expectedBnd) -> bool {
                 int iRef = -1;
                 T refAng = T(0);
                 gsPoint2D<T> refBis(1, 0);
@@ -7235,17 +7211,17 @@ inline int pruneParasiticORings(
                     std::array<CurveSeg<T>, 4> q1 = {sM1C.reversed(), sp1.second, sp2.first, sM2C};
                     std::array<CurveSeg<T>, 4> q2 = {sRefC, sM2C.reversed(), sp2.second, c4ccw[(iRef + 3) % 4]};
                     auto np0 = buildCertifiedSinglePatch(q0);
+                    if (!np0) continue;
                     auto np1 = buildCertifiedSinglePatch(q1);
+                    if (!np1) continue;
                     auto np2 = buildCertifiedSinglePatch(q2);
-                    if (np0 && np1 && np2) {
+                    if (np2) {
                         std::vector<std::unique_ptr<gsTensorBSpline<2, T>>> add;
                         add.push_back(std::move(np0));
                         add.push_back(std::move(np1));
                         add.push_back(std::move(np2));
-                        if (commitReplacement(dropSet, add, expectedBnd)) {
-                            if (dbg) std::cerr << "[MERGED] " << dbgLabel << " (p0=" << p0Dbg << ") P=" << mp.nPatches() << "\n";
+                        if (commitReplacement(dropSet, add, expectedBnd))
                             return true;
-                        }
                     }
                 }
                 return false;
@@ -7253,10 +7229,7 @@ inline int pruneParasiticORings(
 
             auto trySmoothContinuationAbsorb = [&](const std::set<int>& dropSet,
                                                    const std::array<CurveSeg<T>, 4>& rawSegs,
-                                                   const std::array<std::pair<int, int>, 4>& rawExt,
-                                                   const char* label1,
-                                                   const char* label2,
-                                                   int p0Dbg) -> bool {
+                                                   const std::array<std::pair<int, int>, 4>& rawExt) -> bool {
                 std::array<CurveSeg<T>, 4> p4ccw;
                 if (!chain4ToCCW(rawSegs, p4ccw)) return false;
                 std::array<std::pair<int, int>, 4> p4Ext;
@@ -7384,10 +7357,8 @@ inline int pruneParasiticORings(
                                                 pMaxA <= std::min(effMaxAng - T(3.0), T(154.0))) {
                                                 std::vector<std::unique_ptr<gsTensorBSpline<2, T>>> add;
                                                 add.push_back(std::move(np));
-                                                if (commitReplacement(dropPlus, add, oldBnd - 2)) {
-                                                    if (dbg) std::cerr << "[MERGED] " << label1 << " (p0=" << p0Dbg << ",nbr=" << pNbr << ") P=" << mp.nPatches() << "\n";
+                                                if (commitReplacement(dropPlus, add, oldBnd - 2))
                                                     return true;
-                                                }
                                             }
                                         }
                                     }
@@ -7428,14 +7399,14 @@ inline int pruneParasiticORings(
                                         if (chain4ToCCW({arcA, midCut, oppStart, sideStart}, c4A) &&
                                             chain4ToCCW({arcB, sideEnd, oppEnd, midCut}, c4B)) {
                                             auto npA = buildCertifiedSinglePatch(c4A);
-                                            auto npB = buildCertifiedSinglePatch(c4B);
-                                            if (npA && npB) {
-                                                std::vector<std::unique_ptr<gsTensorBSpline<2, T>>> add;
-                                                add.push_back(std::move(npA));
-                                                add.push_back(std::move(npB));
-                                                if (commitReplacement(dropPlus, add, oldBnd)) {
-                                                    if (dbg) std::cerr << "[MERGED] " << label2 << " (p0=" << p0Dbg << ",nbr=" << pNbr << ") P=" << mp.nPatches() << "\n";
-                                                    return true;
+                                            if (npA) {
+                                                auto npB = buildCertifiedSinglePatch(c4B);
+                                                if (npB) {
+                                                    std::vector<std::unique_ptr<gsTensorBSpline<2, T>>> add;
+                                                    add.push_back(std::move(npA));
+                                                    add.push_back(std::move(npB));
+                                                    if (commitReplacement(dropPlus, add, oldBnd))
+                                                        return true;
                                                 }
                                             }
                                         }
@@ -7456,7 +7427,6 @@ inline int pruneParasiticORings(
                         std::vector<std::unique_ptr<gsTensorBSpline<2, T>>> add;
                         add.push_back(std::move(np));
                         if (commitReplacement(cl5, add, oldBnd)) {
-                            if (dbg) std::cerr << "[MERGED] Pruned O-ring 5->1 (p0=" << rg.p0 << ") P=" << mp.nPatches() << "\n";
                             ++totalPruned;
                             prunedOne = true;
                             break;
@@ -7505,7 +7475,6 @@ inline int pruneParasiticORings(
                                 std::vector<std::unique_ptr<gsTensorBSpline<2, T>>> add;
                                 add.push_back(std::move(np));
                                 if (commitReplacement(cl6, add, oldBnd)) {
-                                    if (dbg) std::cerr << "[MERGED] Pruned Kite6 O-ring 6->1 (p0=" << rg.p0 << ",tip=" << pTip << ") P=" << mp.nPatches() << "\n";
                                     ++totalPruned;
                                     prunedOne = true;
                                     break;
@@ -7533,9 +7502,7 @@ inline int pruneParasiticORings(
                     }
                 }
                 // Op 4G-1a: Smooth-boundary-continuation absorption on Kite6 + pNbr2 (7->1 or 7->2)
-                if (trySmoothContinuationAbsorb(cl6, kiteRaw4, kiteRawExt,
-                                                "Op4G Kite7 smooth-abs 7->1",
-                                                "Op4G Kite7 smooth-abs 7->2", rg.p0)) {
+                if (trySmoothContinuationAbsorb(cl6, kiteRaw4, kiteRawExt)) {
                     ++totalPruned;
                     prunedOne = true;
                     break;
@@ -7556,7 +7523,7 @@ inline int pruneParasiticORings(
                     for (int s = 0; s < 4; ++s) if (s != sNbr2) raw6.push_back(nbr2Segs[s]);
                     std::set<int> cl7 = cl6;
                     cl7.insert(pNbr2);
-                    if (tryBisect6Gon(cl7, raw6, oldBnd, "Op4G Kite7 bisect 7->2", rg.p0, pNbr2)) {
+                    if (tryBisect6Gon(cl7, raw6, oldBnd)) {
                         ++totalPruned;
                         prunedOne = true;
                         break;
@@ -7565,7 +7532,7 @@ inline int pruneParasiticORings(
                 // Op 4G-2: 6 -> 3 L-split on Kite6 if >=162 deg corner faces two free boundary walls
                 if (!prunedOne) {
                     bool isBnd4[4] = {c4Ext[0].first < 0, c4Ext[1].first < 0, c4Ext[2].first < 0, c4Ext[3].first < 0};
-                    if (tryLSplit4Gon(cl6, kiteC4, isBnd4, T(162.0), oldBnd + 2, "Op4G Kite6 L-split 6->3", rg.p0)) {
+                    if (tryLSplit4Gon(cl6, kiteC4, isBnd4, T(162.0), oldBnd + 2)) {
                         ++totalPruned;
                         prunedOne = true;
                         break;
@@ -7652,7 +7619,6 @@ inline int pruneParasiticORings(
                                                         std::vector<std::unique_ptr<gsTensorBSpline<2, T>>> add;
                                                         add.push_back(std::move(np));
                                                         if (commitReplacement(cl6, add, oldBnd - 2)) {
-                                                            if (dbg) std::cerr << "[MERGED] Absorbed Blister5+pEnc 6->1 (p0=" << rg.p0 << ",enc=" << pEnc << ") P=" << mp.nPatches() << "\n";
                                                             ++totalPruned;
                                                             prunedOne = true;
                                                             break;
@@ -7696,18 +7662,19 @@ inline int pruneParasiticORings(
                                                     std::array<CurveSeg<T>, 4> c4A, c4B;
                                                     if (chain4ToCCW(rawA4, c4A) && chain4ToCCW(rawB4, c4B)) {
                                                         auto npA = buildCertifiedSinglePatch(c4A);
-                                                        auto npB = buildCertifiedSinglePatch(c4B);
-                                                        if (npA && npB) {
-                                                            std::set<int> cl6 = cl5;
-                                                            cl6.insert(pEnc);
-                                                            std::vector<std::unique_ptr<gsTensorBSpline<2, T>>> add;
-                                                            add.push_back(std::move(npA));
-                                                            add.push_back(std::move(npB));
-                                                            if (commitReplacement(cl6, add, oldBnd)) {
-                                                                if (dbg) std::cerr << "[MERGED] Absorbed Blister5+pEnc 6->2 (p0=" << rg.p0 << ",enc=" << pEnc << ") P=" << mp.nPatches() << "\n";
-                                                                ++totalPruned;
-                                                                prunedOne = true;
-                                                                break;
+                                                        if (npA) {
+                                                            auto npB = buildCertifiedSinglePatch(c4B);
+                                                            if (npB) {
+                                                                std::set<int> cl6 = cl5;
+                                                                cl6.insert(pEnc);
+                                                                std::vector<std::unique_ptr<gsTensorBSpline<2, T>>> add;
+                                                                add.push_back(std::move(npA));
+                                                                add.push_back(std::move(npB));
+                                                                if (commitReplacement(cl6, add, oldBnd)) {
+                                                                    ++totalPruned;
+                                                                    prunedOne = true;
+                                                                    break;
+                                                                }
                                                             }
                                                         }
                                                     }
@@ -7758,30 +7725,12 @@ inline int pruneParasiticORings(
                                                                 std::vector<std::unique_ptr<gsTensorBSpline<2, T>>> add;
                                                                 add.push_back(std::move(np));
                                                                 if (commitReplacement(cl6, add, oldBnd - 2)) {
-                                                                    if (dbg) std::cerr << "[MERGED] Absorbed Blister5+pEnc(adj) 6->1 (p0=" << rg.p0 << ",enc=" << pEnc << ") P=" << mp.nPatches() << "\n";
                                                                     ++totalPruned;
                                                                     prunedOne = true;
                                                                     break;
                                                                 }
                                                             }
                                                         }
-                                                    }
-                                                } else if (extCorners.empty() && adj[pEnc][sOpp].first < 0) {
-                                                    T sSplit = virtualLoopWrapS(vl, sE0 + T(0.5) * spE);
-                                                    CurveSeg<T> rawA = extractVirtualSubCurve(vl, sE0, sSplit, degree);
-                                                    CurveSeg<T> rawB = extractVirtualSubCurve(vl, sSplit, sE1, degree);
-                                                    auto oppPair = encSegs[sOpp].splitArc(T(0.5));
-                                                    CurveSeg<T> arcA, arcB, opp1, opp2;
-                                                    if (rawA.bsp && rawB.bsp && oppPair.first.bsp && oppPair.second.bsp &&
-                                                        smoothAndSnapArc(rawA, extStart, rawA.p1(), smTol, arcA) &&
-                                                        smoothAndSnapArc(rawB, rawA.p1(), extEnd, smTol, arcB) &&
-                                                        smoothAndSnapArc(oppPair.first, oppPair.first.p0(), oppPair.first.p1(), smTol, opp1) &&
-                                                        smoothAndSnapArc(oppPair.second, oppPair.first.p1(), oppPair.second.p1(), smTol, opp2)) {
-                                                        CurveSeg<T> midCut = makeStraightSeg(rawA.p1(), oppPair.first.p1(), degree);
-                                                        const CurveSeg<T>& sideRem = encSegs[sOtherAdj];
-                                                        bool remAtStart = (sideRem.p0().dist(extStart) < T(5e-4) || sideRem.p1().dist(extStart) < T(5e-4));
-                                                        // The 4th edge of the non-sideRem quad is not present if sOtherAdj is the only side; skip if not 4-gon
-                                                        (void)remAtStart; (void)midCut; (void)opp1; (void)opp2;
                                                     }
                                                 }
                                             }
@@ -7796,9 +7745,7 @@ inline int pruneParasiticORings(
 
             // Op 4F: Smooth-Boundary-Continuation Absorption (6 -> 1 / 6 -> 2) for nBnd == 2 adjacent-boundary O-rings
             if (!prunedOne) {
-                if (trySmoothContinuationAbsorb(cl5, outSeg, rg.extNbr,
-                                                "Op4F Smooth-abs O-ring 6->1",
-                                                "Op4F Smooth-abs O-ring 6->2", rg.p0)) {
+                if (trySmoothContinuationAbsorb(cl5, outSeg, rg.extNbr)) {
                     ++totalPruned;
                     prunedOne = true;
                     break;
@@ -7823,7 +7770,7 @@ inline int pruneParasiticORings(
                     for (int s = 0; s < 4; ++s) if (s != sNbr) raw6.push_back(nbrSegs[s]);
                     std::set<int> cl6 = cl5;
                     cl6.insert(pNbr);
-                    if (tryBisect6Gon(cl6, raw6, oldBnd, "Pruned O-ring+Nbr 6->2", rg.p0, pNbr)) {
+                    if (tryBisect6Gon(cl6, raw6, oldBnd)) {
                         ++totalPruned;
                         prunedOne = true;
                         break;
@@ -7845,8 +7792,7 @@ inline int pruneParasiticORings(
                             }
                         }
                     }
-                    if (tryLSplit4Gon(cl5, c5ccw, isBndSide, T(162.0), oldBnd + 2,
-                                      "Replaced Reflex O-ring 5->3 L-split", rg.p0)) {
+                    if (tryLSplit4Gon(cl5, c5ccw, isBndSide, T(162.0), oldBnd + 2)) {
                         ++totalPruned;
                         prunedOne = true;
                         break;
@@ -7870,8 +7816,7 @@ inline int eliminateMicroStubSlivers(
     gsMultiPatch<T>& mp,
     int degree,
     T effMinAng,
-    T effMaxAng,
-    bool dbg = false)
+    T effMaxAng)
 {
     if (mp.nPatches() < 3 || mp.nPatches() > 140) return 0;
 
@@ -8037,7 +7982,7 @@ inline int eliminateMicroStubSlivers(
                 trial.addPatch(mp.patch(q).clone());
         }
         for (auto& np : addPatches)
-            trial.addPatch(typename gsGeometry<T>::uPtr(np->clone()));
+            trial.addPatch(typename gsGeometry<T>::uPtr(np.release()));
         gsASG1LocalFitter<T>::unifyPatchOrientations(trial);
         trial.computeTopology(T(1e-4), false, false);
         if (2 * trial.nInterfaces() + trial.nBoundary() != 4 * trial.nPatches()) return false;
@@ -8093,9 +8038,6 @@ inline int eliminateMicroStubSlivers(
         std::vector<bool> vIsBnd(nV, false);
         std::vector<T> vAngSum(nV, T(0));
         for (int p = 0; p < nP; ++p) {
-            T angs[4], mnA = 0, mxA = 180; bool deg = false;
-            evalPatchCornerAnglesDeg(mp.patch(p), angs, mnA, mxA, deg);
-            // Map evalPatchCornerAnglesDeg (SW=0, SE=1, NW=2, NE=3? verify via sides[p] tangents!)
             for (int k = 0; k < 4; ++k) {
                 int v = pVs[p][k];
                 if (std::find(vPatches[v].begin(), vPatches[v].end(), p) == vPatches[v].end())
@@ -8111,7 +8053,6 @@ inline int eliminateMicroStubSlivers(
                     vAngSum[v] += std::acos(c) * T(180.0 / 3.14159265358979323846);
                 }
             }
-            (void)angs;
         }
 
         auto isSmoothVert = [&](int v) -> bool {
@@ -8185,7 +8126,6 @@ inline int eliminateMicroStubSlivers(
                             std::vector<std::unique_ptr<gsTensorBSpline<2, T>>> add;
                             add.push_back(std::move(npMain));
                             if (commitPatchSwap(dropSet, add)) {
-                                if (dbg) std::cerr << "[MERGED] OpS1 Ribbon absorb 2->1 (p=" << p << ",q=" << qMain << ",vS=" << vS << "->vC=" << vC << ") P=" << mp.nPatches() << "\n";
                                 ++totalFixed;
                                 didOne = true;
                                 break;
@@ -8215,17 +8155,18 @@ inline int eliminateMicroStubSlivers(
                             if (k != sFanBnd && k != sFanSpoke) rawFan[fi++] = sides[qFan][k];
                         std::array<CurveSeg<T>, 4> rawMain = {rampedSpoke, sides[p][kOtherLong], extOpp, sides[qMain][sQ_4th]};
                         auto npFan = buildCertified(rawFan);
-                        auto npMain = buildCertified(rawMain);
-                        if (npFan && npMain) {
-                            std::set<int> dropSet = {p, qMain, qFan};
-                            std::vector<std::unique_ptr<gsTensorBSpline<2, T>>> add;
-                            add.push_back(std::move(npMain));
-                            add.push_back(std::move(npFan));
-                            if (commitPatchSwap(dropSet, add)) {
-                                if (dbg) std::cerr << "[MERGED] OpS1 Ribbon absorb 3->2 (p=" << p << ",q=" << qMain << ",fan=" << qFan << ",vS=" << vS << "->vC=" << vC << ") P=" << mp.nPatches() << "\n";
-                                ++totalFixed;
-                                didOne = true;
-                                break;
+                        if (npFan) {
+                            auto npMain = buildCertified(rawMain);
+                            if (npMain) {
+                                std::set<int> dropSet = {p, qMain, qFan};
+                                std::vector<std::unique_ptr<gsTensorBSpline<2, T>>> add;
+                                add.push_back(std::move(npMain));
+                                add.push_back(std::move(npFan));
+                                if (commitPatchSwap(dropSet, add)) {
+                                    ++totalFixed;
+                                    didOne = true;
+                                    break;
+                                }
                             }
                         }
                     }
@@ -8321,7 +8262,6 @@ inline int eliminateMicroStubSlivers(
                     }
                 }
                 if (!bestAdd.empty() && commitPatchSwap(dropSet, bestAdd)) {
-                    if (dbg) std::cerr << "[MERGED] OpS2 Stub slide (p=" << p << ",vS=" << vS << ",ER " << oldWorstER << "->" << bestNewER << ")\n";
                     ++totalFixed;
                     didOne = true;
                     break;
@@ -8335,14 +8275,16 @@ inline int eliminateMicroStubSlivers(
 }
 
 // ============================================================================
-// P5-B: Unified Layout Quality Score & Polychord Sheet Collapse Candidates
+// P5-B: Unified Layout Quality Score & Shared-Topo Polychord Collapse Builders
 // ============================================================================
 template <class T>
-inline T evalSinglePatchLayoutPenalty(
+inline void evalSinglePatchPenaltyAndArea(
     const gsGeometry<T>& patch,
-    T wAng = T(1.0),
-    T wThin = T(1.0),
-    T wJac = T(1.0))
+    T wAng,
+    T wThin,
+    T wJac,
+    T& outPen,
+    T& outArea)
 {
     T angs[4] = {T(90), T(90), T(90), T(90)};
     T mnA = T(90), mxA = T(90);
@@ -8364,6 +8306,7 @@ inline T evalSinglePatchLayoutPenalty(
     }
 
     T L[4] = {T(1), T(1), T(1), T(1)};
+    outArea = T(1e-18);
     bool gotSides = false;
     typename gsGeometry<T>::uPtr sS = patch.boundary(boundary::south);
     typename gsGeometry<T>::uPtr sE = patch.boundary(boundary::east);
@@ -8375,16 +8318,35 @@ inline T evalSinglePatchLayoutPenalty(
     auto* bW = dynamic_cast<gsBSpline<T>*>(sW.get());
     if (bS && bE && bN && bW) {
         const gsBSpline<T>* bs[4] = {bS, bE, bN, bW};
+        const bool revSide[4] = {false, false, true, true};
+        const int nPts = 49; // 48 intervals: stride-2 = 24 segs (lengths), stride-3 = 16 segs (area)
+        gsMatrix<T> uMat(1, nPts), val;
+        gsPoint2D<T> poly[4 * 16];
+        int pw = 0;
         for (int k = 0; k < 4; ++k) {
+            gsMatrix<T> pr = bs[k]->parameterRange();
+            T u0 = pr(0, 0), u1 = pr(0, 1);
+            for (int i = 0; i < nPts; ++i)
+                uMat(0, i) = u0 + (u1 - u0) * (static_cast<T>(i) / static_cast<T>(nPts - 1));
+            bs[k]->eval_into(uMat, val);
             T len = T(0);
-            gsPoint2D<T> prev = evalCurvePoint(*bs[k], T(0));
-            for (int i = 1; i < 25; ++i) {
-                gsPoint2D<T> cur = evalCurvePoint(*bs[k], static_cast<T>(i) / T(24));
-                len += prev.dist(cur);
-                prev = cur;
-            }
+            for (int i = 2; i < nPts; i += 2)
+                len += std::hypot(val(0, i) - val(0, i - 2), val(1, i) - val(1, i - 2));
             L[k] = std::max(len, T(1e-12));
+            if (!revSide[k]) {
+                for (int i = 0; i < nPts - 1; i += 3)
+                    poly[pw++] = gsPoint2D<T>(val(0, i), val(1, i));
+            } else {
+                for (int i = nPts - 1; i > 0; i -= 3)
+                    poly[pw++] = gsPoint2D<T>(val(0, i), val(1, i));
+            }
         }
+        T a2 = T(0);
+        for (int i = 0; i < pw; ++i) {
+            int j = (i + 1 < pw) ? (i + 1) : 0;
+            a2 += poly[i].x * poly[j].y - poly[j].x * poly[i].y;
+        }
+        outArea = std::max(T(0.5) * std::abs(a2), T(1e-18));
         gotSides = true;
     }
     if (!gotSides) {
@@ -8418,7 +8380,19 @@ inline T evalSinglePatchLayoutPenalty(
     T lnJ = std::log(std::max(T(1), J));
     T jacP = T(0.25) * lnJ * lnJ;
 
-    return wAng * angP + wThin * thinP + wJac * jacP;
+    outPen = wAng * angP + wThin * thinP + wJac * jacP;
+}
+
+template <class T>
+inline T evalSinglePatchLayoutPenalty(
+    const gsGeometry<T>& patch,
+    T wAng = T(1.0),
+    T wThin = T(1.0),
+    T wJac = T(1.0))
+{
+    T pen = T(0), area = T(1e-18);
+    evalSinglePatchPenaltyAndArea(patch, wAng, wThin, wJac, pen, area);
+    return pen;
 }
 
 template <class T>
@@ -8436,33 +8410,9 @@ inline T evalLayoutScore(
     T sumPatch = T(0);
     std::vector<T> areas(nP, T(1e-18));
     for (size_t p = 0; p < nP; ++p) {
-        const auto& g = mp.patch(p);
-        sumPatch += evalSinglePatchLayoutPenalty(g, wAng, wThin, wJac);
-
-        typename gsGeometry<T>::uPtr sS = g.boundary(boundary::south);
-        typename gsGeometry<T>::uPtr sE = g.boundary(boundary::east);
-        typename gsGeometry<T>::uPtr sN = g.boundary(boundary::north);
-        typename gsGeometry<T>::uPtr sW = g.boundary(boundary::west);
-        auto* bS = dynamic_cast<gsBSpline<T>*>(sS.get());
-        auto* bE = dynamic_cast<gsBSpline<T>*>(sE.get());
-        auto* bN = dynamic_cast<gsBSpline<T>*>(sN.get());
-        auto* bW = dynamic_cast<gsBSpline<T>*>(sW.get());
-        if (bS && bE && bN && bW) {
-            CurveSeg<T> segs[4] = {
-                CurveSeg<T>(*bS), CurveSeg<T>(*bE),
-                CurveSeg<T>(*bN).reversed(), CurveSeg<T>(*bW).reversed()
-            };
-            std::vector<gsPoint2D<T>> poly;
-            poly.reserve(64);
-            for (int k = 0; k < 4; ++k)
-                for (int s = 0; s < 16; ++s)
-                    poly.push_back(evalCurvePoint(*segs[k].bsp, static_cast<T>(s) / T(16)));
-            T a2 = T(0);
-            const size_t np = poly.size();
-            for (size_t i = 0; i < np; ++i)
-                a2 += poly[i].x * poly[(i + 1) % np].y - poly[(i + 1) % np].x * poly[i].y;
-            areas[p] = std::max(T(0.5) * std::abs(a2), T(1e-18));
-        }
+        T pen = T(0);
+        evalSinglePatchPenaltyAndArea(mp.patch(p), wAng, wThin, wJac, pen, areas[p]);
+        sumPatch += pen;
     }
 
     T grade = T(0);
@@ -8482,567 +8432,8 @@ inline T evalLayoutScore(
     return wP * static_cast<T>(nP) + sumPatch + wGrade * (grade + glob);
 }
 
-template <class T>
-inline int buildPolychordCollapseCandidates(
-    const gsMultiPatch<T>& mp,
-    int degree,
-    T smoothJointTolDeg,
-    std::vector<std::tuple<T, int, int, gsMultiPatch<T>>>& out,
-    int repVariant = 0)
-{
-    out.clear();
-    const int nP = static_cast<int>(mp.nPatches());
-    if (nP <= 2) return 0;
-
-    gsMultiPatch<T> work(mp);
-    work.computeTopology(T(1e-4), false, false);
-
-    auto boxToCcw = [](int bIdx) -> int {
-        if (bIdx == 3) return 0; // south
-        if (bIdx == 2) return 1; // east
-        if (bIdx == 4) return 2; // north
-        return 3;                // west
-    };
-
-    auto extractPatchCcwSides = [&](const gsGeometry<T>& patch, std::array<CurveSeg<T>, 4>& outSegs) -> bool {
-        typename gsGeometry<T>::uPtr sS = patch.boundary(boundary::south);
-        typename gsGeometry<T>::uPtr sE = patch.boundary(boundary::east);
-        typename gsGeometry<T>::uPtr sN = patch.boundary(boundary::north);
-        typename gsGeometry<T>::uPtr sW = patch.boundary(boundary::west);
-        auto* bS = dynamic_cast<gsBSpline<T>*>(sS.get());
-        auto* bE = dynamic_cast<gsBSpline<T>*>(sE.get());
-        auto* bN = dynamic_cast<gsBSpline<T>*>(sN.get());
-        auto* bW = dynamic_cast<gsBSpline<T>*>(sW.get());
-        if (!bS || !bE || !bN || !bW) return false;
-        outSegs[0] = CurveSeg<T>(*bS);
-        outSegs[1] = CurveSeg<T>(*bE);
-        outSegs[2] = CurveSeg<T>(*bN).reversed();
-        outSegs[3] = CurveSeg<T>(*bW).reversed();
-        return true;
-    };
-
-    auto segArcLen = [](const CurveSeg<T>& seg, int nSamples = 25) -> T {
-        if (!seg.bsp) return T(0);
-        T len = T(0);
-        gsPoint2D<T> prev = evalCurvePoint(*seg.bsp, T(0));
-        for (int i = 1; i < nSamples; ++i) {
-            gsPoint2D<T> cur = evalCurvePoint(*seg.bsp, static_cast<T>(i) / static_cast<T>(nSamples - 1));
-            len += prev.dist(cur);
-            prev = cur;
-        }
-        return len;
-    };
-
-    auto smoothAndSnap = [&](const CurveSeg<T>& rawArc, const gsPoint2D<T>& pStart, const gsPoint2D<T>& pEnd,
-                             CurveSeg<T>& outArc) -> bool {
-        if (!rawArc.bsp) return false;
-        CurveSeg<T> sm = smoothMergedCADCurveSeg(rawArc, degree, T(5e-6));
-        if (!sm.bsp) return false;
-        gsBSpline<T> sn(*sm.bsp);
-        safeNormalizeKnots01(sn);
-        auto& cf = sn.coefs();
-        index_t nC = cf.rows();
-        if (nC < 2) return false;
-        T dx0 = pStart.x - cf(0, 0), dy0 = pStart.y - cf(0, 1);
-        T dx1 = pEnd.x - cf(nC - 1, 0), dy1 = pEnd.y - cf(nC - 1, 1);
-        if (std::hypot(dx0, dy0) >= T(1e-3) || std::hypot(dx1, dy1) >= T(1e-3)) return false;
-        gsMatrix<T> gr = sn.knots().greville();
-        for (index_t k = 0; k < nC; ++k) {
-            T t = gr(0, k);
-            cf(k, 0) += (T(1) - t) * dx0 + t * dx1;
-            cf(k, 1) += (T(1) - t) * dy0 + t * dy1;
-        }
-        cf(0, 0) = pStart.x; cf(0, 1) = pStart.y;
-        cf(nC - 1, 0) = pEnd.x; cf(nC - 1, 1) = pEnd.y;
-        outArc = CurveSeg<T>(sn);
-        return true;
-    };
-
-    auto joinSmoothSnap = [&](const CurveSeg<T>& sA, const CurveSeg<T>& sB, CurveSeg<T>& outArc) -> bool {
-        if (!sA.bsp || !sB.bsp) return false;
-        CurveSeg<T> a = sA, b = sB;
-        if (a.p1().dist(b.p0()) > T(5e-4)) {
-            if (a.p1().dist(b.p1()) < T(5e-4)) b = b.reversed();
-            else if (a.p0().dist(b.p0()) < T(5e-4)) a = a.reversed();
-            else if (a.p0().dist(b.p1()) < T(5e-4)) { a = a.reversed(); b = b.reversed(); }
-            else return false;
-        }
-        auto jPtr = joinCurveSegsExact(std::vector<CurveSeg<T>>{a, b}, degree);
-        if (!jPtr) return false;
-        return smoothAndSnap(CurveSeg<T>(*jPtr), a.p0(), b.p1(), outArc);
-    };
-
-    auto rampEdgeEndpoint = [&](const CurveSeg<T>& edge, const gsPoint2D<T>& vOld, const gsPoint2D<T>& vNew,
-                                CurveSeg<T>& outEdge) -> bool {
-        if (!edge.bsp) return false;
-        gsBSpline<T> bs(*edge.bsp);
-        gsMatrix<T>& cf = bs.coefs();
-        const int nC = static_cast<int>(cf.rows());
-        if (nC < 2) return false;
-        T d0 = edge.p0().dist(vOld), d1 = edge.p1().dist(vOld);
-        if (std::min(d0, d1) > T(5e-4)) return false;
-        bool moveEnd = (d1 <= d0);
-        T dx = vNew.x - vOld.x, dy = vNew.y - vOld.y;
-        for (int k = 0; k < nC; ++k) {
-            T t = static_cast<T>(k) / static_cast<T>(nC - 1);
-            T ramp = moveEnd ? t : (T(1) - t);
-            cf(k, 0) += ramp * dx;
-            cf(k, 1) += ramp * dy;
-        }
-        if (moveEnd) { cf(nC - 1, 0) = vNew.x; cf(nC - 1, 1) = vNew.y; }
-        else { cf(0, 0) = vNew.x; cf(0, 1) = vNew.y; }
-        outEdge = CurveSeg<T>(bs);
-        return true;
-    };
-
-    auto sampleArcPts = [&](const CurveSeg<T>& seg, int nSamples, std::vector<gsPoint2D<T>>& ptsOut) -> bool {
-        if (!seg.bsp) return false;
-        const int nDense = 49;
-        std::vector<gsPoint2D<T>> dPts(nDense);
-        std::vector<T> cum(nDense, T(0));
-        dPts[0] = evalCurvePoint(*seg.bsp, T(0));
-        for (int i = 1; i < nDense; ++i) {
-            dPts[i] = evalCurvePoint(*seg.bsp, static_cast<T>(i) / static_cast<T>(nDense - 1));
-            cum[i] = cum[i - 1] + dPts[i - 1].dist(dPts[i]);
-        }
-        T tot = cum.back();
-        ptsOut.resize(nSamples);
-        if (tot <= T(1e-12)) {
-            for (int k = 0; k < nSamples; ++k) ptsOut[k] = dPts[0];
-            return true;
-        }
-        ptsOut[0] = dPts.front();
-        ptsOut[nSamples - 1] = dPts.back();
-        for (int k = 1; k < nSamples - 1; ++k) {
-            T target = tot * static_cast<T>(k) / static_cast<T>(nSamples - 1);
-            size_t j = 1;
-            while (j + 1 < static_cast<size_t>(nDense) && cum[j] < target) ++j;
-            T ds = cum[j] - cum[j - 1];
-            T al = (ds > T(1e-14)) ? (target - cum[j - 1]) / ds : T(0);
-            ptsOut[k] = gsPoint2D<T>((T(1) - al) * dPts[j - 1].x + al * dPts[j].x,
-                                     (T(1) - al) * dPts[j - 1].y + al * dPts[j].y);
-        }
-        return true;
-    };
-
-    auto fitAvgCubicRail = [&](const CurveSeg<T>& r0, const CurveSeg<T>& r1,
-                               const gsPoint2D<T>& A, const gsPoint2D<T>& B) -> CurveSeg<T> {
-        const int N = 25;
-        std::vector<gsPoint2D<T>> p0, p1;
-        if (!sampleArcPts(r0, N, p0) || !sampleArcPts(r1, N, p1))
-            return makeStraightSeg(A, B, degree);
-        std::vector<gsPoint2D<T>> avg(N);
-        for (int k = 0; k < N; ++k)
-            avg[k] = gsPoint2D<T>(T(0.5) * (p0[k].x + p1[k].x), T(0.5) * (p0[k].y + p1[k].y));
-        avg[0] = A;
-        avg[N - 1] = B;
-        // 1/3 and 2/3 cubic Bezier interpolation matching fitSmoothInteriorJoined
-        gsPoint2D<T> q1 = avg[8];  // 8 / 24 = 1/3
-        gsPoint2D<T> q2 = avg[16]; // 16 / 24 = 2/3
-        gsPoint2D<T> c1Int((-T(5) * A.x + T(18) * q1.x - T(9) * q2.x + T(2) * B.x) / T(6),
-                           (-T(5) * A.y + T(18) * q1.y - T(9) * q2.y + T(2) * B.y) / T(6));
-        gsPoint2D<T> c2Int((T(2) * A.x - T(9) * q1.x + T(18) * q2.x - T(5) * B.x) / T(6),
-                           (T(2) * A.y - T(9) * q1.y + T(18) * q2.y - T(5) * B.y) / T(6));
-        return makeCubicBezierInteriorSeg(A, c1Int, c2Int, B, degree);
-    };
-
-    auto chain4ToCCW = [&](const std::array<CurveSeg<T>, 4>& raw, std::array<CurveSeg<T>, 4>& ccwOut) -> bool {
-        bool used[4] = {true, false, false, false};
-        ccwOut[0] = raw[0];
-        gsPoint2D<T> cur = ccwOut[0].p1();
-        for (int step = 1; step < 4; ++step) {
-            int hit = -1;
-            bool rev = false;
-            T bestD = T(5e-4);
-            for (int k = 1; k < 4; ++k) {
-                if (used[k]) continue;
-                T d0 = raw[k].p0().dist(cur), d1 = raw[k].p1().dist(cur);
-                if (d0 < bestD) { bestD = d0; hit = k; rev = false; }
-                if (d1 < bestD) { bestD = d1; hit = k; rev = true; }
-            }
-            if (hit < 0) return false;
-            used[hit] = true;
-            ccwOut[step] = rev ? raw[hit].reversed() : raw[hit];
-            cur = ccwOut[step].p1();
-        }
-        if (cur.dist(ccwOut[0].p0()) > T(5e-4)) return false;
-        std::vector<gsPoint2D<T>> poly;
-        poly.reserve(32);
-        for (int k = 0; k < 4; ++k)
-            for (int s = 0; s < 8; ++s)
-                poly.push_back(evalCurvePoint(*ccwOut[k].bsp, static_cast<T>(s) / T(8)));
-        T a2 = T(0);
-        for (size_t i = 0; i < poly.size(); ++i)
-            a2 += poly[i].x * poly[(i + 1) % poly.size()].y - poly[(i + 1) % poly.size()].x * poly[i].y;
-        if (std::abs(a2) <= T(1e-10)) return false;
-        if (a2 < T(0))
-            ccwOut = {ccwOut[3].reversed(), ccwOut[2].reversed(), ccwOut[1].reversed(), ccwOut[0].reversed()};
-        return true;
-    };
-
-    // Build topology, CCW sides, vertex angle sums
-    std::vector<std::array<CurveSeg<T>, 4>> sides(nP);
-    std::vector<std::array<bool, 4>> isBndSide(nP, {true, true, true, true});
-    std::vector<std::array<std::pair<int, int>, 4>> adj(nP, {
-        std::make_pair(-1, -1), std::make_pair(-1, -1),
-        std::make_pair(-1, -1), std::make_pair(-1, -1)});
-    std::vector<std::array<int, 4>> pVs(nP);
-    std::vector<gsPoint2D<T>> verts;
-
-    auto getVid = [&](const gsPoint2D<T>& pt) -> int {
-        for (int i = 0; i < static_cast<int>(verts.size()); ++i)
-            if (verts[i].dist(pt) < T(1e-4)) return i;
-        verts.push_back(pt);
-        return static_cast<int>(verts.size()) - 1;
-    };
-
-    for (int p = 0; p < nP; ++p) {
-        if (!extractPatchCcwSides(work.patch(p), sides[p])) return 0;
-        for (int k = 0; k < 4; ++k)
-            pVs[p][k] = getVid(sides[p][k].p0());
-    }
-
-    for (auto it = work.iBegin(); it != work.iEnd(); ++it) {
-        int p1 = static_cast<int>(it->first().patch), k1 = boxToCcw(it->first().side().m_index);
-        int p2 = static_cast<int>(it->second().patch), k2 = boxToCcw(it->second().side().m_index);
-        if (p1 >= 0 && p1 < nP && p2 >= 0 && p2 < nP) {
-            adj[p1][k1] = {p2, k2};
-            adj[p2][k2] = {p1, k1};
-            isBndSide[p1][k1] = false;
-            isBndSide[p2][k2] = false;
-        }
-    }
-
-    const int nV = static_cast<int>(verts.size());
-    std::vector<std::vector<int>> vPatches(nV);
-    std::vector<bool> vIsBnd(nV, false);
-    std::vector<T> vAngSum(nV, T(0));
-    std::vector<T> patchPen(nP, T(0));
-    for (int p = 0; p < nP; ++p) {
-        patchPen[p] = evalSinglePatchLayoutPenalty(work.patch(p));
-        for (int k = 0; k < 4; ++k) {
-            int v = pVs[p][k];
-            if (std::find(vPatches[v].begin(), vPatches[v].end(), p) == vPatches[v].end())
-                vPatches[v].push_back(p);
-            if (isBndSide[p][k] || isBndSide[p][(k + 3) % 4])
-                vIsBnd[v] = true;
-            gsPoint2D<T> tPrev = evalCurveDeriv(*sides[p][(k + 3) % 4].bsp, T(1));
-            gsPoint2D<T> tNext = evalCurveDeriv(*sides[p][k].bsp, T(0));
-            gsPoint2D<T> t1(-tPrev.x, -tPrev.y), t2(tNext.x, tNext.y);
-            T n1 = std::hypot(t1.x, t1.y), n2 = std::hypot(t2.x, t2.y);
-            if (n1 > T(1e-12) && n2 > T(1e-12)) {
-                T c = std::max(T(-1), std::min(T(1), (t1.x * t2.x + t1.y * t2.y) / (n1 * n2)));
-                vAngSum[v] += std::acos(c) * T(180.0 / 3.14159265358979323846);
-            }
-        }
-    }
-
-    auto isCorner = [&](int v) -> bool {
-        return vIsBnd[v] && std::abs(vAngSum[v] - T(180)) > smoothJointTolDeg;
-    };
-
-    // Map sorted vertex pair -> list of (patch, side)
-    std::map<std::pair<int, int>, std::vector<std::pair<int, int>>> edgeMap;
-    for (int p = 0; p < nP; ++p) {
-        for (int k = 0; k < 4; ++k) {
-            int a = pVs[p][k], b = pVs[p][(k + 1) % 4];
-            if (a == b) continue;
-            edgeMap[{std::min(a, b), std::max(a, b)}].emplace_back(p, k);
-        }
-    }
-
-    std::set<std::pair<int, int>> seenEdges;
-    for (const auto& ekv : edgeMap) {
-        if (seenEdges.count(ekv.first)) continue;
-        // BFS across opposite edges to form one polychord sheet
-        std::queue<std::pair<int, int>> q;
-        std::set<std::pair<int, int>> sheetRungs;
-        std::map<int, int> sheetPatchRung; // patch -> rung side index
-        bool multiEdgeHit = false;
-        q.push(ekv.first);
-        sheetRungs.insert(ekv.first);
-        while (!q.empty()) {
-            auto e = q.front(); q.pop();
-            auto itE = edgeMap.find(e);
-            if (itE == edgeMap.end()) continue;
-            if (itE->second.size() > 2) multiEdgeHit = true;
-            for (const auto& ps : itE->second) {
-                int p = ps.first, k = ps.second;
-                if (sheetPatchRung.count(p) && sheetPatchRung[p] != k && sheetPatchRung[p] != (k + 2) % 4)
-                    multiEdgeHit = true; // sheet crosses itself inside patch p
-                sheetPatchRung[p] = k;
-                int ko = (k + 2) % 4;
-                int oa = pVs[p][ko], ob = pVs[p][(ko + 1) % 4];
-                std::pair<int, int> eo{std::min(oa, ob), std::max(oa, ob)};
-                if (!sheetRungs.count(eo)) {
-                    sheetRungs.insert(eo);
-                    q.push(eo);
-                }
-            }
-        }
-        for (const auto& e : sheetRungs) seenEdges.insert(e);
-        if (multiEdgeHit || sheetPatchRung.empty()) continue;
-        const int sheetLen = static_cast<int>(sheetPatchRung.size());
-        if (sheetLen >= nP) continue;
-
-        // Check self-touching / ring (any vertex appearing in > 1 rung)
-        std::vector<int> vUse(nV, 0);
-        bool selfTouch = false;
-        for (const auto& e : sheetRungs) {
-            if (++vUse[e.first] > 1 || ++vUse[e.second] > 1) { selfTouch = true; break; }
-        }
-        if (selfTouch) continue;
-
-        // Reject if any rail edge joins two patches inside the sheet
-        bool railSelf = false;
-        for (const auto& pr : sheetPatchRung) {
-            int p = pr.first, kR = pr.second;
-            for (int kr : {(kR + 1) % 4, (kR + 3) % 4}) {
-                int nb = adj[p][kr].first;
-                if (nb >= 0 && sheetPatchRung.count(nb)) { railSelf = true; break; }
-            }
-            if (railSelf) break;
-        }
-        if (railSelf) continue;
-
-        // Validate every rung & compute representative + target position
-        std::vector<int> repOf(nV);
-        std::vector<bool> vertMoved(nV, false);
-        std::vector<bool> vertInRung(nV, false);
-        std::vector<gsPoint2D<T>> newPos(verts);
-        std::map<int, CurveSeg<T>> bndRungSegAtVert;
-        for (int v = 0; v < nV; ++v) repOf[v] = v;
-
-        bool validSheet = true;
-        for (const auto& e : sheetRungs) {
-            int a = e.first, b = e.second;
-            bool ca = isCorner(a), cb = isCorner(b);
-            if (ca && cb) { validSheet = false; break; }
-            const auto& uses = edgeMap[e];
-            bool isIntRung = (uses.size() == 2);
-            if (isIntRung && vIsBnd[a] && vIsBnd[b]) { validSheet = false; break; } // pinch
-
-            // Reject if any patch outside the sheet contains both a and b
-            for (int pa : vPatches[a]) {
-                if (sheetPatchRung.count(pa)) continue;
-                for (int k = 0; k < 4; ++k) {
-                    if (pVs[pa][k] == b) { validSheet = false; break; }
-                }
-                if (!validSheet) break;
-            }
-            if (!validSheet) break;
-
-            int valA = static_cast<int>(vPatches[a].size());
-            int valB = static_cast<int>(vPatches[b].size());
-            int nv = valA + valB - (isIntRung ? 4 : 2);
-            bool resIsInt = (!vIsBnd[a] && !vIsBnd[b]);
-            if (resIsInt) {
-                if (nv < 3 || nv > 5) { validSheet = false; break; }
-            } else {
-                T ang = ca ? vAngSum[a] : (cb ? vAngSum[b] : T(180));
-                int lo = std::max(1, static_cast<int>(std::ceil(ang / T(150))));
-                int hi = std::max(lo, static_cast<int>(std::floor(ang / T(40))));
-                if (nv < lo || nv > hi) { validSheet = false; break; }
-            }
-
-            // Pick representative & position
-            int pR = uses[0].first, kR = uses[0].second;
-            const CurveSeg<T>& rungSeg = sides[pR][kR];
-            int rep = a;
-            gsPoint2D<T> tgt = verts[a];
-            if (ca) { rep = a; tgt = verts[a]; }
-            else if (cb) { rep = b; tgt = verts[b]; }
-            else if (vIsBnd[a] && !vIsBnd[b]) { rep = a; tgt = verts[a]; }
-            else if (vIsBnd[b] && !vIsBnd[a]) { rep = b; tgt = verts[b]; }
-            else if (vIsBnd[a] && vIsBnd[b]) {
-                if (repVariant == 1)      rep = a;
-                else if (repVariant == 2) rep = b;
-                else                      rep = (valA >= valB) ? a : b;
-                tgt = verts[rep];
-            } else {
-                if (repVariant == 1)      { rep = a; tgt = verts[a]; }
-                else if (repVariant == 2) { rep = b; tgt = verts[b]; }
-                else                      { rep = a; tgt = evalCurvePoint(*rungSeg.bsp, T(0.5)); }
-            }
-            repOf[a] = rep;
-            repOf[b] = rep;
-            newPos[rep] = tgt;
-            newPos[a] = tgt;
-            newPos[b] = tgt;
-            vertInRung[a] = true;
-            vertInRung[b] = true;
-            if (verts[a].dist(tgt) > T(1e-12)) vertMoved[a] = true;
-            if (verts[b].dist(tgt) > T(1e-12)) vertMoved[b] = true;
-
-            if (!isIntRung) {
-                bndRungSegAtVert[a] = rungSeg;
-                bndRungSegAtVert[b] = rungSeg;
-            }
-        }
-        if (!validSheet) continue;
-
-        // Build one merged rail curve per sheet patch (oriented from kRung end to kOppRung end)
-        std::map<int, std::tuple<CurveSeg<T>, int, int>> mergedRailMap;
-        bool railsOk = true;
-        for (const auto& pr : sheetPatchRung) {
-            int p = pr.first, kR = pr.second;
-            int kOpp = (kR + 2) % 4;
-            int kRail0 = (kR + 1) % 4;
-            int kRail1 = (kR + 3) % 4;
-            int u0 = pVs[p][kRail0], v0 = pVs[p][(kRail0 + 1) % 4];
-            int repA = repOf[u0], repB = repOf[v0];
-            if (repA == repB) { railsOk = false; break; }
-            gsPoint2D<T> pA = newPos[repA], pB = newPos[repB];
-            CurveSeg<T> r0 = sides[p][kRail0];
-            CurveSeg<T> r1 = sides[p][kRail1].reversed();
-
-            auto extendBndRail = [&](const CurveSeg<T>& baseRail, int uStart, int vEnd, CurveSeg<T>& outRail) -> bool {
-                CurveSeg<T> cur = baseRail;
-                bool moveS = vertMoved[uStart];
-                bool moveE = vertMoved[vEnd];
-                if (moveS) {
-                    auto itS = bndRungSegAtVert.find(uStart);
-                    if (itS == bndRungSegAtVert.end()) return false;
-                    CurveSeg<T> tmp;
-                    if (!joinSmoothSnap(itS->second, cur, tmp)) return false;
-                    cur = tmp;
-                }
-                if (moveE) {
-                    auto itE = bndRungSegAtVert.find(vEnd);
-                    if (itE == bndRungSegAtVert.end()) return false;
-                    CurveSeg<T> tmp;
-                    if (!joinSmoothSnap(cur, itE->second, tmp)) return false;
-                    cur = tmp;
-                }
-                if (cur.p0().dist(pA) > T(1e-3) || cur.p1().dist(pB) > T(1e-3)) return false;
-                outRail = cur;
-                return true;
-            };
-
-            CurveSeg<T> mRail;
-            if (isBndSide[p][kRail0]) {
-                int uStart = pVs[p][kRail0], vEnd = pVs[p][(kRail0 + 1) % 4];
-                if (!extendBndRail(r0, uStart, vEnd, mRail)) { railsOk = false; break; }
-            } else if (isBndSide[p][kRail1]) {
-                int uStart = pVs[p][(kRail1 + 1) % 4], vEnd = pVs[p][kRail1];
-                if (!extendBndRail(r1, uStart, vEnd, mRail)) { railsOk = false; break; }
-            } else {
-                mRail = fitAvgCubicRail(r0, r1, pA, pB);
-            }
-            if (!mRail.bsp) { railsOk = false; break; }
-            mergedRailMap[p] = std::make_tuple(mRail, repA, repB);
-            (void)kOpp;
-        }
-        if (!railsOk) continue;
-
-        // Cache ramped interior spokes by sorted vertex pair for exact C^0 conformity
-        std::map<std::pair<int, int>, std::tuple<CurveSeg<T>, int, int>> spokeCache;
-
-        gsMultiPatch<T> candMp;
-        bool buildOk = true;
-        for (int q = 0; q < nP && buildOk; ++q) {
-            if (sheetPatchRung.count(q)) continue;
-            bool touchesMoved = false;
-            bool touchesRung = false;
-            for (int k = 0; k < 4; ++k) {
-                if (vertMoved[pVs[q][k]]) touchesMoved = true;
-                if (vertInRung[pVs[q][k]]) touchesRung = true;
-            }
-            if (!touchesMoved && !touchesRung) {
-                candMp.addPatch(work.patch(q).clone());
-                continue;
-            }
-            // Also check if q shares a rail with a sheet patch (even if endpoints didn't move)
-            std::array<CurveSeg<T>, 4> qRaw;
-            for (int k = 0; k < 4 && buildOk; ++k) {
-                int u = pVs[q][k], v = pVs[q][(k + 1) % 4];
-                int repU = repOf[u], repV = repOf[v];
-                if (repU == repV) { buildOk = false; break; }
-                int nbP = adj[q][k].first;
-                if (nbP >= 0 && sheetPatchRung.count(nbP)) {
-                    auto itM = mergedRailMap.find(nbP);
-                    if (itM == mergedRailMap.end()) { buildOk = false; break; }
-                    const CurveSeg<T>& mr = std::get<0>(itM->second);
-                    int mRepA = std::get<1>(itM->second);
-                    qRaw[k] = (repU == mRepA) ? mr : mr.reversed();
-                } else if (!vertMoved[u] && !vertMoved[v]) {
-                    qRaw[k] = sides[q][k];
-                } else if (isBndSide[q][k]) {
-                    if (vertMoved[u] && vertMoved[v]) { buildOk = false; break; }
-                    int vOld = vertMoved[u] ? u : v;
-                    auto itB = bndRungSegAtVert.find(vOld);
-                    if (itB == bndRungSegAtVert.end()) { buildOk = false; break; }
-                    CurveSeg<T> ext;
-                    if (!joinSmoothSnap(sides[q][k], itB->second, ext)) { buildOk = false; break; }
-                    if (ext.p0().dist(newPos[repU]) > T(1e-3)) ext = ext.reversed();
-                    if (ext.p0().dist(newPos[repU]) > T(1e-3) || ext.p1().dist(newPos[repV]) > T(1e-3)) {
-                        buildOk = false; break;
-                    }
-                    qRaw[k] = ext;
-                } else {
-                    std::pair<int, int> sk{std::min(u, v), std::max(u, v)};
-                    auto itS = spokeCache.find(sk);
-                    if (itS != spokeCache.end()) {
-                        const CurveSeg<T>& sp = std::get<0>(itS->second);
-                        int spU = std::get<1>(itS->second);
-                        qRaw[k] = (u == spU) ? sp : sp.reversed();
-                    } else {
-                        CurveSeg<T> sp = sides[q][k];
-                        if (vertMoved[u]) {
-                            CurveSeg<T> tmp;
-                            if (!rampEdgeEndpoint(sp, verts[u], newPos[repU], tmp)) { buildOk = false; break; }
-                            sp = tmp;
-                        }
-                        if (vertMoved[v]) {
-                            CurveSeg<T> tmp;
-                            if (!rampEdgeEndpoint(sp, verts[v], newPos[repV], tmp)) { buildOk = false; break; }
-                            sp = tmp;
-                        }
-                        spokeCache[sk] = std::make_tuple(sp, u, v);
-                        qRaw[k] = sp;
-                    }
-                }
-            }
-            if (!buildOk) break;
-            std::array<CurveSeg<T>, 4> c4;
-            if (!chain4ToCCW(qRaw, c4)) { buildOk = false; break; }
-            std::unique_ptr<gsTensorBSpline<2, T>> np(makeCoonsFromCCWCycle(c4[0], c4[1], c4[2], c4[3], degree));
-            if (!np) { buildOk = false; break; }
-            if (evalPatchMinDetDense(*np, 25) <= T(1e-8)) {
-                quickHarmonicPatchRepair(*np, T(1e-7));
-                if (evalPatchMinDetDense(*np, 25) <= T(1e-8))
-                    polishSinglePatchWinslow(*np, T(1e-6));
-            }
-            candMp.addPatch(typename gsGeometry<T>::uPtr(np.release()));
-        }
-        if (!buildOk) continue;
-
-        gsASG1LocalFitter<T>::unifyPatchOrientations(candMp);
-        candMp.computeTopology(T(1e-4), false, false);
-        if (static_cast<int>(candMp.nPatches()) != nP - sheetLen) continue;
-        if (2 * candMp.nInterfaces() + candMp.nBoundary() != 4 * candMp.nPatches()) continue;
-
-        T prio = T(0);
-        for (const auto& pr : sheetPatchRung) prio += patchPen[pr.first];
-        prio /= static_cast<T>(sheetLen);
-        out.emplace_back(prio, sheetLen, repVariant, give(candMp));
-    }
-
-    (void)segArcLen;
-    std::sort(out.begin(), out.end(),
-              [](const std::tuple<T, int, int, gsMultiPatch<T>>& a,
-                 const std::tuple<T, int, int, gsMultiPatch<T>>& b) {
-                  if (std::abs(std::get<0>(a) - std::get<0>(b)) > T(1e-12))
-                      return std::get<0>(a) > std::get<0>(b);
-                  if (std::get<1>(a) != std::get<1>(b))
-                      return std::get<1>(a) > std::get<1>(b);
-                  return std::get<2>(a) < std::get<2>(b);
-              });
-    return static_cast<int>(out.size());
-}
-
 // ============================================================================
-// P6-AB: Shared Polychord Topology Helpers, Diagonal Collapse & Separatrix Removal
+// Shared Polychord Topology Helpers (used by Sheet, Diagonal & Separatrix Ops)
 // ============================================================================
 inline int pcBoxToCcw(int bIdx)
 {
@@ -9146,25 +8537,33 @@ inline bool pcSampleArcPts(const CurveSeg<T>& seg, int nSamples, std::vector<gsP
 {
     if (!seg.bsp) return false;
     const int nDense = 49;
-    std::vector<gsPoint2D<T>> dPts(nDense);
-    std::vector<T> cum(nDense, T(0));
-    dPts[0] = evalCurvePoint(*seg.bsp, T(0));
+    gsMatrix<T> pr = seg.bsp->parameterRange();
+    const T u0 = pr(0, 0), u1 = pr(0, 1);
+    gsMatrix<T> uMat(1, nDense), val;
+    for (int i = 0; i < nDense; ++i)
+        uMat(0, i) = u0 + (u1 - u0) * (static_cast<T>(i) / static_cast<T>(nDense - 1));
+    seg.bsp->eval_into(uMat, val);
+
+    gsPoint2D<T> dPts[nDense];
+    T cum[nDense];
+    dPts[0] = gsPoint2D<T>(val(0, 0), val(1, 0));
+    cum[0] = T(0);
     for (int i = 1; i < nDense; ++i) {
-        dPts[i] = evalCurvePoint(*seg.bsp, static_cast<T>(i) / static_cast<T>(nDense - 1));
+        dPts[i] = gsPoint2D<T>(val(0, i), val(1, i));
         cum[i] = cum[i - 1] + dPts[i - 1].dist(dPts[i]);
     }
-    T tot = cum.back();
+    T tot = cum[nDense - 1];
     ptsOut.resize(nSamples);
     if (tot <= T(1e-12)) {
         for (int k = 0; k < nSamples; ++k) ptsOut[k] = dPts[0];
         return true;
     }
-    ptsOut[0] = dPts.front();
-    ptsOut[nSamples - 1] = dPts.back();
+    ptsOut[0] = dPts[0];
+    ptsOut[nSamples - 1] = dPts[nDense - 1];
     for (int k = 1; k < nSamples - 1; ++k) {
         T target = tot * static_cast<T>(k) / static_cast<T>(nSamples - 1);
-        size_t j = 1;
-        while (j + 1 < static_cast<size_t>(nDense) && cum[j] < target) ++j;
+        int j = 1;
+        while (j + 1 < nDense && cum[j] < target) ++j;
         T ds = cum[j] - cum[j - 1];
         T al = (ds > T(1e-14)) ? (target - cum[j - 1]) / ds : T(0);
         ptsOut[k] = gsPoint2D<T>((T(1) - al) * dPts[j - 1].x + al * dPts[j].x,
@@ -9217,14 +8616,23 @@ inline bool pcChain4ToCCW(const std::array<CurveSeg<T>, 4>& raw, std::array<Curv
         cur = ccwOut[step].p1();
     }
     if (cur.dist(ccwOut[0].p0()) > T(5e-4)) return false;
-    std::vector<gsPoint2D<T>> poly;
-    poly.reserve(32);
-    for (int k = 0; k < 4; ++k)
-        for (int s = 0; s < 8; ++s)
-            poly.push_back(evalCurvePoint(*ccwOut[k].bsp, static_cast<T>(s) / T(8)));
+    gsPoint2D<T> poly[32];
+    gsMatrix<T> uMat(1, 8), val;
+    for (int s = 0; s < 8; ++s) uMat(0, s) = static_cast<T>(s) / T(8);
+    int pw = 0;
+    for (int k = 0; k < 4; ++k) {
+        gsMatrix<T> pr = ccwOut[k].bsp->parameterRange();
+        T u0 = pr(0, 0), u1 = pr(0, 1);
+        gsMatrix<T> uLoc(1, 8);
+        for (int s = 0; s < 8; ++s) uLoc(0, s) = u0 + (u1 - u0) * uMat(0, s);
+        ccwOut[k].bsp->eval_into(uLoc, val);
+        for (int s = 0; s < 8; ++s) poly[pw++] = gsPoint2D<T>(val(0, s), val(1, s));
+    }
     T a2 = T(0);
-    for (size_t i = 0; i < poly.size(); ++i)
-        a2 += poly[i].x * poly[(i + 1) % poly.size()].y - poly[(i + 1) % poly.size()].x * poly[i].y;
+    for (int i = 0; i < 32; ++i) {
+        int j = (i + 1 < 32) ? (i + 1) : 0;
+        a2 += poly[i].x * poly[j].y - poly[j].x * poly[i].y;
+    }
     if (std::abs(a2) <= T(1e-10)) return false;
     if (a2 < T(0))
         ccwOut = {ccwOut[3].reversed(), ccwOut[2].reversed(), ccwOut[1].reversed(), ccwOut[0].reversed()};
@@ -9242,9 +8650,17 @@ struct PcTopo {
     std::vector<std::vector<int>> vPatches;
     std::vector<bool> vIsBnd;
     std::vector<T> vAngSum;
-    std::vector<T> patchPen;
+    std::vector<T> patchPen; // lazily computed (< 0 means uncomputed)
     std::map<std::pair<int, int>, std::vector<std::pair<int, int>>> edgeMap;
 };
+
+template <class T>
+inline T pcGetPatchPen(const gsMultiPatch<T>& mp, PcTopo<T>& t, int p)
+{
+    if (t.patchPen[p] < T(0))
+        t.patchPen[p] = evalSinglePatchLayoutPenalty(mp.patch(p));
+    return t.patchPen[p];
+}
 
 template <class T>
 inline bool pcBuildTopo(const gsMultiPatch<T>& mp, PcTopo<T>& t)
@@ -9291,9 +8707,8 @@ inline bool pcBuildTopo(const gsMultiPatch<T>& mp, PcTopo<T>& t)
     t.vPatches.resize(nV);
     t.vIsBnd.assign(nV, false);
     t.vAngSum.assign(nV, T(0));
-    t.patchPen.assign(t.nP, T(0));
+    t.patchPen.assign(t.nP, -T(1));
     for (int p = 0; p < t.nP; ++p) {
-        t.patchPen[p] = evalSinglePatchLayoutPenalty(work.patch(p));
         for (int k = 0; k < 4; ++k) {
             int v = t.pVs[p][k];
             if (std::find(t.vPatches[v].begin(), t.vPatches[v].end(), p) == t.vPatches[v].end())
@@ -9322,18 +8737,404 @@ inline bool pcBuildTopo(const gsMultiPatch<T>& mp, PcTopo<T>& t)
 }
 
 template <class T>
-inline int buildDiagonalCollapseCandidates(
+struct PcSheetDesc {
+    T prio = T(0);
+    int sheetLen = 0;
+    int rv = 0;
+    std::map<int, int> sheetPatchRung;
+    std::vector<int> repOf;
+    std::vector<bool> vertMoved;
+    std::vector<bool> vertInRung;
+    std::vector<gsPoint2D<T>> newPos;
+    std::map<int, CurveSeg<T>> bndRungSegAtVert;
+};
+
+template <class T>
+struct PcDiagDesc {
+    T prio = T(0);
+    int variant = 10;
+    int B = -1, s_ab = 0, s_bc = 0, s_cd = 0, s_da = 0;
+    int a = -1, b = -1, cV = -1, d = -1;
+    int q1 = -1, q2 = -1, q3 = -1, q4 = -1;
+    int k1B = -1, k2B = -1, k3B = -1, k4B = -1;
+    int k1A = -1, k2C = -1, k3C = -1, k4A = -1;
+    int uA = -1, uC = -1;
+};
+
+template <class T>
+struct PcSepDesc {
+    T prio = T(0);
+    int L = 0;
+    std::vector<std::pair<int, int>> pathEdges;
+    std::vector<int> pathVerts;
+    std::set<int> seenP;
+};
+
+template <class T>
+inline int buildPolychordCollapseCandidatesFromTopo(
+    const gsMultiPatch<T>& mp,
+    PcTopo<T>& t,
+    int degree,
+    T smoothJointTolDeg,
+    std::vector<std::tuple<T, int, int, gsMultiPatch<T>>>& out,
+    int maxKeep = 24,
+    bool hasHoles = false)
+{
+    out.clear();
+    const int nP = t.nP;
+    if (nP <= 2) return 0;
+
+    const int nV = static_cast<int>(t.verts.size());
+    auto isCorner = [&](int v) -> bool {
+        return t.vIsBnd[v] && std::abs(t.vAngSum[v] - T(180)) > smoothJointTolDeg;
+    };
+
+    std::vector<PcSheetDesc<T>> descs;
+    std::set<std::pair<int, int>> seenEdges;
+    for (const auto& ekv : t.edgeMap) {
+        if (seenEdges.count(ekv.first)) continue;
+        std::queue<std::pair<int, int>> q;
+        std::set<std::pair<int, int>> sheetRungs;
+        std::map<int, int> sheetPatchRung;
+        bool multiEdgeHit = false;
+        q.push(ekv.first);
+        sheetRungs.insert(ekv.first);
+        while (!q.empty()) {
+            auto e = q.front(); q.pop();
+            auto itE = t.edgeMap.find(e);
+            if (itE == t.edgeMap.end()) continue;
+            if (itE->second.size() > 2) multiEdgeHit = true;
+            for (const auto& ps : itE->second) {
+                int p = ps.first, k = ps.second;
+                if (sheetPatchRung.count(p) && sheetPatchRung[p] != k && sheetPatchRung[p] != (k + 2) % 4)
+                    multiEdgeHit = true;
+                sheetPatchRung[p] = k;
+                int ko = (k + 2) % 4;
+                int oa = t.pVs[p][ko], ob = t.pVs[p][(ko + 1) % 4];
+                std::pair<int, int> eo{std::min(oa, ob), std::max(oa, ob)};
+                if (!sheetRungs.count(eo)) {
+                    sheetRungs.insert(eo);
+                    q.push(eo);
+                }
+            }
+        }
+        for (const auto& e : sheetRungs) seenEdges.insert(e);
+        if (multiEdgeHit || sheetPatchRung.empty()) continue;
+        const int sheetLen = static_cast<int>(sheetPatchRung.size());
+        if (sheetLen >= nP) continue;
+        if (hasHoles && (nP - sheetLen) < 4) continue;
+
+        std::vector<int> vUse(nV, 0);
+        bool selfTouch = false;
+        for (const auto& e : sheetRungs) {
+            if (++vUse[e.first] > 1 || ++vUse[e.second] > 1) { selfTouch = true; break; }
+        }
+        if (selfTouch) continue;
+
+        bool railSelf = false;
+        for (const auto& pr : sheetPatchRung) {
+            int p = pr.first, kR = pr.second;
+            for (int kr : {(kR + 1) % 4, (kR + 3) % 4}) {
+                int nb = t.adj[p][kr].first;
+                if (nb >= 0 && sheetPatchRung.count(nb)) { railSelf = true; break; }
+            }
+            if (railSelf) break;
+        }
+        if (railSelf) continue;
+
+        // Deduplicate rv=0,1,2 within this sheet by (repOf, rounded newPos) on rung vertices
+        std::set<std::vector<std::tuple<int, long long, long long>>> seenSigs;
+        bool topoValid = true;
+        bool prioComputed = false;
+        T sheetPrio = T(0);
+
+        for (int rv = 0; rv < 3 && topoValid; ++rv) {
+            std::vector<int> repOf(nV);
+            std::vector<bool> vertMoved(nV, false);
+            std::vector<bool> vertInRung(nV, false);
+            std::vector<gsPoint2D<T>> newPos(t.verts);
+            std::map<int, CurveSeg<T>> bndRungSegAtVert;
+            for (int v = 0; v < nV; ++v) repOf[v] = v;
+
+            bool validSheet = true;
+            for (const auto& e : sheetRungs) {
+                int a = e.first, b = e.second;
+                bool ca = isCorner(a), cb = isCorner(b);
+                if (ca && cb) { validSheet = false; break; }
+                const auto& uses = t.edgeMap[e];
+                bool isIntRung = (uses.size() == 2);
+                if (isIntRung && t.vIsBnd[a] && t.vIsBnd[b]) { validSheet = false; break; }
+
+                if (rv == 0) {
+                    for (int pa : t.vPatches[a]) {
+                        if (sheetPatchRung.count(pa)) continue;
+                        for (int k = 0; k < 4; ++k) {
+                            if (t.pVs[pa][k] == b) { validSheet = false; break; }
+                        }
+                        if (!validSheet) break;
+                    }
+                    if (!validSheet) break;
+
+                    int valA = static_cast<int>(t.vPatches[a].size());
+                    int valB = static_cast<int>(t.vPatches[b].size());
+                    int nv = valA + valB - (isIntRung ? 4 : 2);
+                    bool resIsInt = (!t.vIsBnd[a] && !t.vIsBnd[b]);
+                    if (resIsInt) {
+                        if (nv < 3 || nv > 5) { validSheet = false; break; }
+                    } else {
+                        T ang = ca ? t.vAngSum[a] : (cb ? t.vAngSum[b] : T(180));
+                        int lo = std::max(1, static_cast<int>(std::ceil(ang / T(150))));
+                        int hi = std::max(lo, static_cast<int>(std::floor(ang / T(40))));
+                        if (nv < lo || nv > hi) { validSheet = false; break; }
+                    }
+                }
+
+                int pR = uses[0].first, kR = uses[0].second;
+                const CurveSeg<T>& rungSeg = t.sides[pR][kR];
+                int valA = static_cast<int>(t.vPatches[a].size());
+                int valB = static_cast<int>(t.vPatches[b].size());
+                int rep = a;
+                gsPoint2D<T> tgt = t.verts[a];
+                if (ca) { rep = a; tgt = t.verts[a]; }
+                else if (cb) { rep = b; tgt = t.verts[b]; }
+                else if (t.vIsBnd[a] && !t.vIsBnd[b]) { rep = a; tgt = t.verts[a]; }
+                else if (t.vIsBnd[b] && !t.vIsBnd[a]) { rep = b; tgt = t.verts[b]; }
+                else if (t.vIsBnd[a] && t.vIsBnd[b]) {
+                    if (rv == 1)      rep = a;
+                    else if (rv == 2) rep = b;
+                    else              rep = (valA >= valB) ? a : b;
+                    tgt = t.verts[rep];
+                } else {
+                    if (rv == 1)      { rep = a; tgt = t.verts[a]; }
+                    else if (rv == 2) { rep = b; tgt = t.verts[b]; }
+                    else              { rep = a; tgt = evalCurvePoint(*rungSeg.bsp, T(0.5)); }
+                }
+                repOf[a] = rep;
+                repOf[b] = rep;
+                newPos[rep] = tgt;
+                newPos[a] = tgt;
+                newPos[b] = tgt;
+                vertInRung[a] = true;
+                vertInRung[b] = true;
+                if (t.verts[a].dist(tgt) > T(1e-12)) vertMoved[a] = true;
+                if (t.verts[b].dist(tgt) > T(1e-12)) vertMoved[b] = true;
+
+                if (!isIntRung) {
+                    bndRungSegAtVert[a] = rungSeg;
+                    bndRungSegAtVert[b] = rungSeg;
+                }
+            }
+            if (!validSheet) {
+                if (rv == 0) topoValid = false;
+                continue;
+            }
+
+            std::vector<std::tuple<int, long long, long long>> sig;
+            sig.reserve(2 * sheetRungs.size());
+            for (const auto& e : sheetRungs) {
+                for (int v : {e.first, e.second}) {
+                    sig.emplace_back(repOf[v],
+                                     static_cast<long long>(std::llround(newPos[v].x * T(1e9))),
+                                     static_cast<long long>(std::llround(newPos[v].y * T(1e9))));
+                }
+            }
+            if (!seenSigs.insert(std::move(sig)).second) continue;
+
+            if (!prioComputed) {
+                T prio = T(0);
+                for (const auto& pr : sheetPatchRung) prio += pcGetPatchPen(mp, t, pr.first);
+                sheetPrio = prio / static_cast<T>(sheetLen);
+                prioComputed = true;
+            }
+            PcSheetDesc<T> d;
+            d.prio = sheetPrio;
+            d.sheetLen = sheetLen;
+            d.rv = rv;
+            d.sheetPatchRung = sheetPatchRung;
+            d.repOf = std::move(repOf);
+            d.vertMoved = std::move(vertMoved);
+            d.vertInRung = std::move(vertInRung);
+            d.newPos = std::move(newPos);
+            d.bndRungSegAtVert = std::move(bndRungSegAtVert);
+            descs.push_back(std::move(d));
+        }
+    }
+
+    std::sort(descs.begin(), descs.end(),
+              [](const PcSheetDesc<T>& a, const PcSheetDesc<T>& b) {
+                  if (std::abs(a.prio - b.prio) > T(1e-12)) return a.prio > b.prio;
+                  if (a.sheetLen != b.sheetLen) return a.sheetLen > b.sheetLen;
+                  return a.rv < b.rv;
+              });
+
+    for (const auto& d : descs) {
+        if (maxKeep > 0 && static_cast<int>(out.size()) >= maxKeep) break;
+
+        std::map<int, std::tuple<CurveSeg<T>, int, int>> mergedRailMap;
+        bool railsOk = true;
+        for (const auto& pr : d.sheetPatchRung) {
+            int p = pr.first, kR = pr.second;
+            int kRail0 = (kR + 1) % 4;
+            int kRail1 = (kR + 3) % 4;
+            int u0 = t.pVs[p][kRail0], v0 = t.pVs[p][(kRail0 + 1) % 4];
+            int repA = d.repOf[u0], repB = d.repOf[v0];
+            if (repA == repB) { railsOk = false; break; }
+            gsPoint2D<T> pA = d.newPos[repA], pB = d.newPos[repB];
+            CurveSeg<T> r0 = t.sides[p][kRail0];
+            CurveSeg<T> r1 = t.sides[p][kRail1].reversed();
+
+            auto extendBndRail = [&](const CurveSeg<T>& baseRail, int uStart, int vEnd, CurveSeg<T>& outRail) -> bool {
+                CurveSeg<T> cur = baseRail;
+                if (d.vertMoved[uStart]) {
+                    auto itS = d.bndRungSegAtVert.find(uStart);
+                    if (itS == d.bndRungSegAtVert.end()) return false;
+                    CurveSeg<T> tmp;
+                    if (!pcJoinSmoothSnap(itS->second, cur, degree, tmp)) return false;
+                    cur = tmp;
+                }
+                if (d.vertMoved[vEnd]) {
+                    auto itE = d.bndRungSegAtVert.find(vEnd);
+                    if (itE == d.bndRungSegAtVert.end()) return false;
+                    CurveSeg<T> tmp;
+                    if (!pcJoinSmoothSnap(cur, itE->second, degree, tmp)) return false;
+                    cur = tmp;
+                }
+                if (cur.p0().dist(pA) > T(1e-3) || cur.p1().dist(pB) > T(1e-3)) return false;
+                outRail = cur;
+                return true;
+            };
+
+            CurveSeg<T> mRail;
+            if (t.isBndSide[p][kRail0]) {
+                int uStart = t.pVs[p][kRail0], vEnd = t.pVs[p][(kRail0 + 1) % 4];
+                if (!extendBndRail(r0, uStart, vEnd, mRail)) { railsOk = false; break; }
+            } else if (t.isBndSide[p][kRail1]) {
+                int uStart = t.pVs[p][(kRail1 + 1) % 4], vEnd = t.pVs[p][kRail1];
+                if (!extendBndRail(r1, uStart, vEnd, mRail)) { railsOk = false; break; }
+            } else {
+                mRail = pcFitAvgCubicRail(r0, r1, degree, pA, pB);
+            }
+            if (!mRail.bsp) { railsOk = false; break; }
+            mergedRailMap[p] = std::make_tuple(mRail, repA, repB);
+        }
+        if (!railsOk) continue;
+
+        std::map<std::pair<int, int>, std::tuple<CurveSeg<T>, int, int>> spokeCache;
+        gsMultiPatch<T> candMp;
+        bool buildOk = true;
+        for (int q = 0; q < nP && buildOk; ++q) {
+            if (d.sheetPatchRung.count(q)) continue;
+            bool touchesMoved = false;
+            bool touchesRung = false;
+            for (int k = 0; k < 4; ++k) {
+                if (d.vertMoved[t.pVs[q][k]]) touchesMoved = true;
+                if (d.vertInRung[t.pVs[q][k]]) touchesRung = true;
+            }
+            if (!touchesMoved && !touchesRung) {
+                candMp.addPatch(mp.patch(q).clone());
+                continue;
+            }
+            std::array<CurveSeg<T>, 4> qRaw;
+            for (int k = 0; k < 4 && buildOk; ++k) {
+                int u = t.pVs[q][k], v = t.pVs[q][(k + 1) % 4];
+                int repU = d.repOf[u], repV = d.repOf[v];
+                if (repU == repV) { buildOk = false; break; }
+                int nbP = t.adj[q][k].first;
+                if (nbP >= 0 && d.sheetPatchRung.count(nbP)) {
+                    auto itM = mergedRailMap.find(nbP);
+                    if (itM == mergedRailMap.end()) { buildOk = false; break; }
+                    const CurveSeg<T>& mr = std::get<0>(itM->second);
+                    int mRepA = std::get<1>(itM->second);
+                    qRaw[k] = (repU == mRepA) ? mr : mr.reversed();
+                } else if (!d.vertMoved[u] && !d.vertMoved[v]) {
+                    qRaw[k] = t.sides[q][k];
+                } else if (t.isBndSide[q][k]) {
+                    if (d.vertMoved[u] && d.vertMoved[v]) { buildOk = false; break; }
+                    int vOld = d.vertMoved[u] ? u : v;
+                    auto itB = d.bndRungSegAtVert.find(vOld);
+                    if (itB == d.bndRungSegAtVert.end()) { buildOk = false; break; }
+                    CurveSeg<T> ext;
+                    if (!pcJoinSmoothSnap(t.sides[q][k], itB->second, degree, ext)) { buildOk = false; break; }
+                    if (ext.p0().dist(d.newPos[repU]) > T(1e-3)) ext = ext.reversed();
+                    if (ext.p0().dist(d.newPos[repU]) > T(1e-3) || ext.p1().dist(d.newPos[repV]) > T(1e-3)) {
+                        buildOk = false; break;
+                    }
+                    qRaw[k] = ext;
+                } else {
+                    std::pair<int, int> sk{std::min(u, v), std::max(u, v)};
+                    auto itS = spokeCache.find(sk);
+                    if (itS != spokeCache.end()) {
+                        const CurveSeg<T>& sp = std::get<0>(itS->second);
+                        int spU = std::get<1>(itS->second);
+                        qRaw[k] = (u == spU) ? sp : sp.reversed();
+                    } else {
+                        CurveSeg<T> sp = t.sides[q][k];
+                        if (d.vertMoved[u]) {
+                            CurveSeg<T> tmp;
+                            if (!pcRampEdgeEndpoint(sp, t.verts[u], d.newPos[repU], tmp)) { buildOk = false; break; }
+                            sp = tmp;
+                        }
+                        if (d.vertMoved[v]) {
+                            CurveSeg<T> tmp;
+                            if (!pcRampEdgeEndpoint(sp, t.verts[v], d.newPos[repV], tmp)) { buildOk = false; break; }
+                            sp = tmp;
+                        }
+                        spokeCache[sk] = std::make_tuple(sp, u, v);
+                        qRaw[k] = sp;
+                    }
+                }
+            }
+            if (!buildOk) break;
+            std::array<CurveSeg<T>, 4> c4;
+            if (!pcChain4ToCCW(qRaw, c4)) { buildOk = false; break; }
+            std::unique_ptr<gsTensorBSpline<2, T>> np(makeCoonsFromCCWCycle(c4[0], c4[1], c4[2], c4[3], degree));
+            if (!np) { buildOk = false; break; }
+            if (evalPatchMinDetDense(*np, 25) <= T(1e-8)) {
+                quickHarmonicPatchRepair(*np, T(1e-7));
+                if (evalPatchMinDetDense(*np, 25) <= T(1e-8))
+                    polishSinglePatchWinslow(*np, T(1e-6));
+            }
+            candMp.addPatch(typename gsGeometry<T>::uPtr(np.release()));
+        }
+        if (!buildOk) continue;
+
+        gsASG1LocalFitter<T>::unifyPatchOrientations(candMp);
+        candMp.computeTopology(T(1e-4), false, false);
+        if (static_cast<int>(candMp.nPatches()) != nP - d.sheetLen) continue;
+        if (2 * candMp.nInterfaces() + candMp.nBoundary() != 4 * candMp.nPatches()) continue;
+
+        out.emplace_back(d.prio, d.sheetLen, d.rv, give(candMp));
+    }
+    return static_cast<int>(out.size());
+}
+
+template <class T>
+inline int buildPolychordCollapseCandidates(
     const gsMultiPatch<T>& mp,
     int degree,
     T smoothJointTolDeg,
     std::vector<std::tuple<T, int, int, gsMultiPatch<T>>>& out,
-    int variant = 10)
+    int repVariant = 0)
+{
+    (void)repVariant;
+    PcTopo<T> t;
+    if (!pcBuildTopo(mp, t)) return 0;
+    return buildPolychordCollapseCandidatesFromTopo(mp, t, degree, smoothJointTolDeg, out, 0, false);
+}
+
+template <class T>
+inline int buildDiagonalCollapseCandidatesFromTopo(
+    const gsMultiPatch<T>& mp,
+    PcTopo<T>& t,
+    int degree,
+    T smoothJointTolDeg,
+    std::vector<std::tuple<T, int, int, gsMultiPatch<T>>>& out,
+    int maxKeep = 8,
+    bool hasHoles = false)
 {
     out.clear();
-    if (mp.nPatches() < 3) return 0;
-
-    PcTopo<T> t;
-    if (!pcBuildTopo(mp, t) || t.nP < 3) return 0;
+    if (t.nP < 3) return 0;
+    if (hasHoles && (t.nP - 1) < 4) return 0;
 
     auto checkDropVert = [&](int v) -> bool {
         int n = static_cast<int>(t.vPatches[v].size());
@@ -9345,24 +9146,22 @@ inline int buildDiagonalCollapseCandidates(
         return true;
     };
 
+    // O(1) lookup across the 4 sides of qA for the shared edge with qB touching vertex v
     auto findThirdEdge = [&](int v, int qA, int qB, int& otherV, int& kA, int& kB) -> bool {
         otherV = -1; kA = -1; kB = -1;
-        for (const auto& ekv : t.edgeMap) {
-            int e0 = ekv.first.first, e1 = ekv.first.second;
+        for (int k = 0; k < 4; ++k) {
+            if (t.adj[qA][k].first != qB) continue;
+            int e0 = t.pVs[qA][k], e1 = t.pVs[qA][(k + 1) % 4];
             if (e0 != v && e1 != v) continue;
-            const auto& uses = ekv.second;
-            if (uses.size() != 2) continue;
-            if ((uses[0].first == qA && uses[1].first == qB) ||
-                (uses[0].first == qB && uses[1].first == qA)) {
-                otherV = (e0 == v) ? e1 : e0;
-                kA = (uses[0].first == qA) ? uses[0].second : uses[1].second;
-                kB = (uses[0].first == qB) ? uses[0].second : uses[1].second;
-                return true;
-            }
+            otherV = (e0 == v) ? e1 : e0;
+            kA = k;
+            kB = t.adj[qA][k].second;
+            return true;
         }
         return false;
     };
 
+    std::vector<PcDiagDesc<T>> descs;
     for (int B = 0; B < t.nP; ++B) {
         for (int dk = 0; dk < 2; ++dk) {
             const int s_ab = dk;
@@ -9396,112 +9195,139 @@ inline int buildDiagonalCollapseCandidates(
 
             if (!checkDropVert(b) || !checkDropVert(d)) continue;
 
-            gsPoint2D<T> m;
-            if (variant == 11) {
-                m = gsPoint2D<T>(T(0.5) * (t.verts[a].x + t.verts[cV].x),
-                                 T(0.5) * (t.verts[a].y + t.verts[cV].y));
-            } else {
-                gsMatrix<T> rng = mp.patch(B).parameterRange();
-                gsMatrix<T> uv(2, 1);
-                uv(0, 0) = T(0.5) * (rng(0, 0) + rng(0, 1));
-                uv(1, 0) = T(0.5) * (rng(1, 0) + rng(1, 1));
-                gsMatrix<T> pt = mp.patch(B).eval(uv);
-                m = gsPoint2D<T>(pt(0, 0), pt(1, 0));
+            T prio = pcGetPatchPen(mp, t, B);
+            for (int variant : {10, 11}) {
+                PcDiagDesc<T> dd;
+                dd.prio = prio; dd.variant = variant;
+                dd.B = B; dd.s_ab = s_ab; dd.s_bc = s_bc; dd.s_cd = s_cd; dd.s_da = s_da;
+                dd.a = a; dd.b = b; dd.cV = cV; dd.d = d;
+                dd.q1 = q1; dd.q2 = q2; dd.q3 = q3; dd.q4 = q4;
+                dd.k1B = k1B; dd.k2B = k2B; dd.k3B = k3B; dd.k4B = k4B;
+                dd.k1A = k1A; dd.k2C = k2C; dd.k3C = k3C; dd.k4A = k4A;
+                dd.uA = uA; dd.uC = uC;
+                descs.push_back(dd);
             }
-
-            CurveSeg<T> edgeMB = pcFitAvgCubicRail(t.sides[B][s_ab], t.sides[B][s_bc].reversed(),
-                                                   degree, m, t.verts[b]);
-            CurveSeg<T> edgeMD = pcFitAvgCubicRail(t.sides[B][s_da].reversed(), t.sides[B][s_cd],
-                                                   degree, m, t.verts[d]);
-            if (!edgeMB.bsp || !edgeMD.bsp) continue;
-
-            CurveSeg<T> rampedA, rampedC;
-            if (!pcRampEdgeEndpoint(t.sides[q1][k1A], t.verts[a], m, rampedA)) continue;
-            if (!pcRampEdgeEndpoint(t.sides[q2][k2C], t.verts[cV], m, rampedC)) continue;
-
-            std::map<std::pair<int, int>, std::tuple<CurveSeg<T>, int, int>> rampCache;
-            rampCache[{std::min(a, uA), std::max(a, uA)}] = std::make_tuple(
-                rampedA, t.pVs[q1][k1A], t.pVs[q1][(k1A + 1) % 4]);
-            rampCache[{std::min(cV, uC), std::max(cV, uC)}] = std::make_tuple(
-                rampedC, t.pVs[q2][k2C], t.pVs[q2][(k2C + 1) % 4]);
-
-            auto getCachedRamp = [&](int v0, int v1) -> CurveSeg<T> {
-                auto it = rampCache.find({std::min(v0, v1), std::max(v0, v1)});
-                if (it == rampCache.end()) return CurveSeg<T>();
-                return (std::get<1>(it->second) == v0) ? std::get<0>(it->second)
-                                                       : std::get<0>(it->second).reversed();
-            };
-
-            const int qIds[4]   = {q1, q2, q3, q4};
-            const int kBIdx[4]  = {k1B, k2B, k3B, k4B};
-            const int kRIdx[4]  = {k1A, k2C, k3C, k4A};
-            const int rOld[4]   = {a, cV, cV, a};
-            const int rOth[4]   = {uA, uC, uC, uA};
-            const bool useMB[4] = {true, true, false, false};
-
-            gsMultiPatch<T> candMp;
-            bool buildOk = true;
-            for (int q = 0; q < t.nP && buildOk; ++q) {
-                if (q == B) continue;
-                int qi = -1;
-                for (int j = 0; j < 4; ++j) if (qIds[j] == q) { qi = j; break; }
-                if (qi < 0) {
-                    candMp.addPatch(mp.patch(q).clone());
-                    continue;
-                }
-                std::array<CurveSeg<T>, 4> qRaw = t.sides[q];
-                qRaw[kBIdx[qi]] = useMB[qi] ? edgeMB : edgeMD;
-                CurveSeg<T> rp = getCachedRamp(rOld[qi], rOth[qi]);
-                if (!rp.bsp) { buildOk = false; break; }
-                qRaw[kRIdx[qi]] = rp;
-
-                std::array<CurveSeg<T>, 4> c4;
-                if (!pcChain4ToCCW(qRaw, c4)) { buildOk = false; break; }
-                std::unique_ptr<gsTensorBSpline<2, T>> np(
-                    makeCoonsFromCCWCycle(c4[0], c4[1], c4[2], c4[3], degree));
-                if (!np) { buildOk = false; break; }
-                if (evalPatchMinDetDense(*np, 25) <= T(1e-8)) {
-                    quickHarmonicPatchRepair(*np, T(1e-7));
-                    if (evalPatchMinDetDense(*np, 25) <= T(1e-8))
-                        polishSinglePatchWinslow(*np, T(1e-6));
-                }
-                candMp.addPatch(typename gsGeometry<T>::uPtr(np.release()));
-            }
-            if (!buildOk) continue;
-
-            gsASG1LocalFitter<T>::unifyPatchOrientations(candMp);
-            candMp.computeTopology(T(1e-4), false, false);
-            if (static_cast<int>(candMp.nPatches()) != t.nP - 1) continue;
-            if (2 * candMp.nInterfaces() + candMp.nBoundary() != 4 * candMp.nPatches()) continue;
-
-            out.emplace_back(t.patchPen[B], 1, variant, give(candMp));
         }
     }
 
-    std::sort(out.begin(), out.end(),
-              [](const std::tuple<T, int, int, gsMultiPatch<T>>& a,
-                 const std::tuple<T, int, int, gsMultiPatch<T>>& b) {
-                  if (std::abs(std::get<0>(a) - std::get<0>(b)) > T(1e-12))
-                      return std::get<0>(a) > std::get<0>(b);
-                  if (std::get<1>(a) != std::get<1>(b))
-                      return std::get<1>(a) > std::get<1>(b);
-                  return std::get<2>(a) < std::get<2>(b);
+    std::sort(descs.begin(), descs.end(),
+              [](const PcDiagDesc<T>& x, const PcDiagDesc<T>& y) {
+                  if (std::abs(x.prio - y.prio) > T(1e-12)) return x.prio > y.prio;
+                  return x.variant < y.variant;
               });
+
+    for (const auto& dd : descs) {
+        if (maxKeep > 0 && static_cast<int>(out.size()) >= maxKeep) break;
+
+        gsPoint2D<T> m;
+        if (dd.variant == 11) {
+            m = gsPoint2D<T>(T(0.5) * (t.verts[dd.a].x + t.verts[dd.cV].x),
+                             T(0.5) * (t.verts[dd.a].y + t.verts[dd.cV].y));
+        } else {
+            gsMatrix<T> rng = mp.patch(dd.B).parameterRange();
+            gsMatrix<T> uv(2, 1);
+            uv(0, 0) = T(0.5) * (rng(0, 0) + rng(0, 1));
+            uv(1, 0) = T(0.5) * (rng(1, 0) + rng(1, 1));
+            gsMatrix<T> pt = mp.patch(dd.B).eval(uv);
+            m = gsPoint2D<T>(pt(0, 0), pt(1, 0));
+        }
+
+        CurveSeg<T> edgeMB = pcFitAvgCubicRail(t.sides[dd.B][dd.s_ab], t.sides[dd.B][dd.s_bc].reversed(),
+                                               degree, m, t.verts[dd.b]);
+        CurveSeg<T> edgeMD = pcFitAvgCubicRail(t.sides[dd.B][dd.s_da].reversed(), t.sides[dd.B][dd.s_cd],
+                                               degree, m, t.verts[dd.d]);
+        if (!edgeMB.bsp || !edgeMD.bsp) continue;
+
+        CurveSeg<T> rampedA, rampedC;
+        if (!pcRampEdgeEndpoint(t.sides[dd.q1][dd.k1A], t.verts[dd.a], m, rampedA)) continue;
+        if (!pcRampEdgeEndpoint(t.sides[dd.q2][dd.k2C], t.verts[dd.cV], m, rampedC)) continue;
+
+        std::map<std::pair<int, int>, std::tuple<CurveSeg<T>, int, int>> rampCache;
+        rampCache[{std::min(dd.a, dd.uA), std::max(dd.a, dd.uA)}] = std::make_tuple(
+            rampedA, t.pVs[dd.q1][dd.k1A], t.pVs[dd.q1][(dd.k1A + 1) % 4]);
+        rampCache[{std::min(dd.cV, dd.uC), std::max(dd.cV, dd.uC)}] = std::make_tuple(
+            rampedC, t.pVs[dd.q2][dd.k2C], t.pVs[dd.q2][(dd.k2C + 1) % 4]);
+
+        auto getCachedRamp = [&](int v0, int v1) -> CurveSeg<T> {
+            auto it = rampCache.find({std::min(v0, v1), std::max(v0, v1)});
+            if (it == rampCache.end()) return CurveSeg<T>();
+            return (std::get<1>(it->second) == v0) ? std::get<0>(it->second)
+                                                   : std::get<0>(it->second).reversed();
+        };
+
+        const int qIds[4]   = {dd.q1, dd.q2, dd.q3, dd.q4};
+        const int kBIdx[4]  = {dd.k1B, dd.k2B, dd.k3B, dd.k4B};
+        const int kRIdx[4]  = {dd.k1A, dd.k2C, dd.k3C, dd.k4A};
+        const int rOld[4]   = {dd.a, dd.cV, dd.cV, dd.a};
+        const int rOth[4]   = {dd.uA, dd.uC, dd.uC, dd.uA};
+        const bool useMB[4] = {true, true, false, false};
+
+        gsMultiPatch<T> candMp;
+        bool buildOk = true;
+        for (int q = 0; q < t.nP && buildOk; ++q) {
+            if (q == dd.B) continue;
+            int qi = -1;
+            for (int j = 0; j < 4; ++j) if (qIds[j] == q) { qi = j; break; }
+            if (qi < 0) {
+                candMp.addPatch(mp.patch(q).clone());
+                continue;
+            }
+            std::array<CurveSeg<T>, 4> qRaw = t.sides[q];
+            qRaw[kBIdx[qi]] = useMB[qi] ? edgeMB : edgeMD;
+            CurveSeg<T> rp = getCachedRamp(rOld[qi], rOth[qi]);
+            if (!rp.bsp) { buildOk = false; break; }
+            qRaw[kRIdx[qi]] = rp;
+
+            std::array<CurveSeg<T>, 4> c4;
+            if (!pcChain4ToCCW(qRaw, c4)) { buildOk = false; break; }
+            std::unique_ptr<gsTensorBSpline<2, T>> np(
+                makeCoonsFromCCWCycle(c4[0], c4[1], c4[2], c4[3], degree));
+            if (!np) { buildOk = false; break; }
+            if (evalPatchMinDetDense(*np, 25) <= T(1e-8)) {
+                quickHarmonicPatchRepair(*np, T(1e-7));
+                if (evalPatchMinDetDense(*np, 25) <= T(1e-8))
+                    polishSinglePatchWinslow(*np, T(1e-6));
+            }
+            candMp.addPatch(typename gsGeometry<T>::uPtr(np.release()));
+        }
+        if (!buildOk) continue;
+
+        gsASG1LocalFitter<T>::unifyPatchOrientations(candMp);
+        candMp.computeTopology(T(1e-4), false, false);
+        if (static_cast<int>(candMp.nPatches()) != t.nP - 1) continue;
+        if (2 * candMp.nInterfaces() + candMp.nBoundary() != 4 * candMp.nPatches()) continue;
+
+        out.emplace_back(dd.prio, 1, dd.variant, give(candMp));
+    }
     return static_cast<int>(out.size());
 }
 
 template <class T>
-inline int buildSeparatrixRemovalCandidates(
+inline int buildDiagonalCollapseCandidates(
     const gsMultiPatch<T>& mp,
     int degree,
     T smoothJointTolDeg,
-    std::vector<std::tuple<T, int, int, gsMultiPatch<T>>>& out)
+    std::vector<std::tuple<T, int, int, gsMultiPatch<T>>>& out,
+    int variant = 10)
+{
+    (void)variant;
+    PcTopo<T> t;
+    if (!pcBuildTopo(mp, t)) return 0;
+    return buildDiagonalCollapseCandidatesFromTopo(mp, t, degree, smoothJointTolDeg, out, 0, false);
+}
+
+template <class T>
+inline int buildSeparatrixRemovalCandidatesFromTopo(
+    const gsMultiPatch<T>& mp,
+    PcTopo<T>& t,
+    int degree,
+    T smoothJointTolDeg,
+    std::vector<std::tuple<T, int, int, gsMultiPatch<T>>>& out,
+    int maxKeep = 8,
+    bool hasHoles = false)
 {
     out.clear();
-    if (mp.nPatches() <= 2) return 0;
-
-    PcTopo<T> t;
-    if (!pcBuildTopo(mp, t) || t.nP <= 2) return 0;
+    if (t.nP <= 2) return 0;
 
     const int nV = static_cast<int>(t.verts.size());
     std::vector<std::vector<std::pair<int, int>>> vEdges(nV);
@@ -9535,6 +9361,7 @@ inline int buildSeparatrixRemovalCandidates(
         return (t.vAngSum[v] >= T(160) && t.vAngSum[v] <= T(200));
     };
 
+    std::vector<PcSepDesc<T>> descs;
     std::set<std::tuple<int, int, std::vector<int>>> seenChains;
     for (int v = 0; v < nV; ++v) {
         if (!isSmooth2Bnd(v)) continue;
@@ -9616,123 +9443,143 @@ inline int buildSeparatrixRemovalCandidates(
 
             const int L = static_cast<int>(pathEdges.size());
             if (L < 1 || t.nP - L < 2) continue;
+            if (hasHoles && (t.nP - L) < 4) continue;
 
             std::vector<int> pSorted(seenP.begin(), seenP.end());
             auto key = std::make_tuple(std::min(v, wEnd), std::max(v, wEnd), pSorted);
-            if (seenChains.count(key)) continue;
-            seenChains.insert(key);
-
-            // Cache joined transverse curves by sorted endpoint pair for exact C^0 conformity
-            std::map<std::pair<int, int>, std::tuple<CurveSeg<T>, int, int>> joinCache;
-            auto getOrJoin = [&](const CurveSeg<T>& s1, int u1, int w1,
-                                 const CurveSeg<T>& s2, int u2, int w2,
-                                 int pivotV, CurveSeg<T>& outSeg) -> bool {
-                int o1 = (u1 == pivotV) ? w1 : u1;
-                int o2 = (u2 == pivotV) ? w2 : u2;
-                if (o1 == o2) return false;
-                std::pair<int, int> jk{std::min(o1, o2), std::max(o1, o2)};
-                auto it = joinCache.find(jk);
-                if (it != joinCache.end()) {
-                    outSeg = std::get<0>(it->second);
-                    return true;
-                }
-                CurveSeg<T> j;
-                if (!pcJoinSmoothSnap(s1, s2, degree, j)) return false;
-                joinCache[jk] = std::make_tuple(j, o1, o2);
-                outSeg = j;
-                return true;
-            };
-
-            std::vector<std::unique_ptr<gsTensorBSpline<2, T>>> mergedPatches;
-            mergedPatches.reserve(L);
-            bool buildOk = true;
-            for (int i = 0; i < L && buildOk; ++i) {
-                const auto& uses = t.edgeMap[pathEdges[i]];
-                int pA = uses[0].first, kA = uses[0].second;
-                int pB = uses[1].first, kB = uses[1].second;
-                int vLo = pathVerts[i], vHi = pathVerts[i + 1];
-
-                auto getSideTouching = [&](int p, int kSkip, int targetV,
-                                           CurveSeg<T>& sOut, int& uOut, int& wOut) -> bool {
-                    int hit = -1;
-                    for (int k = 0; k < 4; ++k) {
-                        if (k == kSkip) continue;
-                        int u = t.pVs[p][k], w = t.pVs[p][(k + 1) % 4];
-                        if (u == targetV || w == targetV) {
-                            if (hit >= 0) return false;
-                            hit = k;
-                        }
-                    }
-                    if (hit < 0) return false;
-                    sOut = t.sides[p][hit];
-                    uOut = t.pVs[p][hit];
-                    wOut = t.pVs[p][(hit + 1) % 4];
-                    return true;
-                };
-
-                CurveSeg<T> sALo, sBLo, sAHi, sBHi;
-                int uALo = 0, wALo = 0, uBLo = 0, wBLo = 0;
-                int uAHi = 0, wAHi = 0, uBHi = 0, wBHi = 0;
-                if (!getSideTouching(pA, kA, vLo, sALo, uALo, wALo) ||
-                    !getSideTouching(pB, kB, vLo, sBLo, uBLo, wBLo) ||
-                    !getSideTouching(pA, kA, vHi, sAHi, uAHi, wAHi) ||
-                    !getSideTouching(pB, kB, vHi, sBHi, uBHi, wBHi)) {
-                    buildOk = false; break;
-                }
-
-                CurveSeg<T> jLo, jHi;
-                if (!getOrJoin(sALo, uALo, wALo, sBLo, uBLo, wBLo, vLo, jLo) ||
-                    !getOrJoin(sAHi, uAHi, wAHi, sBHi, uBHi, wBHi, vHi, jHi)) {
-                    buildOk = false; break;
-                }
-
-                std::array<CurveSeg<T>, 4> qRaw = {
-                    jLo, t.sides[pA][(kA + 2) % 4], jHi, t.sides[pB][(kB + 2) % 4]
-                };
-                std::array<CurveSeg<T>, 4> c4;
-                if (!pcChain4ToCCW(qRaw, c4)) { buildOk = false; break; }
-                std::unique_ptr<gsTensorBSpline<2, T>> np(
-                    makeCoonsFromCCWCycle(c4[0], c4[1], c4[2], c4[3], degree));
-                if (!np) { buildOk = false; break; }
-                if (evalPatchMinDetDense(*np, 25) <= T(1e-8)) {
-                    quickHarmonicPatchRepair(*np, T(1e-7));
-                    if (evalPatchMinDetDense(*np, 25) <= T(1e-8))
-                        polishSinglePatchWinslow(*np, T(1e-6));
-                }
-                mergedPatches.push_back(std::move(np));
-            }
-            if (!buildOk) continue;
-
-            gsMultiPatch<T> candMp;
-            for (int q = 0; q < t.nP; ++q) {
-                if (!seenP.count(q))
-                    candMp.addPatch(mp.patch(q).clone());
-            }
-            for (auto& np : mergedPatches)
-                candMp.addPatch(typename gsGeometry<T>::uPtr(np.release()));
-
-            gsASG1LocalFitter<T>::unifyPatchOrientations(candMp);
-            candMp.computeTopology(T(1e-4), false, false);
-            if (static_cast<int>(candMp.nPatches()) != t.nP - L) continue;
-            if (2 * candMp.nInterfaces() + candMp.nBoundary() != 4 * candMp.nPatches()) continue;
+            if (!seenChains.insert(key).second) continue;
 
             T prio = T(0);
-            for (int p : seenP) prio += t.patchPen[p];
+            for (int p : seenP) prio += pcGetPatchPen(mp, t, p);
             prio /= static_cast<T>(seenP.size());
-            out.emplace_back(prio, L, 20, give(candMp));
+
+            PcSepDesc<T> sd;
+            sd.prio = prio;
+            sd.L = L;
+            sd.pathEdges = std::move(pathEdges);
+            sd.pathVerts = std::move(pathVerts);
+            sd.seenP = std::move(seenP);
+            descs.push_back(std::move(sd));
         }
     }
 
-    std::sort(out.begin(), out.end(),
-              [](const std::tuple<T, int, int, gsMultiPatch<T>>& a,
-                 const std::tuple<T, int, int, gsMultiPatch<T>>& b) {
-                  if (std::abs(std::get<0>(a) - std::get<0>(b)) > T(1e-12))
-                      return std::get<0>(a) > std::get<0>(b);
-                  if (std::get<1>(a) != std::get<1>(b))
-                      return std::get<1>(a) > std::get<1>(b);
-                  return std::get<2>(a) < std::get<2>(b);
+    std::sort(descs.begin(), descs.end(),
+              [](const PcSepDesc<T>& a, const PcSepDesc<T>& b) {
+                  if (std::abs(a.prio - b.prio) > T(1e-12)) return a.prio > b.prio;
+                  return a.L > b.L;
               });
+
+    for (const auto& sd : descs) {
+        if (maxKeep > 0 && static_cast<int>(out.size()) >= maxKeep) break;
+
+        std::map<std::pair<int, int>, std::tuple<CurveSeg<T>, int, int>> joinCache;
+        auto getOrJoin = [&](const CurveSeg<T>& s1, int u1, int w1,
+                             const CurveSeg<T>& s2, int u2, int w2,
+                             int pivotV, CurveSeg<T>& outSeg) -> bool {
+            int o1 = (u1 == pivotV) ? w1 : u1;
+            int o2 = (u2 == pivotV) ? w2 : u2;
+            if (o1 == o2) return false;
+            std::pair<int, int> jk{std::min(o1, o2), std::max(o1, o2)};
+            auto it = joinCache.find(jk);
+            if (it != joinCache.end()) {
+                outSeg = std::get<0>(it->second);
+                return true;
+            }
+            CurveSeg<T> j;
+            if (!pcJoinSmoothSnap(s1, s2, degree, j)) return false;
+            joinCache[jk] = std::make_tuple(j, o1, o2);
+            outSeg = j;
+            return true;
+        };
+
+        std::vector<std::unique_ptr<gsTensorBSpline<2, T>>> mergedPatches;
+        mergedPatches.reserve(sd.L);
+        bool buildOk = true;
+        for (int i = 0; i < sd.L && buildOk; ++i) {
+            const auto& uses = t.edgeMap[sd.pathEdges[i]];
+            int pA = uses[0].first, kA = uses[0].second;
+            int pB = uses[1].first, kB = uses[1].second;
+            int vLo = sd.pathVerts[i], vHi = sd.pathVerts[i + 1];
+
+            auto getSideTouching = [&](int p, int kSkip, int targetV,
+                                       CurveSeg<T>& sOut, int& uOut, int& wOut) -> bool {
+                int hit = -1;
+                for (int k = 0; k < 4; ++k) {
+                    if (k == kSkip) continue;
+                    int u = t.pVs[p][k], w = t.pVs[p][(k + 1) % 4];
+                    if (u == targetV || w == targetV) {
+                        if (hit >= 0) return false;
+                        hit = k;
+                    }
+                }
+                if (hit < 0) return false;
+                sOut = t.sides[p][hit];
+                uOut = t.pVs[p][hit];
+                wOut = t.pVs[p][(hit + 1) % 4];
+                return true;
+            };
+
+            CurveSeg<T> sALo, sBLo, sAHi, sBHi;
+            int uALo = 0, wALo = 0, uBLo = 0, wBLo = 0;
+            int uAHi = 0, wAHi = 0, uBHi = 0, wBHi = 0;
+            if (!getSideTouching(pA, kA, vLo, sALo, uALo, wALo) ||
+                !getSideTouching(pB, kB, vLo, sBLo, uBLo, wBLo) ||
+                !getSideTouching(pA, kA, vHi, sAHi, uAHi, wAHi) ||
+                !getSideTouching(pB, kB, vHi, sBHi, uBHi, wBHi)) {
+                buildOk = false; break;
+            }
+
+            CurveSeg<T> jLo, jHi;
+            if (!getOrJoin(sALo, uALo, wALo, sBLo, uBLo, wBLo, vLo, jLo) ||
+                !getOrJoin(sAHi, uAHi, wAHi, sBHi, uBHi, wBHi, vHi, jHi)) {
+                buildOk = false; break;
+            }
+
+            std::array<CurveSeg<T>, 4> qRaw = {
+                jLo, t.sides[pA][(kA + 2) % 4], jHi, t.sides[pB][(kB + 2) % 4]
+            };
+            std::array<CurveSeg<T>, 4> c4;
+            if (!pcChain4ToCCW(qRaw, c4)) { buildOk = false; break; }
+            std::unique_ptr<gsTensorBSpline<2, T>> np(
+                makeCoonsFromCCWCycle(c4[0], c4[1], c4[2], c4[3], degree));
+            if (!np) { buildOk = false; break; }
+            if (evalPatchMinDetDense(*np, 25) <= T(1e-8)) {
+                quickHarmonicPatchRepair(*np, T(1e-7));
+                if (evalPatchMinDetDense(*np, 25) <= T(1e-8))
+                    polishSinglePatchWinslow(*np, T(1e-6));
+            }
+            mergedPatches.push_back(std::move(np));
+        }
+        if (!buildOk) continue;
+
+        gsMultiPatch<T> candMp;
+        for (int q = 0; q < t.nP; ++q) {
+            if (!sd.seenP.count(q))
+                candMp.addPatch(mp.patch(q).clone());
+        }
+        for (auto& np : mergedPatches)
+            candMp.addPatch(typename gsGeometry<T>::uPtr(np.release()));
+
+        gsASG1LocalFitter<T>::unifyPatchOrientations(candMp);
+        candMp.computeTopology(T(1e-4), false, false);
+        if (static_cast<int>(candMp.nPatches()) != t.nP - sd.L) continue;
+        if (2 * candMp.nInterfaces() + candMp.nBoundary() != 4 * candMp.nPatches()) continue;
+
+        out.emplace_back(sd.prio, sd.L, 20, give(candMp));
+    }
     return static_cast<int>(out.size());
+}
+
+template <class T>
+inline int buildSeparatrixRemovalCandidates(
+    const gsMultiPatch<T>& mp,
+    int degree,
+    T smoothJointTolDeg,
+    std::vector<std::tuple<T, int, int, gsMultiPatch<T>>>& out)
+{
+    PcTopo<T> t;
+    if (!pcBuildTopo(mp, t)) return 0;
+    return buildSeparatrixRemovalCandidatesFromTopo(mp, t, degree, smoothJointTolDeg, out, 0, false);
 }
 
 } // namespace internal_splitter

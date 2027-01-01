@@ -25,115 +25,11 @@
 #include <set>
 #include <limits>
 #include <memory>
-#include <iostream>
-#include <fstream>
 #include <queue>
 #include <utility>
 
 namespace gismo {
 namespace internal_splitter {
-
-// ============================================================================
-// Legacy VTK Debug Exporters (Guarded by GISMO_MAT_DEBUG)
-// ============================================================================
-
-template <class T>
-inline void exportCDTToVTK(const TriMeshData<T>& mesh, const std::vector<int>& triType, const std::string& filename)
-{
-    std::ofstream out(filename);
-    if (!out) return;
-    int nP = static_cast<int>(mesh.pts.size());
-    int nT = static_cast<int>(mesh.tris.size());
-    out << "# vtk DataFile Version 3.0\nCDT Triangles\nASCII\nDATASET UNSTRUCTURED_GRID\n";
-    out << "POINTS " << nP << " float\n";
-    for (const auto& p : mesh.pts)
-        out << static_cast<float>(p.x) << " " << static_cast<float>(p.y) << " 0\n";
-    out << "CELLS " << nT << " " << (4 * nT) << "\n";
-    for (const auto& tr : mesh.tris)
-        out << "3 " << tr.v[0] << " " << tr.v[1] << " " << tr.v[2] << "\n";
-    out << "CELL_TYPES " << nT << "\n";
-    for (int i = 0; i < nT; ++i) out << "5\n";
-    out << "CELL_DATA " << nT << "\nSCALARS triType int 1\nLOOKUP_TABLE default\n";
-    for (int t : triType) out << t << "\n";
-}
-
-template <class T>
-inline void exportSkeletonToVTK(
-    const std::vector<std::vector<gsPoint2D<T>>>& polylines,
-    const std::vector<T>& polylineRadii,
-    const std::vector<gsPoint2D<T>>& junctions,
-    const std::vector<T>& junctionRadii,
-    const std::string& filename)
-{
-    std::ofstream out(filename);
-    if (!out) return;
-    std::vector<gsPoint2D<T>> allPts;
-    std::vector<std::vector<int>> cellConn;
-    std::vector<int> branchIds;
-    std::vector<float> cellRadii;
-
-    int curBranchId = 0;
-    for (size_t i = 0; i < polylines.size(); ++i) {
-        const auto& poly = polylines[i];
-        if (poly.size() < 2) continue;
-        std::vector<int> conn;
-        for (const auto& pt : poly) {
-            conn.push_back(static_cast<int>(allPts.size()));
-            allPts.push_back(pt);
-        }
-        cellConn.push_back(conn);
-        branchIds.push_back(curBranchId++);
-        cellRadii.push_back(i < polylineRadii.size() ? static_cast<float>(polylineRadii[i]) : 0.0f);
-    }
-    for (size_t i = 0; i < junctions.size(); ++i) {
-        std::vector<int> conn = {static_cast<int>(allPts.size())};
-        allPts.push_back(junctions[i]);
-        cellConn.push_back(conn);
-        branchIds.push_back(curBranchId++);
-        cellRadii.push_back(i < junctionRadii.size() ? static_cast<float>(junctionRadii[i]) : 0.0f);
-    }
-    int totalCellEntries = 0;
-    for (const auto& c : cellConn) totalCellEntries += 1 + static_cast<int>(c.size());
-
-    out << "# vtk DataFile Version 3.0\nMedial Skeleton\nASCII\nDATASET UNSTRUCTURED_GRID\n";
-    out << "POINTS " << allPts.size() << " float\n";
-    for (const auto& p : allPts)
-        out << static_cast<float>(p.x) << " " << static_cast<float>(p.y) << " 0\n";
-    out << "CELLS " << cellConn.size() << " " << totalCellEntries << "\n";
-    for (const auto& c : cellConn) {
-        out << c.size();
-        for (int idx : c) out << " " << idx;
-        out << "\n";
-    }
-    out << "CELL_TYPES " << cellConn.size() << "\n";
-    for (const auto& c : cellConn) out << (c.size() == 1 ? "1\n" : "4\n");
-    out << "CELL_DATA " << cellConn.size() << "\n";
-    out << "SCALARS branchId int 1\nLOOKUP_TABLE default\n";
-    for (int bid : branchIds) out << bid << "\n";
-    out << "SCALARS radius float 1\nLOOKUP_TABLE default\n";
-    for (float rad : cellRadii) out << rad << "\n";
-}
-
-template <class T>
-inline void exportSpokesToVTK(
-    const std::vector<std::pair<gsPoint2D<T>, gsPoint2D<T>>>& spokes,
-    const std::string& filename)
-{
-    std::ofstream out(filename);
-    if (!out) return;
-    int nS = static_cast<int>(spokes.size());
-    out << "# vtk DataFile Version 3.0\nMedial Spokes\nASCII\nDATASET UNSTRUCTURED_GRID\n";
-    out << "POINTS " << (2 * nS) << " float\n";
-    for (const auto& sp : spokes) {
-        out << static_cast<float>(sp.first.x) << " " << static_cast<float>(sp.first.y) << " 0\n";
-        out << static_cast<float>(sp.second.x) << " " << static_cast<float>(sp.second.y) << " 0\n";
-    }
-    out << "CELLS " << nS << " " << (3 * nS) << "\n";
-    for (int i = 0; i < nS; ++i)
-        out << "2 " << (2 * i) << " " << (2 * i + 1) << "\n";
-    out << "CELL_TYPES " << nS << "\n";
-    for (int i = 0; i < nS; ++i) out << "3\n";
-}
 
 // ============================================================================
 // 2D Medial Axis Transform (MAT) Quad Decomposition Engine
@@ -171,15 +67,6 @@ public:
         std::vector<int> tris;  // 1 CDT triangle (or 2 if contracted J-J pair)
         int degree = 0;         // active macro degree (1=leaf, 2=station, >=3=junction)
     };
-
-    static CurveSeg<T> getCADBoundarySegment(
-        const gsPlanarDomain<T>& /*dom*/,
-        int degree,
-        const TriMeshData<T>& mesh,
-        int vStart, int vEnd)
-    {
-        return extractExactCADBoundaryBetween(mesh, vStart, vEnd, degree, true);
-    }
 
     // ------------------------------------------------------------------------
     // Internal Geometry Helpers
@@ -572,7 +459,6 @@ public:
         if (dom.numLoops() == 0) return false;
         outMp.clear();
 
-        const bool dbg = (std::getenv("GISMO_MAT_DEBUG") != nullptr);
         const auto bb = dom.boundingBox();
         const T domDiag = std::hypot(bb(0, 1) - bb(0, 0), bb(1, 1) - bb(1, 0));
         if (domDiag <= T(1e-12)) return false;
@@ -793,12 +679,6 @@ public:
             }
         }
 
-        if (dbg) {
-            std::cout << "[MAT] CDT: V=" << mesh.pts.size() << " T=" << nT
-                      << " (T=" << countT << ", S=" << countS << ", J=" << countJ << ")\n";
-            exportCDTToVTK(mesh, triType, "mat_debug_cdt.vtk");
-        }
-
         // --------------------------------------------------------------------
         // Step 1.2: Fast Canonical 0-Hole Special Cases (1-Patch Quad / Smooth O-Grid)
         // --------------------------------------------------------------------
@@ -819,7 +699,6 @@ public:
                         if (minDet > T(1e-5) && !degen && mnA > T(10) && mxA < T(155)) {
                             outMp.addPatch(typename gsGeometry<T>::uPtr(patch));
                             outMp.computeTopology(T(1e-4), false, false);
-                            if (dbg) std::cout << "[MAT] 1-patch convex quad.\n";
                             return true;
                         }
                         delete patch;
@@ -841,11 +720,9 @@ public:
                     for (auto* p : ogridPatches)
                         outMp.addPatch(typename gsGeometry<T>::uPtr(p));
                     outMp.computeTopology(T(1e-4), false, false);
-                    if (dbg) std::cout << "[MAT] Smooth 5-patch O-grid.\n";
                     return true;
                 }
                 if (buildSmoothOffsetOGrid(dom, degree, outMp)) {
-                    if (dbg) std::cout << "[MAT] Smooth offset O-grid (P=" << outMp.nPatches() << ").\n";
                     return true;
                 }
             }
@@ -1195,7 +1072,6 @@ public:
 
         // If skeleton collapsed completely (0 or 1 active macro nodes), bail cleanly
         if (macroNodes.size() < 2) {
-            if (dbg) std::cout << "[MAT] Collapsed to < 2 macro nodes; skipping.\n";
             return false;
         }
 
@@ -1533,27 +1409,6 @@ public:
                 if (isPointStrictlyInsideDomain(newAdj, mesh.loopPolys, T(1e-6)))
                     bp[adjIdx] = newAdj;
             }
-        }
-
-        // Export skeleton debug VTK if requested
-        if (dbg) {
-            std::vector<std::vector<gsPoint2D<T>>> dbgPolys;
-            std::vector<T> dbgPRad;
-            std::vector<gsPoint2D<T>> dbgJunc;
-            std::vector<T> dbgJRad;
-            for (const auto& br : branches) {
-                dbgPolys.push_back(br.poly);
-                dbgPRad.push_back(T(0.5) * (macroNodes[br.uNode].radius + macroNodes[br.vNode].radius));
-            }
-            int nJunc = 0, nLeaf = 0;
-            for (const auto& mn : macroNodes) {
-                if (mn.tris.empty()) continue;
-                if (mn.degree >= 3) { ++nJunc; dbgJunc.push_back(mn.pt); dbgJRad.push_back(mn.radius); }
-                else if (mn.degree == 1) ++nLeaf;
-            }
-            std::cout << "[MAT] Pruned skeleton: branches=" << branches.size()
-                      << " junctions=" << nJunc << " leaves=" << nLeaf << "\n";
-            exportSkeletonToVTK(dbgPolys, dbgPRad, dbgJunc, dbgJRad, "mat_debug_skeleton.vtk");
         }
 
         // --------------------------------------------------------------------
@@ -1969,7 +1824,6 @@ public:
         // Step 1.6: True MAT Quad Emission (Branches + Bend Stations + Caps)
         // --------------------------------------------------------------------
         std::vector<gsTensorBSpline<2, T>*> quadPatches;
-        std::vector<std::pair<gsPoint2D<T>, gsPoint2D<T>>> debugSpokes;
         bool emitFailed = false;
 
         auto pushQuad = [&](const CurveSeg<T>& e0, const CurveSeg<T>& e1,
@@ -2007,11 +1861,6 @@ public:
             const gsPoint2D<T>& pRa = mesh.pts[vRa];
             const gsPoint2D<T>& pLb = mesh.pts[vLb];
             const gsPoint2D<T>& pRb = mesh.pts[vRb];
-
-            debugSpokes.push_back({Pa, pLa});
-            debugSpokes.push_back({Pa, pRa});
-            debugSpokes.push_back({Pb, pLb});
-            debugSpokes.push_back({Pb, pRb});
 
             // Case 1: Both chords identical (0-sleeve edge between two unmerged J-triangles)
             // -> 1 conforming diamond quad: Pa -> vR -> Pb -> vL
@@ -2099,7 +1948,6 @@ public:
                     }
                 }
 
-                debugSpokes.push_back({Pm, bestMR});
                 CurveSeg<T> spPm_MR = makeMidCurveSpokeMedToBnd(Pm, bndR, bestUSplit);
                 CurveSeg<T> med1 = makeStraightSeg(Pa, Pm, degree);
                 CurveSeg<T> med2 = makeStraightSeg(Pm, Pb, degree);
@@ -2217,7 +2065,6 @@ public:
                     }
                 }
 
-                debugSpokes.push_back({Pm, bestML});
                 CurveSeg<T> spPm_ML = makeMidCurveSpokeMedToBnd(Pm, bndL, bestUSplit);
                 CurveSeg<T> med1 = makeStraightSeg(Pa, Pm, degree);
                 CurveSeg<T> med2 = makeStraightSeg(Pm, Pb, degree);
@@ -2303,7 +2150,6 @@ public:
             rebuildBndSpokeCache();
             for (auto* p : quadPatches) delete p;
             quadPatches.clear();
-            debugSpokes.clear();
             emitFailed = false;
 
             std::vector<std::pair<size_t, Station>> pendingSplits;
@@ -2417,8 +2263,6 @@ public:
                 CurveSeg<T> endWall = extractExactCADBoundaryBetween(mesh, vC1, vC2, degree, true);
                 T uMid = arcLengthSplitParam(*endWall.bsp, T(0.5));
                 auto spW = endWall.splitAtParam(uMid);
-                gsPoint2D<T> Mend = spW.first.p1();
-                debugSpokes.push_back({PL, Mend});
 
                 CurveSeg<T> spPL_R   = getSpokeMedToBnd(PL, vR);
                 CurveSeg<T> bndR_C1  = extractExactCADBoundaryBetween(mesh, vR, vC1, degree, true);
@@ -2467,12 +2311,6 @@ public:
             }
         }
 
-        if (dbg) {
-            exportSpokesToVTK(debugSpokes, "mat_debug_spokes.vtk");
-            std::cout << "[MAT] Emitted " << quadPatches.size()
-                      << " MAT quads (emitFailed=" << emitFailed << ").\n";
-        }
-
         if (emitFailed || quadPatches.empty()) {
             for (auto* p : quadPatches) delete p;
             return false;
@@ -2484,9 +2322,6 @@ public:
         outMp.computeTopology(T(1e-4), false, false);
         const bool topoOk = (2 * outMp.nInterfaces() + outMp.nBoundary() == 4 * outMp.nPatches());
         if (!topoOk) {
-            if (dbg) std::cerr << "[MAT] Non-conforming topology (P=" << outMp.nPatches()
-                               << ", IF=" << outMp.nInterfaces()
-                               << ", BND=" << outMp.nBoundary() << ").\n";
             outMp.clear();
             return false;
         }

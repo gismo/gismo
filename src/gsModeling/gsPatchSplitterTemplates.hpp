@@ -1143,8 +1143,6 @@ inline void buildBlockQuadRing(
         bool ok = evaluateRingPatches(cand, holePoly, score, minDet, maxAng, &fMsg);
         if (!ok)
             ok = bilinearBlendRescueRing(cand, holePoly, score, minDet, maxAng, &fMsg);
-        if (!ok && std::getenv("GISMO_SPLITTER_DEBUG") && hCCW.size() <= 4)
-            std::cerr << "    [4SEC fail K=" << hCCW.size() << "] " << fMsg << "\n";
         return ok;
     };
     auto tryBuildFrom4Sectors = [&](const std::vector<CurveSeg<T>> sec[4],
@@ -1369,7 +1367,6 @@ inline void buildBlockQuadRing(
     }
 
     if (foundSmooth4 && bestSmoothMaxAng <= T(163.5)) {
-        if (std::getenv("GISMO_SPLITTER_DEBUG")) std::cerr << "  [RING] picked foundSmooth4\n";
         for (auto& p : bestSmooth4)
             mp.addPatch(typename gsGeometry<T>::uPtr(p.release()));
         return;
@@ -1643,7 +1640,6 @@ inline void buildBlockQuadRing(
         if (tryBuildCross8QuadRing(cS, cE, cN, cW, hCCW, holePoly, cross8, cSc, cMa, degree) &&
             cMa <= T(163.5))
         {
-            if (std::getenv("GISMO_SPLITTER_DEBUG")) std::cerr << "  [RING] picked direct Cross8Quad P=8\n";
             for (auto& p : cross8)
                 mp.addPatch(typename gsGeometry<T>::uPtr(p.release()));
             return;
@@ -1655,7 +1651,6 @@ inline void buildBlockQuadRing(
         std::vector<std::unique_ptr<gsGeometry<T>>> buf8;
         T bMa = T(180);
         if (tryBuildBufferedRing(buf8, bMa, false) && buf8.size() <= 8 && bMa <= T(163.5)) {
-            if (std::getenv("GISMO_SPLITTER_DEBUG")) std::cerr << "  [RING] picked buffered K=" << K << " P=" << buf8.size() << "\n";
             for (auto& p : buf8)
                 mp.addPatch(typename gsGeometry<T>::uPtr(p.release()));
             return;
@@ -1667,7 +1662,6 @@ inline void buildBlockQuadRing(
         std::vector<std::unique_ptr<gsGeometry<T>>> buf12;
         T bMa = T(180);
         if (tryBuildBufferedRing(buf12, bMa, false) && buf12.size() <= 12 && bMa <= T(163.5)) {
-            if (std::getenv("GISMO_SPLITTER_DEBUG")) std::cerr << "  [RING] picked buffered Cross P=" << buf12.size() << "\n";
             for (auto& p : buf12)
                 mp.addPatch(typename gsGeometry<T>::uPtr(p.release()));
             return;
@@ -1700,23 +1694,18 @@ inline void buildBlockQuadRing(
 
         std::vector<std::unique_ptr<gsGeometry<T>>> bestSharp;
         T bestSharpScore = T(1e18), bestSharpMaxAng = T(180);
-        int dbgVisCount = 0, dbgCapFail = 0, dbgEvalFail = 0;
-        std::string firstCapFail, firstFail;
         bool foundSharp = runSharpSearchOnBlock(
             cS, cE, cN, cW, P, workH, {T(0.5)},
             {T(0.62), T(0.45), T(0.78)}, true,
-            bestSharp, bestSharpScore, bestSharpMaxAng,
-            &dbgVisCount, &dbgCapFail, &dbgEvalFail, &firstCapFail, &firstFail);
+            bestSharp, bestSharpScore, bestSharpMaxAng);
         if (!foundSharp && holeR > T(1e-12) && maxBlockDist > T(2.2) * holeR) {
             foundSharp = runSharpSearchOnBlock(
                 cS, cE, cN, cW, P, workH, {T(0.25)},
                 {T(0.62), T(0.45), T(0.78)}, true,
-                bestSharp, bestSharpScore, bestSharpMaxAng,
-                &dbgVisCount, &dbgCapFail, &dbgEvalFail, &firstCapFail, &firstFail);
+                bestSharp, bestSharpScore, bestSharpMaxAng);
         }
 
         if (foundSharp && (!foundSmooth4 || bestSharpMaxAng <= T(163.5) || bestSharpMaxAng <= bestSmoothMaxAng)) {
-            if (std::getenv("GISMO_SPLITTER_DEBUG")) std::cerr << "  [RING] picked foundSharp P=" << bestSharp.size() << "\n";
             for (auto& p : bestSharp)
                 mp.addPatch(typename gsGeometry<T>::uPtr(p.release()));
             return;
@@ -1727,23 +1716,19 @@ inline void buildBlockQuadRing(
             if (tryBuildBufferedRing(bufBest, bufMaxAng, true) &&
                 (!foundSmooth4 || bufMaxAng <= T(163.5) || bufMaxAng <= bestSmoothMaxAng))
             {
-                if (std::getenv("GISMO_SPLITTER_DEBUG")) std::cerr << "  [RING] picked buffered fallback P=" << bufBest.size() << "\n";
                 for (auto& p : bufBest)
                     mp.addPatch(typename gsGeometry<T>::uPtr(p.release()));
                 return;
             }
         }
         if (foundSmooth4) {
-            if (std::getenv("GISMO_SPLITTER_DEBUG")) std::cerr << "  [RING] picked foundSmooth4 (backup)\n";
             for (auto& p : bestSmooth4)
                 mp.addPatch(typename gsGeometry<T>::uPtr(p.release()));
             return;
         }
-        if (std::getenv("GISMO_SPLITTER_DEBUG")) std::cerr << "  [RING] foundSharp=false for K=" << K << " (visQuad=" << dbgVisCount << ", capFail=" << dbgCapFail << "[" << firstCapFail << "], evalFail=" << dbgEvalFail << "[" << firstFail << "])\n";
     }
 
     if (foundSmooth4) {
-        if (std::getenv("GISMO_SPLITTER_DEBUG")) std::cerr << "  [RING] picked foundSmooth4 (backup)\n";
         for (auto& p : bestSmooth4)
             mp.addPatch(typename gsGeometry<T>::uPtr(p.release()));
         return;
@@ -1821,7 +1806,6 @@ inline void buildBlockQuadRing(
     }
 
     // All valid ring constructions failed: leave mp unchanged so callers fail fast without untangling folded patches.
-    if (std::getenv("GISMO_SPLITTER_DEBUG")) std::cerr << "  [RING] FAILED for K=" << K << "\n";
     (void)holeCtr;
 }
 

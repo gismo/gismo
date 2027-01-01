@@ -141,6 +141,7 @@ bool runDecompositionTest(
     gsPatchSplitter<real_t> splitter(domain);
     splitter.setStrategy(strategy);
     splitter.setDegree(degree);
+    applyOptionOverrides(splitter);
 
     bool ok = splitter.computeSplitting();
     if (!ok) {
@@ -225,7 +226,8 @@ bool processDomainFile(
     const std::string& asg1Dir,
     BatchRecord& rec,
     gsPatchSplitter<real_t>::Strategy strategy = gsPatchSplitter<real_t>::Strategy::AutomaticBest,
-    const std::string& stratStr = "auto")
+    const std::string& stratStr = "auto",
+    int degree = 3)
 {
     std::string filename = getBaseName(filepath);
     rec.name = filename;
@@ -270,9 +272,10 @@ bool processDomainFile(
 
         // Decompose planar domain via gsPatchSplitter
         std::cout << "  -> Running gsPatchSplitter (Strategy: " << stratStr << ")...\n";
+        auto tSplit0 = std::chrono::steady_clock::now();
         gsPatchSplitter<real_t> splitter(dom);
         splitter.setStrategy(strategy);
-        splitter.setDegree(3);
+        splitter.setDegree(degree);
         applyOptionOverrides(splitter);
         if (!splitter.computeSplitting()) {
             std::cerr << "  [FAILED] gsPatchSplitter failed on " << filename << "\n";
@@ -280,6 +283,8 @@ bool processDomainFile(
         }
         mp = splitter.getMultiPatch();
         splitter.postProcessSplit(mp);
+        double splitSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - tSplit0).count();
+        std::cout << "  Split time: " << std::fixed << std::setprecision(2) << splitSec << " s\n";
         rec.type = splitter.bestCandidate().methodUsed;
         if (rec.type.empty()) rec.type = stratStr;
     }
@@ -335,9 +340,10 @@ bool processDomainFile(
             gsASG1LocalFitter<real_t> fitter(mp, 3, 1, nInner);
             fitter.setMode(mode);
             fitter.fit();
+            bool resOk = fitter.checkASG1(1e-4);
             real_t curAlpha = fitter.maxAlphaResidual();
             real_t curBeta  = fitter.maxBetaResidual();
-            if (fitter.checkASG1(1e-4)) {
+            if (resOk) {
                 gsMultiPatch<real_t> candFit = fitter.result();
                 real_t fMinDet = 1e30;
                 for (size_t p = 0; p < candFit.nPatches(); ++p) {
@@ -378,12 +384,8 @@ bool processDomainFile(
     rec.maxBeta  = bestBeta;
     rec.asg1_success = fitOk;
     if (fitted.nPatches() > 0) {
-        real_t fMinDet = 1e30;
-        for (size_t p = 0; p < fitted.nPatches(); ++p) {
-            fMinDet = std::min(fMinDet, internal_splitter::evalPatchMinDetDense(fitted.patch(p), 49));
-        }
         std::cout << "  AS-G1 Fitted [" << bestFitTag << "] Min det(J): "
-                  << std::scientific << std::setprecision(4) << fMinDet << "\n";
+                  << std::scientific << std::setprecision(4) << bestFMinDet << "\n";
     }
 
     std::cout << "  AS-G1 Gluing Residuals: Alpha = " << std::scientific << rec.maxAlpha
@@ -421,7 +423,8 @@ inline std::vector<std::string> collectXmlFilesInDir(const std::string& dirPath)
 int runBatchSuite(const std::string& inDir,
                   const std::string& outBase,
                   gsPatchSplitter<real_t>::Strategy strategy = gsPatchSplitter<real_t>::Strategy::AutomaticBest,
-                  const std::string& stratStr = "auto")
+                  const std::string& stratStr = "auto",
+                  int degree = 3)
 {
     std::string splitDir = outBase + "/split_domains";
     std::string asg1Dir = outBase + "/asg1_reparametrized";
@@ -430,35 +433,7 @@ int runBatchSuite(const std::string& inDir,
     gsFileManager::mkdir(splitDir);
     gsFileManager::mkdir(asg1Dir);
 
-    std::vector<std::string> targetFiles;
-    if (inDir == "filedata/domain2d/generated_domains") {
-        targetFiles = {
-            "bean_0corner_1hole.xml",
-            "bulged_quad_non_bilinear.xml",
-            "comb_16corner_4holes.xml",
-            "comb_16corner_4holes_curved.xml",
-            "crescent_2corner.xml",
-            "crescent_2corner_3holes.xml",
-            "cross_12corner_5holes_star.xml",
-            "curved_2patch.xml",
-            "curved_lshape_3patch.xml",
-            "curved_lshape_6corner_1hole.xml",
-            "curved_lshape_6corner_3holes.xml",
-            "curved_lshape_non_bilinear.xml",
-            "curved_ring_4patch.xml",
-            "heart_1corner_nonconvex.xml",
-            "plate_4corner_8holes_weird.xml",
-            "quad_4corner_2holes.xml",
-            "star_5corner_1hole.xml",
-            "starburst_12corner_3holes.xml",
-            "swiss_cross_12corner_5holes.xml",
-            "uchannel_8corner_2holes.xml",
-            "uchannel_8corner_4holes.xml",
-            "wavy_ring_annulus.xml"
-        };
-    } else {
-        targetFiles = collectXmlFilesInDir(inDir);
-    }
+    std::vector<std::string> targetFiles = collectXmlFilesInDir(inDir);
 
     std::cout << "======================================================================\n";
     std::cout << "  QUADRILATERAL DOMAIN DECOMPOSITION & AS-G1 PIPELINE (" << targetFiles.size() << " GEOMETRIES)\n";
@@ -482,7 +457,7 @@ int runBatchSuite(const std::string& inDir,
     for (const auto& f : targetFiles) {
         std::string fullpath = inDir + "/" + f;
         BatchRecord rec;
-        if (processDomainFile(fullpath, splitDir, asg1Dir, rec, strategy, stratStr)) {
+        if (processDomainFile(fullpath, splitDir, asg1Dir, rec, strategy, stratStr, degree)) {
             successCount++;
             records.push_back(rec);
         }
@@ -493,22 +468,26 @@ int runBatchSuite(const std::string& inDir,
     std::cout << "                                  DECOMPOSITION & AS-G1 FITTING SUMMARY                                   \n";
     std::cout << "==========================================================================================================\n";
     std::cout << std::left << std::setw(32) << "Geometry Name"
-              << std::setw(26) << "Layout Strategy"
+              << std::setw(32) << "Layout Strategy"
               << std::setw(10) << "Patches"
               << std::setw(14) << "Interfaces"
               << std::setw(14) << "Min det(J)"
-              << std::setw(14) << "AS-G1 Status"
+              << std::setw(16) << "AS-G1 Status"
               << "\n";
     std::cout << "----------------------------------------------------------------------------------------------------------\n";
 
     for (const auto& r : records) {
-        std::string status = (r.asg1_success ? "PASSED (0.0)" : "TOL WARNING");
+        std::ostringstream st;
+        if (r.asg1_success)
+            st << "PASS(" << std::scientific << std::setprecision(1) << std::max(r.maxAlpha, r.maxBeta) << ")";
+        else
+            st << "TOL WARNING";
         std::cout << std::left << std::setw(32) << r.name
-                  << std::setw(26) << r.type
+                  << std::setw(32) << r.type
                   << std::setw(10) << r.patches
                   << std::setw(14) << r.interfaces
                   << std::scientific << std::setprecision(2) << std::setw(14) << r.minDet
-                  << std::setw(14) << status
+                  << std::setw(16) << st.str()
                   << "\n";
     }
 
@@ -566,6 +545,7 @@ void runStrategyComparison(
         gsPatchSplitter<real_t> splitter(dom);
         splitter.setStrategy(s.strat);
         splitter.setDegree(degree);
+        applyOptionOverrides(splitter);
         bool ok = splitter.computeSplitting();
         auto tEnd = std::chrono::high_resolution_clock::now();
         rec.runtime_ms = std::chrono::duration<double, std::milli>(tEnd - tStart).count();
@@ -748,35 +728,7 @@ int main(int argc, char* argv[])
         std::vector<ComparisonRecord> records;
         if (runBatch || !batchDir.empty()) {
             if (batchDir.empty()) batchDir = "filedata/domain2d/generated_domains";
-            std::vector<std::string> targetFiles;
-            if (batchDir == "filedata/domain2d/generated_domains") {
-                targetFiles = {
-                    "bean_0corner_1hole.xml",
-                    "bulged_quad_non_bilinear.xml",
-                    "comb_16corner_4holes.xml",
-                    "comb_16corner_4holes_curved.xml",
-                    "crescent_2corner.xml",
-                    "crescent_2corner_3holes.xml",
-                    "cross_12corner_5holes_star.xml",
-                    "curved_2patch.xml",
-                    "curved_lshape_3patch.xml",
-                    "curved_lshape_6corner_1hole.xml",
-                    "curved_lshape_6corner_3holes.xml",
-                    "curved_lshape_non_bilinear.xml",
-                    "curved_ring_4patch.xml",
-                    "heart_1corner_nonconvex.xml",
-                    "plate_4corner_8holes_weird.xml",
-                    "quad_4corner_2holes.xml",
-                    "star_5corner_1hole.xml",
-                    "starburst_12corner_3holes.xml",
-                    "swiss_cross_12corner_5holes.xml",
-                    "uchannel_8corner_2holes.xml",
-                    "uchannel_8corner_4holes.xml",
-                    "wavy_ring_annulus.xml"
-                };
-            } else {
-                targetFiles = collectXmlFilesInDir(batchDir);
-            }
+            std::vector<std::string> targetFiles = collectXmlFilesInDir(batchDir);
             for (const auto& f : targetFiles) {
                 std::string fullpath = batchDir + "/" + f;
                 try {
@@ -821,7 +773,7 @@ int main(int argc, char* argv[])
     if (runBatch) {
         if (batchDir.empty()) batchDir = "filedata/domain2d/generated_domains";
         std::string outBase = (outPrefix != "splitter_out") ? outPrefix : "filedata/domain2d/as_g1_domain_decomposition_results";
-        return runBatchSuite(batchDir, outBase, strategy, stratStr);
+        return runBatchSuite(batchDir, outBase, strategy, stratStr, degree);
     }
 
     if (runBenchmark) {
@@ -878,6 +830,6 @@ int main(int argc, char* argv[])
         return 1;
     }
 
-    bool success = runDecompositionTest(preset, *domain, strategy, degree, outPrefix);
+    bool success = runDecompositionTest(!xmlFile.empty() ? getBaseName(xmlFile) : preset, *domain, strategy, degree, outPrefix);
     return success ? 0 : 1;
 }

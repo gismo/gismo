@@ -157,18 +157,6 @@ inline bool evalCrossFieldAt(const TriMeshData<T>& mesh,
     return false;
 }
 
-template <class T>
-inline bool evalCrossFieldAngleAt(const TriMeshData<T>& mesh,
-                                  const CrossFieldSolution<T>& cf,
-                                  const gsPoint2D<T>& p,
-                                  T& thetaOut,
-                                  int& triOut)
-{
-    CrossFieldMeshAccel<T> emptyAccel;
-    std::complex<T> zDummy;
-    return evalCrossFieldAt(mesh, cf, emptyAccel, p, zDummy, thetaOut, triOut);
-}
-
 // Cross-field alignment score of directed segment A -> B in [-1, +1]
 template <class T>
 inline T evalSegmentCrossFieldAlignment(const TriMeshData<T>& fineMesh,
@@ -187,275 +175,6 @@ inline T evalSegmentCrossFieldAlignment(const TriMeshData<T>& fineMesh,
         return T(0);
     T segAng = std::atan2(dy, dx);
     return std::cos(T(4) * (segAng - theta));
-}
-
-template <class T>
-inline CrossFieldSolution<T> solveHarmonic4RoSy(const TriMeshData<T>& mesh,
-                                                const CrossFieldMeshAccel<T>* accelPtr = nullptr)
-{
-    CrossFieldSolution<T> sol;
-    const int nV = static_cast<int>(mesh.pts.size());
-    sol.z.assign(nV, std::complex<T>(T(1), T(0)));
-    if (nV < 3 || mesh.tris.empty()) return sol;
-
-    CrossFieldMeshAccel<T> localAccel;
-    if (!accelPtr) {
-        localAccel.build(mesh);
-        accelPtr = &localAccel;
-    }
-
-    std::vector<bool> isDirichlet(nV, false);
-    std::vector<std::complex<T>> dirVal(nV, std::complex<T>(T(1), T(0)));
-
-    for (int i = 0; i < nV; ++i) {
-        if (!mesh.isBoundaryPt[i]) continue;
-        std::complex<T> t1(mesh.bndTanIn[i].x, mesh.bndTanIn[i].y);
-        std::complex<T> t2(mesh.bndTanOut[i].x, mesh.bndTanOut[i].y);
-        std::complex<T> z1 = std::pow(t1, 4);
-        std::complex<T> z2 = std::pow(t2, 4);
-
-        if (!mesh.isSharpCorner[i]) {
-            isDirichlet[i] = true;
-            std::complex<T> avg = z1 + z2;
-            T nrm = std::abs(avg);
-            dirVal[i] = (nrm > T(1e-12)) ? (avg / nrm) : z2;
-        } else if (std::abs(z1 - z2) < T(0.40)) {
-            isDirichlet[i] = true;
-            std::complex<T> avg = z1 + z2;
-            T nrm = std::abs(avg);
-            dirVal[i] = (nrm > T(1e-12)) ? (avg / nrm) : z2;
-        }
-    }
-
-    std::vector<int> freeIdx(nV, -1);
-    int nFree = 0;
-    for (int i = 0; i < nV; ++i)
-        if (!isDirichlet[i]) freeIdx[i] = nFree++;
-
-    T avgEdge = T(0);
-    for (const auto& e : mesh.edges)
-        avgEdge += mesh.pts[e.a].dist(mesh.pts[e.b]);
-    avgEdge /= std::max<T>(T(1), static_cast<T>(mesh.edges.size()));
-
-    if (nFree == 0) {
-        sol.z = dirVal;
-    } else {
-        gsSparseEntries<T> lapEntries;
-        lapEntries.reserve(mesh.tris.size() * 12);
-        gsMatrix<T> rhsLap = gsMatrix<T>::Zero(nFree, 2);
-        gsVector<T> massDiag = gsVector<T>::Zero(nFree);
-
-        auto addWeight = [&](int u, int v, T w) {
-            if (isDirichlet[u]) return;
-            int iu = freeIdx[u];
-            lapEntries.add(iu, iu, w);
-            if (isDirichlet[v]) {
-                rhsLap(iu, 0) += w * dirVal[v].real();
-                rhsLap(iu, 1) += w * dirVal[v].imag();
-            } else {
-                lapEntries.add(iu, freeIdx[v], -w);
-            }
-        };
-
-        for (const auto& t : mesh.tris) {
-            const auto& p0 = mesh.pts[t.v[0]];
-            const auto& p1 = mesh.pts[t.v[1]];
-            const auto& p2 = mesh.pts[t.v[2]];
-            T area2 = std::max(T(1e-10), std::abs(cross2(p0, p1, p2)));
-            T mTri = area2 / T(6);
-            for (int k = 0; k < 3; ++k) {
-                if (!isDirichlet[t.v[k]])
-                    massDiag(freeIdx[t.v[k]]) += mTri;
-            }
-
-            auto cotAngle = [&](const gsPoint2D<T>& A, const gsPoint2D<T>& B, const gsPoint2D<T>& C) -> T {
-                T dot = (B.x - A.x) * (C.x - A.x) + (B.y - A.y) * (C.y - A.y);
-                return std::max(T(1e-4), dot / area2);
-            };
-            T w12 = T(0.5) * cotAngle(p0, p1, p2);
-            T w20 = T(0.5) * cotAngle(p1, p2, p0);
-            T w01 = T(0.5) * cotAngle(p2, p0, p1);
-
-            addWeight(t.v[1], t.v[2], w12);
-            addWeight(t.v[2], t.v[1], w12);
-            addWeight(t.v[2], t.v[0], w20);
-            addWeight(t.v[0], t.v[2], w20);
-            addWeight(t.v[0], t.v[1], w01);
-            addWeight(t.v[1], t.v[0], w01);
-        }
-
-        // Step 1: Initial harmonic Dirichlet solve L_ff z_free = -L_fb z_bnd
-        gsSparseMatrix<T> L(nFree, nFree);
-        L.setFrom(lapEntries);
-        typename gsSparseSolver<T>::SimplicialLDLT lapSolver;
-        lapSolver.compute(L);
-        gsMatrix<T> solMat = lapSolver.solve(rhsLap);
-
-        // Step 2: MBO Unit-Norm Diffusion-Projection (Viertel & Osting)
-        const T tau = T(2.5) * avgEdge * avgEdge;
-        if (tau > T(1e-14)) {
-            gsSparseMatrix<T> Mmat(nFree, nFree);
-            {
-                gsSparseEntries<T> mEnt;
-                mEnt.reserve(nFree);
-                for (int i = 0; i < nFree; ++i)
-                    mEnt.add(i, i, std::max(T(1e-12), massDiag(i)));
-                Mmat.setFrom(mEnt);
-            }
-            gsSparseMatrix<T> A = Mmat + tau * L;
-            typename gsSparseSolver<T>::SimplicialLDLT mboSolver;
-            mboSolver.compute(A);
-            if (mboSolver.info() == gsEigen::Success) {
-                const gsMatrix<T> bndForce = tau * rhsLap;
-                gsMatrix<T> rhsMbo(nFree, 2);
-                for (int it = 0; it < 10; ++it) {
-                    for (int i = 0; i < nFree; ++i) {
-                        T zr = solMat(i, 0), zi = solMat(i, 1);
-                        T nrm = std::hypot(zr, zi);
-                        if (nrm > T(1e-10)) { zr /= nrm; zi /= nrm; }
-                        T mi = std::max(T(1e-12), massDiag(i));
-                        rhsMbo(i, 0) = mi * zr + bndForce(i, 0);
-                        rhsMbo(i, 1) = mi * zi + bndForce(i, 1);
-                    }
-                    solMat = mboSolver.solve(rhsMbo);
-                }
-            }
-        }
-
-        for (int i = 0; i < nV; ++i) {
-            if (isDirichlet[i]) {
-                sol.z[i] = dirVal[i];
-            } else {
-                int ii = freeIdx[i];
-                sol.z[i] = std::complex<T>(solMat(ii, 0), solMat(ii, 1));
-            }
-        }
-    }
-
-    const T pi = T(3.14159265358979323846);
-    const T twoPi = T(2) * pi;
-    auto wrapPi = [&](T a) -> T {
-        while (a > pi) a -= twoPi;
-        while (a <= -pi) a += twoPi;
-        return a;
-    };
-
-    struct RawSing { gsPoint2D<T> pos; int idx; int triIdx; };
-    std::vector<RawSing> rawSings;
-
-    for (int ti = 0; ti < static_cast<int>(mesh.tris.size()); ++ti) {
-        const auto& t = mesh.tris[ti];
-        std::complex<T> z0 = sol.z[t.v[0]], z1 = sol.z[t.v[1]], z2 = sol.z[t.v[2]];
-        if (std::abs(z0) < T(1e-12) || std::abs(z1) < T(1e-12) || std::abs(z2) < T(1e-12))
-            continue;
-        T a0 = std::arg(z0), a1 = std::arg(z1), a2 = std::arg(z2);
-        T sum = wrapPi(a1 - a0) + wrapPi(a2 - a1) + wrapPi(a0 - a2);
-        int ind = static_cast<int>(std::llround(sum / twoPi));
-        if (ind == 0) continue;
-
-        const auto& P0 = mesh.pts[t.v[0]];
-        const auto& P1 = mesh.pts[t.v[1]];
-        const auto& P2 = mesh.pts[t.v[2]];
-        T A00 = z1.real() - z0.real(), A01 = z2.real() - z0.real();
-        T A10 = z1.imag() - z0.imag(), A11 = z2.imag() - z0.imag();
-        T det = A00 * A11 - A01 * A10;
-        T l1 = T(1) / T(3), l2 = T(1) / T(3);
-        if (std::abs(det) > T(1e-12)) {
-            T u = (-z0.real() * A11 + z0.imag() * A01) / det;
-            T v = (-A00 * z0.imag() + A10 * z0.real()) / det;
-            if (u >= T(0) && v >= T(0) && u + v <= T(1)) { l1 = u; l2 = v; }
-        }
-        T l0 = T(1) - l1 - l2;
-        gsPoint2D<T> pos(l0 * P0.x + l1 * P1.x + l2 * P2.x,
-                         l0 * P0.y + l1 * P1.y + l2 * P2.y);
-        if (isPointStrictlyInsideDomain(pos, mesh.loopPolys, T(1e-5)))
-            rawSings.push_back({pos, ind, ti});
-    }
-
-    // Cluster nearby singularities & cancel opposite-sign dipoles
-    const T clusterTol = T(1.8) * avgEdge;
-    std::vector<bool> used(rawSings.size(), false);
-    std::vector<RawSing> clustered;
-    for (size_t i = 0; i < rawSings.size(); ++i) {
-        if (used[i]) continue;
-        used[i] = true;
-        gsPoint2D<T> sumP = rawSings[i].pos;
-        int sumInd = rawSings[i].idx;
-        int cnt = 1;
-        for (size_t j = i + 1; j < rawSings.size(); ++j) {
-            if (!used[j] && rawSings[i].pos.dist(rawSings[j].pos) <= clusterTol &&
-                isSegmentInsideDomain(rawSings[i].pos, rawSings[j].pos, mesh.loopPolys)) {
-                used[j] = true;
-                sumP.x += rawSings[j].pos.x;
-                sumP.y += rawSings[j].pos.y;
-                sumInd += rawSings[j].idx;
-                ++cnt;
-            }
-        }
-        if (sumInd != 0)
-            clustered.push_back({gsPoint2D<T>(sumP.x / cnt, sumP.y / cnt), sumInd, rawSings[i].triIdx});
-    }
-
-    const T dipoleTol = T(2.6) * avgEdge;
-    std::vector<bool> dead(clustered.size(), false);
-    for (size_t i = 0; i < clustered.size(); ++i) {
-        if (dead[i]) continue;
-        int bestJ = -1;
-        T bestD = dipoleTol;
-        for (size_t j = i + 1; j < clustered.size(); ++j) {
-            if (dead[j] || clustered[i].idx + clustered[j].idx != 0) continue;
-            T d = clustered[i].pos.dist(clustered[j].pos);
-            if (d < bestD && isSegmentInsideDomain(clustered[i].pos, clustered[j].pos, mesh.loopPolys)) {
-                bestD = d;
-                bestJ = static_cast<int>(j);
-            }
-        }
-        if (bestJ >= 0) { dead[i] = true; dead[bestJ] = true; }
-    }
-
-    // Exact circular-harmonic port extraction: phi_p = (phi0 + 2*pi*p) / (4 - k)
-    for (size_t i = 0; i < clustered.size(); ++i) {
-        if (dead[i]) continue;
-        typename CrossFieldSolution<T>::Singularity sg;
-        sg.pos = clustered[i].pos;
-        sg.index = clustered[i].idx;
-        int val = std::max(2, std::min(8, 4 - sg.index));
-        if (sg.index < 4) {
-            const int nAng = 48;
-            T probeR = T(1.5) * avgEdge;
-            std::complex<T> harmSum(T(0), T(0));
-            int nValid = 0;
-            int triHint = clustered[i].triIdx;
-            for (T rScale : {T(1.0), T(0.55), T(0.30)}) {
-                harmSum = std::complex<T>(T(0), T(0));
-                nValid = 0;
-                T r = probeR * rScale;
-                for (int m = 0; m < nAng; ++m) {
-                    T phi = (twoPi * m) / static_cast<T>(nAng);
-                    gsPoint2D<T> q(sg.pos.x + r * std::cos(phi), sg.pos.y + r * std::sin(phi));
-                    std::complex<T> zq;
-                    T thq = T(0);
-                    if (evalCrossFieldAt(mesh, sol, *accelPtr, q, zq, thq, triHint)) {
-                        T nrm = std::abs(zq);
-                        if (nrm > T(1e-10)) {
-                            std::complex<T> unitZ = zq / nrm;
-                            std::complex<T> rot(std::cos(-sg.index * phi), std::sin(-sg.index * phi));
-                            harmSum += unitZ * rot;
-                            ++nValid;
-                        }
-                    }
-                }
-                if (nValid >= 12 && std::abs(harmSum) > T(1e-6)) break;
-            }
-            T phi0 = (nValid > 0 && std::abs(harmSum) > T(1e-8)) ? std::arg(harmSum) : T(0);
-            sg.portAngles.reserve(val);
-            for (int p = 0; p < val; ++p)
-                sg.portAngles.push_back((phi0 + twoPi * static_cast<T>(p)) / static_cast<T>(val));
-        }
-        sol.singularities.push_back(std::move(sg));
-    }
-
-    return sol;
 }
 
 // ============================================================================
@@ -2079,11 +1798,11 @@ inline bool relaxInteriorVertices(gsMultiPatch<T>& mp, int numSweeps = 5)
                 T trDet = 0;
                 T trSc = evalIncScore(static_cast<int>(vid), 17, trDet);
                 if (trDet > T(1e-8) && trSc > bestSc + T(0.05)) {
-                    // Verify on denser 25x25 grid before accepting
-                    bool ok25 = true;
+                    // Verify on full dense 49x49 grid before accepting
+                    bool ok49 = true;
                     for (const auto& ic : vInc[vid])
-                        if (evalPatchMinDetDense(*tbs[ic.p], 25) <= T(1e-8)) { ok25 = false; break; }
-                    if (ok25) {
+                        if (evalPatchMinDetDense(*tbs[ic.p], 49) <= T(1e-8)) { ok49 = false; break; }
+                    if (ok49) {
                         bestSc = trSc;
                         bestAl = al;
                         break;
@@ -2248,23 +1967,22 @@ inline bool relaxBadCornerAngles(gsMultiPatch<T>& mp, T effMinAng, T effMaxAng, 
                 T bestDeg = T(0), bestScale = T(1);
                 bool found = false;
 
+                const T detReq = (baseMinDet > T(1e-8)) ? std::max(T(1e-8), T(0.45) * baseMinDet) : (baseMinDet - T(1e-9));
                 for (T rdeg : rotDegs) {
                     for (T sc : {T(1.0), T(0.85)}) {
                         applySmoothBand(rdeg, sc);
-                        // Fast angle filter FIRST (microseconds) before dense 33x33 Jacobian check!
+                        // Fast angle filter FIRST (microseconds) before 33x33 Jacobian check!
                         T trSc = std::min(patchAngleMargin(p1), patchAngleMargin(p2));
                         if (trSc <= bestSc + T(0.25)) continue;
 
                         T td1 = evalPatchMinDetDense(*tbs[p1], 33);
+                        if (baseMinDet > T(1e-8) ? (td1 <= detReq) : (td1 < detReq)) continue;
                         T td2 = evalPatchMinDetDense(*tbs[p2], 33);
-                        T trMinDet = std::min(td1, td2);
-                        bool detOk = (baseMinDet > T(1e-8))
-                            ? (trMinDet > T(1e-8) &&
-                               trMinDet >= T(0.45) * baseMinDet &&
-                               countInvertedControlNetCells(*tbs[p1]) <= baseInv1 &&
-                               countInvertedControlNetCells(*tbs[p2]) <= baseInv2)
-                            : (trMinDet >= baseMinDet - T(1e-9));
-                        if (!detOk) continue;
+                        if (baseMinDet > T(1e-8) ? (td2 <= detReq) : (td2 < detReq)) continue;
+                        if (baseMinDet > T(1e-8) &&
+                            (countInvertedControlNetCells(*tbs[p1]) > baseInv1 ||
+                             countInvertedControlNetCells(*tbs[p2]) > baseInv2))
+                            continue;
 
                         bestSc = trSc;
                         bestDeg = rdeg; bestScale = sc;
@@ -2620,6 +2338,9 @@ inline void runCrossFieldBlossomQuadEngine(
         // Helper: try Dual-Path Zipper (Global Shortest-Valid-Path-First) + Localized Polychord Split
         auto emitMixedWithRescues = [&](const std::vector<typename TriMeshData<T>::Quad>& joinedQuads,
                                         const std::vector<typename TriMeshData<T>::Tri>& remTris) -> bool {
+            // Sound lower bound: each quad >= 1 patch, each pair of remaining triangles >= 1 patch after zippering
+            if (static_cast<int>(joinedQuads.size() + (remTris.size() + 1) / 2) > maxPatchesCap + 24)
+                return false;
             // 1. Try Global Shortest-Valid-Path Dual-Path Unmatched-Triangle Zipper (minimal patch increase!)
             if (!remTris.empty() && (remTris.size() % 2) == 0 && !joinedQuads.empty()) {
                 const int nR = static_cast<int>(remTris.size());
@@ -3239,35 +2960,6 @@ inline void runCrossFieldBlossomQuadEngine(
             }
         }
     }
-}
-
-template <class T>
-inline bool buildCrossFieldArrangementCandidate(
-    const gsPlanarDomain<T>& dom,
-    int degree,
-    T stripCollapseRatio,
-    T angleThresholdDeg,
-    gsMultiPatch<T>& outMp,
-    std::string& methodLabel,
-    int maxPatchesCap = 140)
-{
-    const gsMatrix<T> bbox = dom.boundingBox();
-    const T diag = std::hypot(bbox(0, 1) - bbox(0, 0), bbox(1, 1) - bbox(1, 0));
-    if (diag <= T(1e-12)) return false;
-    const T targetH = diag / ((dom.numHoles() >= 4) ? T(26) : T(22));
-
-    TriMeshData<T> fineMesh;
-    if (!buildConstrainedDomainTriangulation(dom, degree, targetH, true, 0, fineMesh))
-        return false;
-    applyDomainLawsonFlips(fineMesh);
-    refineInteriorTriangles(fineMesh, targetH, 2);
-
-    CrossFieldMeshAccel<T> accel;
-    accel.build(fineMesh);
-    CrossFieldSolution<T> cf = solveHarmonic4RoSy(fineMesh, &accel);
-
-    return buildCrossFieldSeparatrixFromSolved(
-        dom, fineMesh, cf, accel, degree, stripCollapseRatio, angleThresholdDeg, maxPatchesCap, outMp, methodLabel);
 }
 
 } // namespace internal_splitter

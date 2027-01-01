@@ -18,11 +18,12 @@
 
 #include <vector>
 #include <cmath>
+#include <cstring>
 #include <algorithm>
+#include <map>
 #include <memory>
 #include <limits>
 #include <utility>
-#include <iostream>
 
 namespace gismo {
 namespace internal_splitter {
@@ -302,10 +303,20 @@ inline void harmonizeBSplinePair(std::unique_ptr<gsBSpline<T>>& a, std::unique_p
     if (a->degree() < maxDeg) a->degreeElevate(maxDeg - a->degree());
     if (b->degree() < maxDeg) b->degreeElevate(maxDeg - b->degree());
 
-    gsKnotVector<T> kvUnion = a->knots().knotUnion(b->knots());
+    const auto& kvA = a->knots();
+    const auto& kvB = b->knots();
+    if (kvA.size() == kvB.size()) {
+        bool same = true;
+        for (size_t i = 0; i < kvA.size(); ++i) {
+            if (std::abs(kvA[i] - kvB[i]) > T(1e-13)) { same = false; break; }
+        }
+        if (same) return;
+    }
+
+    gsKnotVector<T> kvUnion = kvA.knotUnion(kvB);
     std::vector<T> insA, insB;
-    kvUnion.symDifference(a->knots(), insA);
-    kvUnion.symDifference(b->knots(), insB);
+    kvUnion.symDifference(kvA, insA);
+    kvUnion.symDifference(kvB, insB);
     if (!insA.empty()) a->insertKnots(insA.begin(), insA.end());
     if (!insB.empty()) b->insertKnots(insB.begin(), insB.end());
 }
@@ -678,25 +689,35 @@ inline bool segProperIntersect(const gsPoint2D<T>& a, const gsPoint2D<T>& b,
 template <class T>
 inline bool pointInPolyStrict(const gsPoint2D<T>& p, const std::vector<gsPoint2D<T>>& poly, T tol = T(1e-7))
 {
-    int n = static_cast<int>(poly.size());
+    const int n = static_cast<int>(poly.size());
     if (n < 3) return false;
-    T tol2 = tol * tol;
-    for (int i = 0; i < n; ++i) {
-        const auto& a = poly[i];
-        const auto& b = poly[(i + 1) % n];
-        T dx = b.x - a.x, dy = b.y - a.y;
-        T L2 = dx * dx + dy * dy;
-        if (L2 > T(1e-20)) {
-            T t = std::max(T(0), std::min(T(1), ((p.x - a.x) * dx + (p.y - a.y) * dy) / L2));
-            T qx = a.x + t * dx - p.x;
-            T qy = a.y + t * dy - p.y;
-            if (qx * qx + qy * qy <= tol2) return false;
-        }
+    T xMin = poly[0].x, xMax = poly[0].x, yMin = poly[0].y, yMax = poly[0].y;
+    for (int i = 1; i < n; ++i) {
+        if (poly[i].x < xMin) xMin = poly[i].x;
+        if (poly[i].x > xMax) xMax = poly[i].x;
+        if (poly[i].y < yMin) yMin = poly[i].y;
+        if (poly[i].y > yMax) yMax = poly[i].y;
     }
+    if (p.x < xMin + tol || p.x > xMax - tol || p.y < yMin + tol || p.y > yMax - tol)
+        return false;
+    const T tol2 = tol * tol;
     bool inside = false;
     for (int i = 0, j = n - 1; i < n; j = i++) {
-        if (((poly[i].y > p.y) != (poly[j].y > p.y)) &&
-            (p.x < (poly[j].x - poly[i].x) * (p.y - poly[i].y) / (poly[j].y - poly[i].y + T(1e-30)) + poly[i].x))
+        const auto& a = poly[i];
+        const auto& b = poly[j];
+        if (!(p.x < std::min(a.x, b.x) - tol || p.x > std::max(a.x, b.x) + tol ||
+              p.y < std::min(a.y, b.y) - tol || p.y > std::max(a.y, b.y) + tol)) {
+            const T dx = b.x - a.x, dy = b.y - a.y;
+            const T L2 = dx * dx + dy * dy;
+            if (L2 > T(1e-20)) {
+                const T t = std::max(T(0), std::min(T(1), ((p.x - a.x) * dx + (p.y - a.y) * dy) / L2));
+                const T qx = a.x + t * dx - p.x;
+                const T qy = a.y + t * dy - p.y;
+                if (qx * qx + qy * qy <= tol2) return false;
+            }
+        }
+        if (((a.y > p.y) != (b.y > p.y)) &&
+            (p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y + T(1e-30)) + a.x))
         {
             inside = !inside;
         }
@@ -783,157 +804,224 @@ inline bool isSegmentInsidePoly(const gsPoint2D<T>& a, const gsPoint2D<T>& b,
 }
 
 template <class T>
+struct Basis1DKey {
+    short_t deg = 0;
+    int modeSamples = 0; // >0: uniform samples, <0: knot-aware (-minAxisPts)
+    std::vector<T> knots;
+
+    bool operator<(const Basis1DKey& o) const {
+        if (deg != o.deg) return deg < o.deg;
+        if (modeSamples != o.modeSamples) return modeSamples < o.modeSamples;
+        return knots < o.knots;
+    }
+};
+
+template <class T>
+struct Basis1DMatrices {
+    int M = 0;
+    int n = 0;
+    int k = 0;
+    bool isContiguous = false;
+    std::vector<int> col0;
+    std::vector<T> bBand;
+    std::vector<T> dBand;
+    gsMatrix<T> B, D, BT, DT;
+};
+
+template <class T>
+inline bool hasInteriorKnots(const gsBSplineBasis<T>& b1d)
+{
+    const auto& kv = b1d.knots();
+    const size_t sz = kv.size();
+    if (sz <= 2) return false;
+    const T first = kv[0], last = kv[sz - 1];
+    for (size_t i = 1; i + 1 < sz; ++i)
+        if (kv[i] > first && kv[i] < last) return true;
+    return false;
+}
+
+template <class T>
+inline std::shared_ptr<const Basis1DMatrices<T>> buildBasis1DMatrices(
+    const gsBSplineBasis<T>& b1d, const std::vector<T>& ptsVec)
+{
+    auto res = std::make_shared<Basis1DMatrices<T>>();
+    res->M = static_cast<int>(ptsVec.size());
+    res->n = static_cast<int>(b1d.size());
+    gsMatrix<T> pts(1, res->M);
+    for (int i = 0; i < res->M; ++i) pts(0, i) = ptsVec[i];
+    gsMatrix<T> val, der;
+    gsMatrix<index_t> act;
+    b1d.eval_into(pts, val);
+    b1d.deriv_into(pts, der);
+    b1d.active_into(pts, act);
+
+    const int k = static_cast<int>(act.rows());
+    res->k = k;
+    bool contig = (k > 0 && k <= res->n);
+    if (k > 0) {
+        res->col0.resize(res->M);
+        res->bBand.resize(static_cast<size_t>(res->M) * static_cast<size_t>(k));
+        res->dBand.resize(static_cast<size_t>(res->M) * static_cast<size_t>(k));
+        for (int q = 0; q < res->M; ++q) {
+            const int c0 = static_cast<int>(act(0, q));
+            res->col0[q] = c0;
+            if (c0 < 0 || c0 + k > res->n) contig = false;
+            const size_t base = static_cast<size_t>(q) * static_cast<size_t>(k);
+            for (int r = 0; r < k; ++r) {
+                const int idx = static_cast<int>(act(r, q));
+                if (idx != c0 + r) contig = false;
+                res->bBand[base + r] = val(r, q);
+                res->dBand[base + r] = der(r, q);
+            }
+        }
+    }
+    res->isContiguous = contig;
+    res->B.setZero(res->M, res->n);
+    res->D.setZero(res->M, res->n);
+    for (int q = 0; q < res->M; ++q) {
+        for (int r = 0; r < k; ++r) {
+            const int idx = static_cast<int>(act(r, q));
+            res->B(q, idx) = val(r, q);
+            res->D(q, idx) = der(r, q);
+        }
+    }
+    res->BT = res->B.transpose();
+    res->DT = res->D.transpose();
+    return res;
+}
+
+template <class T>
+inline std::shared_ptr<const Basis1DMatrices<T>> getCachedBasis1DUniform(
+    const gsBSplineBasis<T>& b1d, int nSamples)
+{
+    static thread_local Basis1DKey<T> key;
+    key.deg = b1d.degree();
+    key.modeSamples = nSamples;
+    const auto& kv = b1d.knots();
+    key.knots.assign(kv.begin(), kv.end());
+
+    static thread_local std::map<Basis1DKey<T>, std::shared_ptr<const Basis1DMatrices<T>>> cache;
+    auto it = cache.find(key);
+    if (it != cache.end()) return it->second;
+
+    const T a = *kv.domainBegin();
+    const T b = *kv.domainEnd();
+    const T h = T(1) / static_cast<T>(nSamples - 1);
+    std::vector<T> pts(nSamples);
+    for (int i = 0; i < nSamples; ++i)
+        pts[i] = a + (static_cast<T>(i) * h) * (b - a);
+
+    auto mats = buildBasis1DMatrices(b1d, pts);
+    if (cache.size() >= 512) cache.clear();
+    cache.emplace(key, mats);
+    return mats;
+}
+
+template <class T>
+inline std::shared_ptr<const Basis1DMatrices<T>> getCachedBasis1DKnotAware(
+    const gsBSplineBasis<T>& b1d, int minAxisPts)
+{
+    static thread_local Basis1DKey<T> key;
+    key.deg = b1d.degree();
+    key.modeSamples = -minAxisPts;
+    const auto& kv = b1d.knots();
+    key.knots.assign(kv.begin(), kv.end());
+
+    static thread_local std::map<Basis1DKey<T>, std::shared_ptr<const Basis1DMatrices<T>>> cache;
+    auto it = cache.find(key);
+    if (it != cache.end()) return it->second;
+
+    std::vector<T> uniq = kv.unique();
+    std::vector<T> dedup;
+    if (uniq.size() >= 2) {
+        const T a = uniq.front(), b = uniq.back();
+        std::vector<T> pts;
+        pts.reserve(uniq.size() * 4 + static_cast<size_t>(minAxisPts));
+        for (size_t i = 0; i + 1 < uniq.size(); ++i) {
+            T u0 = uniq[i], du = uniq[i + 1] - uniq[i];
+            pts.push_back(u0);
+            pts.push_back(u0 + T(0.05) * du);
+            pts.push_back(u0 + T(0.50) * du);
+            pts.push_back(u0 + T(0.95) * du);
+        }
+        pts.push_back(b);
+        for (int k = 0; k < minAxisPts; ++k)
+            pts.push_back(a + (b - a) * static_cast<T>(k) / static_cast<T>(minAxisPts - 1));
+        std::sort(pts.begin(), pts.end());
+        dedup.reserve(pts.size());
+        const T tol = std::max(T(1e-11), T(1e-9) * (b - a));
+        for (T x : pts) {
+            if (dedup.empty() || x - dedup.back() > tol)
+                dedup.push_back(x);
+        }
+        if (dedup.size() > 161) {
+            std::vector<T> sub;
+            sub.reserve(161);
+            for (int k = 0; k < 161; ++k)
+                sub.push_back(dedup[static_cast<size_t>(k) * (dedup.size() - 1) / 160]);
+            dedup.swap(sub);
+        }
+    }
+    if (dedup.size() < 2) return nullptr;
+
+    auto mats = buildBasis1DMatrices(b1d, dedup);
+    if (cache.size() >= 512) cache.clear();
+    cache.emplace(key, mats);
+    return mats;
+}
+
+template <class T>
 struct TensorGridEval1D
 {
     int M = 0, Mu = 0, Mv = 0, nu = 0, nv = 0;
-    gsMatrix<T> Bu, Du, Bv, Dv;
-    gsMatrix<T> DuT, BuT;
+    std::shared_ptr<const Basis1DMatrices<T>> axU, axV;
     T hSq = T(1);
+    mutable gsMatrix<T> BuCx, DuCx, BuCy, DuCy, dCx, dCy;
+    mutable gsMatrix<T> tmpU, tmpV, Xu, Yu, Xv, Yv, Gxu, Gyu, Gxv, Gyv;
 
-    // Initialize separable evaluation matrices on a knot-aware tensor grid:
-    // includes {0.0, 0.05, 0.50, 0.95} of every unique knot span (catching both right- and left-hand
-    // limits at high-multiplicity CAD knots!) merged with minAxisPts uniform samples.
+    // Initialize separable evaluation matrices on a knot-aware tensor grid (cached per 1D basis).
     bool initKnotAware(const gsTensorBSpline<2, T>& tp, int minAxisPts = 21)
     {
-        nu = tp.basis().component(0).size();
-        nv = tp.basis().component(1).size();
-        if (nu <= 0 || nv <= 0) return false;
-
-        auto buildAxis = [&](const gsBSplineBasis<T>& b1d) -> std::vector<T> {
-            std::vector<T> uniq = b1d.knots().unique();
-            std::vector<T> pts;
-            if (uniq.size() < 2) return pts;
-            const T a = uniq.front(), b = uniq.back();
-            pts.reserve(uniq.size() * 4 + static_cast<size_t>(minAxisPts));
-            for (size_t i = 0; i + 1 < uniq.size(); ++i) {
-                T u0 = uniq[i], du = uniq[i + 1] - uniq[i];
-                pts.push_back(u0);
-                pts.push_back(u0 + T(0.05) * du);
-                pts.push_back(u0 + T(0.50) * du);
-                pts.push_back(u0 + T(0.95) * du);
-            }
-            pts.push_back(uniq.back());
-            for (int k = 0; k < minAxisPts; ++k)
-                pts.push_back(a + (b - a) * static_cast<T>(k) / static_cast<T>(minAxisPts - 1));
-            std::sort(pts.begin(), pts.end());
-            std::vector<T> dedup;
-            dedup.reserve(pts.size());
-            const T tol = std::max(T(1e-11), T(1e-9) * (b - a));
-            for (T x : pts) {
-                if (dedup.empty() || x - dedup.back() > tol)
-                    dedup.push_back(x);
-            }
-            if (dedup.size() > 161) {
-                std::vector<T> sub;
-                sub.reserve(161);
-                for (int k = 0; k < 161; ++k)
-                    sub.push_back(dedup[static_cast<size_t>(k) * (dedup.size() - 1) / 160]);
-                dedup.swap(sub);
-            }
-            return dedup;
-        };
-
         const auto& b0 = tp.basis().component(0);
         const auto& b1 = tp.basis().component(1);
-        std::vector<T> uVec = buildAxis(b0);
-        std::vector<T> vVec = buildAxis(b1);
-        Mu = static_cast<int>(uVec.size());
-        Mv = static_cast<int>(vVec.size());
-        if (Mu < 2 || Mv < 2) return false;
+        nu = b0.size();
+        nv = b1.size();
+        if (nu <= 0 || nv <= 0) return false;
+        axU = getCachedBasis1DKnotAware(b0, minAxisPts);
+        axV = getCachedBasis1DKnotAware(b1, minAxisPts);
+        if (!axU || !axV || axU->M < 2 || axV->M < 2) return false;
+        Mu = axU->M;
+        Mv = axV->M;
         M = std::max(Mu, Mv);
         hSq = T(1) / (static_cast<T>(Mu - 1) * static_cast<T>(Mv - 1));
-
-        gsMatrix<T> uPts(1, Mu), vPts(1, Mv);
-        for (int i = 0; i < Mu; ++i) uPts(0, i) = uVec[i];
-        for (int j = 0; j < Mv; ++j) vPts(0, j) = vVec[j];
-
-        gsMatrix<T> valU, derU, valV, derV;
-        gsMatrix<index_t> actU, actV;
-        b0.eval_into(uPts, valU); b0.deriv_into(uPts, derU); b0.active_into(uPts, actU);
-        b1.eval_into(vPts, valV); b1.deriv_into(vPts, derV); b1.active_into(vPts, actV);
-
-        Bu.setZero(Mu, nu); Du.setZero(Mu, nu);
-        for (int q = 0; q < Mu; ++q) {
-            for (int r = 0; r < actU.rows(); ++r) {
-                int idx = static_cast<int>(actU(r, q));
-                Bu(q, idx) = valU(r, q);
-                Du(q, idx) = derU(r, q);
-            }
-        }
-        Bv.setZero(Mv, nv); Dv.setZero(Mv, nv);
-        for (int q = 0; q < Mv; ++q) {
-            for (int r = 0; r < actV.rows(); ++r) {
-                int idx = static_cast<int>(actV(r, q));
-                Bv(q, idx) = valV(r, q);
-                Dv(q, idx) = derV(r, q);
-            }
-        }
-        DuT = Du.transpose();
-        BuT = Bu.transpose();
         return true;
     }
 
     static T evalMinDetKnotAware(const gsTensorBSpline<2, T>& tp, int minAxisPts = 21)
     {
-        TensorGridEval1D<T> tg;
-        if (!tg.initKnotAware(tp, minAxisPts)) return T(0);
-        gsMatrix<T> Cx, Cy;
-        tg.coefsToMatrices(tp.coefs(), Cx, Cy);
-        T mn = 0, mx = 0, ma = 0, en = 0;
-        tg.evalWinslow(Cx, Cy, mn, mx, ma, en);
+        static thread_local TensorGridEval1D<T> tgKA;
+        static thread_local gsMatrix<T> CxKA, CyKA;
+        if (!tgKA.initKnotAware(tp, minAxisPts)) return T(0);
+        tgKA.coefsToMatrices(tp.coefs(), CxKA, CyKA);
+        T mn = 0, mx = 0;
+        tgKA.evalMinMaxDetOnly(CxKA, CyKA, mn, mx);
         return mn;
     }
 
     bool init(const gsTensorBSpline<2, T>& tp, int nSamples)
     {
         if (nSamples < 2) return false;
-        M = Mu = Mv = nSamples;
-        nu = tp.basis().component(0).size();
-        nv = tp.basis().component(1).size();
-        if (nu <= 0 || nv <= 0) return false;
-
-        const gsMatrix<T> supp = tp.support();
-        const T u0 = supp(0, 0), u1 = supp(0, 1);
-        const T v0 = supp(1, 0), v1 = supp(1, 1);
-        const T h = T(1) / static_cast<T>(M - 1);
-        hSq = h * h;
-
-        gsMatrix<T> uPts(1, M), vPts(1, M);
-        for (int i = 0; i < M; ++i) {
-            T t = static_cast<T>(i) * h;
-            uPts(0, i) = u0 + t * (u1 - u0);
-            vPts(0, i) = v0 + t * (v1 - v0);
-        }
-
         const auto& b0 = tp.basis().component(0);
         const auto& b1 = tp.basis().component(1);
-        gsMatrix<T> valU, derU, valV, derV;
-        gsMatrix<index_t> actU, actV;
-        b0.eval_into(uPts, valU);
-        b0.deriv_into(uPts, derU);
-        b0.active_into(uPts, actU);
-        b1.eval_into(vPts, valV);
-        b1.deriv_into(vPts, derV);
-        b1.active_into(vPts, actV);
-
-        Bu.setZero(M, nu); Du.setZero(M, nu);
-        for (int q = 0; q < M; ++q) {
-            for (int r = 0; r < actU.rows(); ++r) {
-                int idx = static_cast<int>(actU(r, q));
-                Bu(q, idx) = valU(r, q);
-                Du(q, idx) = derU(r, q);
-            }
-        }
-        Bv.setZero(M, nv); Dv.setZero(M, nv);
-        for (int q = 0; q < M; ++q) {
-            for (int r = 0; r < actV.rows(); ++r) {
-                int idx = static_cast<int>(actV(r, q));
-                Bv(q, idx) = valV(r, q);
-                Dv(q, idx) = derV(r, q);
-            }
-        }
-        DuT = Du.transpose();
-        BuT = Bu.transpose();
+        nu = b0.size();
+        nv = b1.size();
+        if (nu <= 0 || nv <= 0) return false;
+        axU = getCachedBasis1DUniform(b0, nSamples);
+        axV = getCachedBasis1DUniform(b1, nSamples);
+        if (!axU || !axV) return false;
+        M = Mu = Mv = nSamples;
+        const T h = T(1) / static_cast<T>(M - 1);
+        hSq = h * h;
         return true;
     }
 
@@ -941,51 +1029,333 @@ struct TensorGridEval1D
     {
         Cx.resize(nu, nv);
         Cy.resize(nu, nv);
+        const int total = nu * nv;
+        if (coefs.rows() == total && coefs.cols() >= 2) {
+            std::memcpy(Cx.data(), coefs.data(), static_cast<size_t>(total) * sizeof(T));
+            std::memcpy(Cy.data(), coefs.data() + total, static_cast<size_t>(total) * sizeof(T));
+            return;
+        }
         for (int j = 0; j < nv; ++j) {
+            const int base = j * nu;
             for (int i = 0; i < nu; ++i) {
-                int idx = i + j * nu;
-                Cx(i, j) = coefs(idx, 0);
-                Cy(i, j) = coefs(idx, 1);
+                Cx(i, j) = coefs(base + i, 0);
+                Cy(i, j) = coefs(base + i, 1);
             }
         }
+    }
+
+    void computeUStage(const gsMatrix<T>& Cx, const gsMatrix<T>& Cy) const
+    {
+        BuCx.resize(Mu, nv);
+        DuCx.resize(Mu, nv);
+        BuCy.resize(Mu, nv);
+        DuCy.resize(Mu, nv);
+        const int ku = axU->k;
+        const int* uCol0 = axU->col0.data();
+        const T* uB = axU->bBand.data();
+        const T* uD = axU->dBand.data();
+
+        for (int j = 0; j < nv; ++j) {
+            const T* cx = Cx.data() + j * nu;
+            const T* cy = Cy.data() + j * nu;
+            T* bx = BuCx.data() + j * Mu;
+            T* dx = DuCx.data() + j * Mu;
+            T* by = BuCy.data() + j * Mu;
+            T* dy = DuCy.data() + j * Mu;
+            if (ku == 4) {
+                for (int a = 0; a < Mu; ++a) {
+                    const int i0 = uCol0[a];
+                    const int o = a * 4;
+                    const T b0 = uB[o], b1 = uB[o + 1], b2 = uB[o + 2], b3 = uB[o + 3];
+                    const T d0 = uD[o], d1 = uD[o + 1], d2 = uD[o + 2], d3 = uD[o + 3];
+                    const T x0 = cx[i0], x1 = cx[i0 + 1], x2 = cx[i0 + 2], x3 = cx[i0 + 3];
+                    const T y0 = cy[i0], y1 = cy[i0 + 1], y2 = cy[i0 + 2], y3 = cy[i0 + 3];
+                    bx[a] = b0 * x0 + b1 * x1 + b2 * x2 + b3 * x3;
+                    dx[a] = d0 * x0 + d1 * x1 + d2 * x2 + d3 * x3;
+                    by[a] = b0 * y0 + b1 * y1 + b2 * y2 + b3 * y3;
+                    dy[a] = d0 * y0 + d1 * y1 + d2 * y2 + d3 * y3;
+                }
+            } else {
+                for (int a = 0; a < Mu; ++a) {
+                    const int i0 = uCol0[a];
+                    const int o = a * ku;
+                    T sbx = T(0), sdx = T(0), sby = T(0), sdy = T(0);
+                    for (int r = 0; r < ku; ++r) {
+                        const T br = uB[o + r], dr = uD[o + r];
+                        const T xr = cx[i0 + r], yr = cy[i0 + r];
+                        sbx += br * xr; sdx += dr * xr;
+                        sby += br * yr; sdy += dr * yr;
+                    }
+                    bx[a] = sbx; dx[a] = sdx; by[a] = sby; dy[a] = sdy;
+                }
+            }
+        }
+    }
+
+    void evalDenseDerivs(const gsMatrix<T>& Cx, const gsMatrix<T>& Cy) const
+    {
+        tmpU.noalias() = axU->D * Cx;
+        Xu.noalias()   = tmpU * axV->BT;
+        tmpU.noalias() = axU->D * Cy;
+        Yu.noalias()   = tmpU * axV->BT;
+        tmpV.noalias() = axU->B * Cx;
+        Xv.noalias()   = tmpV * axV->DT;
+        tmpV.noalias() = axU->B * Cy;
+        Yv.noalias()   = tmpV * axV->DT;
+    }
+
+    void evalMinMaxDetOnly(const gsMatrix<T>& Cx, const gsMatrix<T>& Cy,
+                           T& minDet, T& maxDet) const
+    {
+        minDet = std::numeric_limits<T>::max();
+        maxDet = -std::numeric_limits<T>::max();
+        if (axU->isContiguous && axV->isContiguous) {
+            computeUStage(Cx, Cy);
+            const int kv = axV->k;
+            const int* vCol0 = axV->col0.data();
+            const T* vB = axV->bBand.data();
+            const T* vD = axV->dBand.data();
+            for (int b = 0; b < Mv; ++b) {
+                const int j0 = vCol0[b];
+                const int ov = b * kv;
+                if (kv == 4) {
+                    const T vb0 = vB[ov], vb1 = vB[ov + 1], vb2 = vB[ov + 2], vb3 = vB[ov + 3];
+                    const T vd0 = vD[ov], vd1 = vD[ov + 1], vd2 = vD[ov + 2], vd3 = vD[ov + 3];
+                    const T* dx0 = DuCx.data() + j0 * Mu;
+                    const T* dx1 = dx0 + Mu; const T* dx2 = dx1 + Mu; const T* dx3 = dx2 + Mu;
+                    const T* bx0 = BuCx.data() + j0 * Mu;
+                    const T* bx1 = bx0 + Mu; const T* bx2 = bx1 + Mu; const T* bx3 = bx2 + Mu;
+                    const T* dy0 = DuCy.data() + j0 * Mu;
+                    const T* dy1 = dy0 + Mu; const T* dy2 = dy1 + Mu; const T* dy3 = dy2 + Mu;
+                    const T* by0 = BuCy.data() + j0 * Mu;
+                    const T* by1 = by0 + Mu; const T* by2 = by1 + Mu; const T* by3 = by2 + Mu;
+                    for (int a = 0; a < Mu; ++a) {
+                        const T xu = dx0[a] * vb0 + dx1[a] * vb1 + dx2[a] * vb2 + dx3[a] * vb3;
+                        const T yu = dy0[a] * vb0 + dy1[a] * vb1 + dy2[a] * vb2 + dy3[a] * vb3;
+                        const T xv = bx0[a] * vd0 + bx1[a] * vd1 + bx2[a] * vd2 + bx3[a] * vd3;
+                        const T yv = by0[a] * vd0 + by1[a] * vd1 + by2[a] * vd2 + by3[a] * vd3;
+                        const T d = xu * yv - yu * xv;
+                        if (d < minDet) minDet = d;
+                        if (d > maxDet) maxDet = d;
+                    }
+                } else {
+                    const T* dxBase = DuCx.data() + j0 * Mu;
+                    const T* bxBase = BuCx.data() + j0 * Mu;
+                    const T* dyBase = DuCy.data() + j0 * Mu;
+                    const T* byBase = BuCy.data() + j0 * Mu;
+                    for (int a = 0; a < Mu; ++a) {
+                        T xu = T(0), yu = T(0), xv = T(0), yv = T(0);
+                        for (int r = 0; r < kv; ++r) {
+                            const int off = r * Mu + a;
+                            const T vb = vB[ov + r], vd = vD[ov + r];
+                            xu += dxBase[off] * vb;
+                            yu += dyBase[off] * vb;
+                            xv += bxBase[off] * vd;
+                            yv += byBase[off] * vd;
+                        }
+                        const T d = xu * yv - yu * xv;
+                        if (d < minDet) minDet = d;
+                        if (d > maxDet) maxDet = d;
+                    }
+                }
+            }
+            return;
+        }
+        evalDenseDerivs(Cx, Cy);
+        for (int b = 0; b < Mv; ++b) {
+            for (int a = 0; a < Mu; ++a) {
+                const T d = Xu(a, b) * Yv(a, b) - Yu(a, b) * Xv(a, b);
+                if (d < minDet) minDet = d;
+                if (d > maxDet) maxDet = d;
+            }
+        }
+    }
+
+    T evalMinDetOnly(const gsMatrix<T>& Cx, const gsMatrix<T>& Cy) const
+    {
+        T mn = 0, mx = 0;
+        evalMinMaxDetOnly(Cx, Cy, mn, mx);
+        return mn;
     }
 
     void evalWinslow(const gsMatrix<T>& Cx, const gsMatrix<T>& Cy,
                      T& minDet, T& maxDet, T& minAbsDet, T& energy) const
     {
-        const gsMatrix<T> Xu = Du * Cx * Bv.transpose();
-        const gsMatrix<T> Yu = Du * Cy * Bv.transpose();
-        const gsMatrix<T> Xv = Bu * Cx * Dv.transpose();
-        const gsMatrix<T> Yv = Bu * Cy * Dv.transpose();
-
         minDet = std::numeric_limits<T>::max();
         maxDet = -std::numeric_limits<T>::max();
         minAbsDet = std::numeric_limits<T>::max();
         energy = T(0);
 
-        for (int b = 0; b < Mv; ++b) {
-            for (int a = 0; a < Mu; ++a) {
-                T jxi_x = Xu(a, b), jxi_y = Yu(a, b);
-                T jeta_x = Xv(a, b), jeta_y = Yv(a, b);
-                T normSq_xi = jxi_x * jxi_x + jxi_y * jxi_y;
-                T normSq_eta = jeta_x * jeta_x + jeta_y * jeta_y;
-                T detJ = jxi_x * jeta_y - jxi_y * jeta_x;
+        auto accumPoint = [&](T jxi_x, T jxi_y, T jeta_x, T jeta_y) {
+            T normSq_xi = jxi_x * jxi_x + jxi_y * jxi_y;
+            T normSq_eta = jeta_x * jeta_x + jeta_y * jeta_y;
+            T detJ = jxi_x * jeta_y - jxi_y * jeta_x;
+            if (detJ < minDet) minDet = detJ;
+            if (detJ > maxDet) maxDet = detJ;
+            T absDet = std::abs(detJ);
+            if (absDet < minAbsDet) minAbsDet = absDet;
+            if (absDet > T(1e-12)) {
+                T win = (normSq_xi + normSq_eta) / absDet;
+                T orth = (absDet / (std::sqrt(normSq_xi * normSq_eta) + T(1e-14))) - T(1);
+                energy += (win + orth * orth) * hSq;
+            } else {
+                energy += T(1e6);
+            }
+        };
 
-                if (detJ < minDet) minDet = detJ;
-                if (detJ > maxDet) maxDet = detJ;
-                T absDet = std::abs(detJ);
-                if (absDet < minAbsDet) minAbsDet = absDet;
-
-                if (absDet > T(1e-12)) {
-                    T norm_xi = std::sqrt(normSq_xi);
-                    T norm_eta = std::sqrt(normSq_eta);
-                    T win = (normSq_xi + normSq_eta) / absDet;
-                    T orth = (absDet / (norm_xi * norm_eta + T(1e-14))) - T(1);
-                    energy += (win + orth * orth) * hSq;
+        if (axU->isContiguous && axV->isContiguous) {
+            computeUStage(Cx, Cy);
+            const int kv = axV->k;
+            const int* vCol0 = axV->col0.data();
+            const T* vB = axV->bBand.data();
+            const T* vD = axV->dBand.data();
+            for (int b = 0; b < Mv; ++b) {
+                const int j0 = vCol0[b];
+                const int ov = b * kv;
+                if (kv == 4) {
+                    const T vb0 = vB[ov], vb1 = vB[ov + 1], vb2 = vB[ov + 2], vb3 = vB[ov + 3];
+                    const T vd0 = vD[ov], vd1 = vD[ov + 1], vd2 = vD[ov + 2], vd3 = vD[ov + 3];
+                    const T* dx0 = DuCx.data() + j0 * Mu;
+                    const T* dx1 = dx0 + Mu; const T* dx2 = dx1 + Mu; const T* dx3 = dx2 + Mu;
+                    const T* bx0 = BuCx.data() + j0 * Mu;
+                    const T* bx1 = bx0 + Mu; const T* bx2 = bx1 + Mu; const T* bx3 = bx2 + Mu;
+                    const T* dy0 = DuCy.data() + j0 * Mu;
+                    const T* dy1 = dy0 + Mu; const T* dy2 = dy1 + Mu; const T* dy3 = dy2 + Mu;
+                    const T* by0 = BuCy.data() + j0 * Mu;
+                    const T* by1 = by0 + Mu; const T* by2 = by1 + Mu; const T* by3 = by2 + Mu;
+                    for (int a = 0; a < Mu; ++a) {
+                        accumPoint(
+                            dx0[a] * vb0 + dx1[a] * vb1 + dx2[a] * vb2 + dx3[a] * vb3,
+                            dy0[a] * vb0 + dy1[a] * vb1 + dy2[a] * vb2 + dy3[a] * vb3,
+                            bx0[a] * vd0 + bx1[a] * vd1 + bx2[a] * vd2 + bx3[a] * vd3,
+                            by0[a] * vd0 + by1[a] * vd1 + by2[a] * vd2 + by3[a] * vd3);
+                    }
                 } else {
-                    energy += T(1e6);
+                    const T* dxBase = DuCx.data() + j0 * Mu;
+                    const T* bxBase = BuCx.data() + j0 * Mu;
+                    const T* dyBase = DuCy.data() + j0 * Mu;
+                    const T* byBase = BuCy.data() + j0 * Mu;
+                    for (int a = 0; a < Mu; ++a) {
+                        T xu = T(0), yu = T(0), xv = T(0), yv = T(0);
+                        for (int r = 0; r < kv; ++r) {
+                            const int off = r * Mu + a;
+                            const T vb = vB[ov + r], vd = vD[ov + r];
+                            xu += dxBase[off] * vb;
+                            yu += dyBase[off] * vb;
+                            xv += bxBase[off] * vd;
+                            yv += byBase[off] * vd;
+                        }
+                        accumPoint(xu, yu, xv, yv);
+                    }
                 }
             }
+            return;
+        }
+        evalDenseDerivs(Cx, Cy);
+        for (int b = 0; b < Mv; ++b)
+            for (int a = 0; a < Mu; ++a)
+                accumPoint(Xu(a, b), Yu(a, b), Xv(a, b), Yv(a, b));
+    }
+
+    void evalRegularizedWinslowAndGradImpl(const gsMatrix<T>& Cx, const gsMatrix<T>& Cy,
+                                           T eps, T& objOut, T& minDetOut, T& maxDetOut,
+                                           gsMatrix<T>& gradCoefs,
+                                           T areaRef, T areaWeight, T orthoWeight,
+                                           bool interiorOnly) const
+    {
+        const T fourEpsSq = T(4) * eps * eps;
+        const T w = hSq;
+        const bool useArea = (!interiorOnly && areaWeight > T(0) && areaRef > T(1e-12));
+        const bool useOrtho = (!interiorOnly && orthoWeight > T(0));
+        const T wCornerOrtho = orthoWeight * T(0.5);
+        const T wEdgeOrtho   = orthoWeight / std::max(T(4), static_cast<T>(2 * (Mu + Mv)));
+
+        minDetOut = std::numeric_limits<T>::max();
+        maxDetOut = -std::numeric_limits<T>::max();
+        objOut = T(0);
+
+        auto evalGradPoint = [&](T xu, T yu, T xv, T yv, bool isEdge, bool isCorner,
+                                 T& gxu, T& gyu, T& gxv, T& gyv) {
+            const T d = xu * yv - yu * xv;
+            if (d < minDetOut) minDetOut = d;
+            if (d > maxDetOut) maxDetOut = d;
+
+            const T g11 = xu * xu + yu * yu;
+            const T g22 = xv * xv + yv * yv;
+            const T sq = std::sqrt(d * d + fourEpsSq);
+            const T sqSafe = std::max(sq, T(1e-18));
+            const T chi = T(0.5) * (d + sq);
+            const T chiSafe = std::max(chi, T(1e-18));
+            T f = (g11 + g22) / chiSafe;
+            T df_dd = -f / sqSafe;
+            if (useArea) {
+                const T rA = chiSafe / areaRef;
+                const T invRA = areaRef / chiSafe;
+                f += areaWeight * (rA + invRA - T(2));
+                df_dd += areaWeight * (rA - invRA) / sqSafe;
+            }
+            objOut += f * w;
+
+            const T twoOverChi = (T(2) * w) / chiSafe;
+            const T w_dfd = w * df_dd;
+            gxu = twoOverChi * xu + w_dfd * yv;
+            gyu = twoOverChi * yu - w_dfd * xv;
+            gxv = twoOverChi * xv - w_dfd * yu;
+            gyv = twoOverChi * yv + w_dfd * xu;
+
+            if (useOrtho && isEdge) {
+                const T wLoc = isCorner ? wCornerOrtho : wEdgeOrtho;
+                const T g12 = xu * xv + yu * yv;
+                const T denom = g11 * g22 + T(1e-18);
+                const T invD = T(1) / denom;
+                const T cosSq = g12 * g12 * invD;
+                objOut += wLoc * cosSq;
+                const T dQ_dg12 = T(2) * wLoc * g12 * invD;
+                const T dQ_dg11 = -wLoc * cosSq * g22 * invD;
+                const T dQ_dg22 = -wLoc * cosSq * g11 * invD;
+                gxu += dQ_dg12 * xv + T(2) * dQ_dg11 * xu;
+                gyu += dQ_dg12 * yv + T(2) * dQ_dg11 * yu;
+                gxv += dQ_dg12 * xu + T(2) * dQ_dg22 * xv;
+                gyv += dQ_dg12 * yu + T(2) * dQ_dg22 * yv;
+            }
+        };
+
+        evalDenseDerivs(Cx, Cy);
+        Gxu.resize(Mu, Mv); Gyu.resize(Mu, Mv); Gxv.resize(Mu, Mv); Gyv.resize(Mu, Mv);
+        for (int b = 0; b < Mv; ++b) {
+            const bool bEdge = (b == 0 || b == Mv - 1);
+            for (int a = 0; a < Mu; ++a) {
+                const bool aEdge = (a == 0 || a == Mu - 1);
+                T gxu = 0, gyu = 0, gxv = 0, gyv = 0;
+                evalGradPoint(Xu(a, b), Yu(a, b), Xv(a, b), Yv(a, b),
+                              aEdge || bEdge, aEdge && bEdge, gxu, gyu, gxv, gyv);
+                Gxu(a, b) = gxu; Gyu(a, b) = gyu; Gxv(a, b) = gxv; Gyv(a, b) = gyv;
+            }
+        }
+        tmpU.noalias() = axU->DT * Gxu;
+        dCx.noalias()  = tmpU * axV->B;
+        tmpV.noalias() = axU->BT * Gxv;
+        dCx.noalias() += tmpV * axV->D;
+
+        tmpU.noalias() = axU->DT * Gyu;
+        dCy.noalias()  = tmpU * axV->B;
+        tmpV.noalias() = axU->BT * Gyv;
+        dCy.noalias() += tmpV * axV->D;
+
+        if (interiorOnly) {
+            gradCoefs.setZero(nu * nv, 2);
+            for (int j = 1; j < nv - 1; ++j) {
+                const int base = j * nu;
+                for (int i = 1; i < nu - 1; ++i) {
+                    gradCoefs(base + i, 0) = dCx(i, j);
+                    gradCoefs(base + i, 1) = dCy(i, j);
+                }
+            }
+        } else {
+            gradCoefs.resize(nu * nv, 2);
+            const int total = nu * nv;
+            std::memcpy(gradCoefs.data(), dCx.data(), static_cast<size_t>(total) * sizeof(T));
+            std::memcpy(gradCoefs.data() + total, dCy.data(), static_cast<size_t>(total) * sizeof(T));
         }
     }
 
@@ -995,74 +1365,16 @@ struct TensorGridEval1D
                                        T eps, T& objOut, T& minDetOut, T& maxDetOut,
                                        gsMatrix<T>& gradCoefs) const
     {
-        const gsMatrix<T> Xu = Du * Cx * Bv.transpose();
-        const gsMatrix<T> Yu = Du * Cy * Bv.transpose();
-        const gsMatrix<T> Xv = Bu * Cx * Dv.transpose();
-        const gsMatrix<T> Yv = Bu * Cy * Dv.transpose();
-
-        gsMatrix<T> Gxu(Mu, Mv), Gyu(Mu, Mv), Gxv(Mu, Mv), Gyv(Mu, Mv);
-        const T fourEpsSq = T(4) * eps * eps;
-        const T w = hSq;
-
-        minDetOut = std::numeric_limits<T>::max();
-        maxDetOut = -std::numeric_limits<T>::max();
-        objOut = T(0);
-
-        for (int b = 0; b < Mv; ++b) {
-            for (int a = 0; a < Mu; ++a) {
-                T xu = Xu(a, b), yu = Yu(a, b);
-                T xv = Xv(a, b), yv = Yv(a, b);
-                T d = xu * yv - yu * xv;
-                if (d < minDetOut) minDetOut = d;
-                if (d > maxDetOut) maxDetOut = d;
-
-                T g11 = xu * xu + yu * yu;
-                T g22 = xv * xv + yv * yv;
-                T sq = std::sqrt(d * d + fourEpsSq);
-                T chi = T(0.5) * (d + sq);
-                T chiSafe = std::max(chi, T(1e-18));
-                T f = (g11 + g22) / chiSafe;
-                objOut += f * w;
-
-                T df_dd = -f / std::max(sq, T(1e-18));
-                T twoOverChi = (T(2) * w) / chiSafe;
-                T w_dfd = w * df_dd;
-                Gxu(a, b) = twoOverChi * xu + w_dfd * yv;
-                Gyu(a, b) = twoOverChi * yu - w_dfd * xv;
-                Gxv(a, b) = twoOverChi * xv - w_dfd * yu;
-                Gyv(a, b) = twoOverChi * yv + w_dfd * xu;
-            }
-        }
-
-        const gsMatrix<T> dCx = DuT * Gxu * Bv + BuT * Gxv * Dv;
-        const gsMatrix<T> dCy = DuT * Gyu * Bv + BuT * Gyv * Dv;
-        gradCoefs.setZero(nu * nv, 2);
-        for (int j = 1; j < nv - 1; ++j) {
-            for (int i = 1; i < nu - 1; ++i) {
-                int idx = i + j * nu;
-                gradCoefs(idx, 0) = dCx(i, j);
-                gradCoefs(idx, 1) = dCy(i, j);
-            }
-        }
+        evalRegularizedWinslowAndGradImpl(Cx, Cy, eps, objOut, minDetOut, maxDetOut,
+                                          gradCoefs, T(0), T(0), T(0), true);
     }
 
-    // Same regularized Winslow objective, returning exact analytic gradient wrt ALL control points
-    // (including boundary/interface sides and corners) for coupled multi-patch interface optimization.
-    // Optional scale-balancing area barrier: areaWeight * (chi/areaRef + areaRef/chi - 2) prevents
-    // pure scale-invariant Winslow from shrinking inner patches (e.g. O-grid core squares) while
-    // expanding squeezed patches toward a healthy area.
-    void evalRegularizedWinslowAndGradAll(const gsMatrix<T>& Cx, const gsMatrix<T>& Cy,
-                                          T eps, T& objOut, T& minDetOut, T& maxDetOut,
-                                          gsMatrix<T>& gradCoefs,
-                                          T areaRef = T(0), T areaWeight = T(0),
-                                          T orthoWeight = T(0)) const
+    // Objective-only variant of evalRegularizedWinslowAndGradAll for Armijo line search (skips gradient scatter).
+    void evalRegularizedWinslowObjOnly(const gsMatrix<T>& Cx, const gsMatrix<T>& Cy,
+                                       T eps, T& objOut, T& minDetOut, T& maxDetOut,
+                                       T areaRef = T(0), T areaWeight = T(0),
+                                       T orthoWeight = T(0)) const
     {
-        const gsMatrix<T> Xu = Du * Cx * Bv.transpose();
-        const gsMatrix<T> Yu = Du * Cy * Bv.transpose();
-        const gsMatrix<T> Xv = Bu * Cx * Dv.transpose();
-        const gsMatrix<T> Yv = Bu * Cy * Dv.transpose();
-
-        gsMatrix<T> Gxu(Mu, Mv), Gyu(Mu, Mv), Gxv(Mu, Mv), Gyv(Mu, Mv);
         const T fourEpsSq = T(4) * eps * eps;
         const T w = hSq;
         const bool useArea = (areaWeight > T(0) && areaRef > T(1e-12));
@@ -1074,72 +1386,104 @@ struct TensorGridEval1D
         maxDetOut = -std::numeric_limits<T>::max();
         objOut = T(0);
 
+        auto accumObj = [&](T xu, T yu, T xv, T yv, bool isEdge, bool isCorner) {
+            const T d = xu * yv - yu * xv;
+            if (d < minDetOut) minDetOut = d;
+            if (d > maxDetOut) maxDetOut = d;
+
+            const T g11 = xu * xu + yu * yu;
+            const T g22 = xv * xv + yv * yv;
+            const T sq = std::sqrt(d * d + fourEpsSq);
+            const T chi = T(0.5) * (d + sq);
+            const T chiSafe = std::max(chi, T(1e-18));
+            T f = (g11 + g22) / chiSafe;
+            if (useArea) {
+                const T rA = chiSafe / areaRef;
+                const T invRA = areaRef / chiSafe;
+                f += areaWeight * (rA + invRA - T(2));
+            }
+            objOut += f * w;
+
+            if (useOrtho && isEdge) {
+                const T wLoc = isCorner ? wCornerOrtho : wEdgeOrtho;
+                const T g12 = xu * xv + yu * yv;
+                const T invD = T(1) / (g11 * g22 + T(1e-18));
+                objOut += wLoc * (g12 * g12 * invD);
+            }
+        };
+
+        if (axU->isContiguous && axV->isContiguous) {
+            computeUStage(Cx, Cy);
+            const int kv = axV->k;
+            const int* vCol0 = axV->col0.data();
+            const T* vB = axV->bBand.data();
+            const T* vD = axV->dBand.data();
+            for (int b = 0; b < Mv; ++b) {
+                const bool bEdge = (b == 0 || b == Mv - 1);
+                const int j0 = vCol0[b];
+                const int ov = b * kv;
+                if (kv == 4) {
+                    const T vb0 = vB[ov], vb1 = vB[ov + 1], vb2 = vB[ov + 2], vb3 = vB[ov + 3];
+                    const T vd0 = vD[ov], vd1 = vD[ov + 1], vd2 = vD[ov + 2], vd3 = vD[ov + 3];
+                    const T* dx0 = DuCx.data() + j0 * Mu;
+                    const T* dx1 = dx0 + Mu; const T* dx2 = dx1 + Mu; const T* dx3 = dx2 + Mu;
+                    const T* bx0 = BuCx.data() + j0 * Mu;
+                    const T* bx1 = bx0 + Mu; const T* bx2 = bx1 + Mu; const T* bx3 = bx2 + Mu;
+                    const T* dy0 = DuCy.data() + j0 * Mu;
+                    const T* dy1 = dy0 + Mu; const T* dy2 = dy1 + Mu; const T* dy3 = dy2 + Mu;
+                    const T* by0 = BuCy.data() + j0 * Mu;
+                    const T* by1 = by0 + Mu; const T* by2 = by1 + Mu; const T* by3 = by2 + Mu;
+                    for (int a = 0; a < Mu; ++a) {
+                        const bool aEdge = (a == 0 || a == Mu - 1);
+                        accumObj(
+                            dx0[a] * vb0 + dx1[a] * vb1 + dx2[a] * vb2 + dx3[a] * vb3,
+                            dy0[a] * vb0 + dy1[a] * vb1 + dy2[a] * vb2 + dy3[a] * vb3,
+                            bx0[a] * vd0 + bx1[a] * vd1 + bx2[a] * vd2 + bx3[a] * vd3,
+                            by0[a] * vd0 + by1[a] * vd1 + by2[a] * vd2 + by3[a] * vd3,
+                            aEdge || bEdge, aEdge && bEdge);
+                    }
+                } else {
+                    const T* dxBase = DuCx.data() + j0 * Mu;
+                    const T* bxBase = BuCx.data() + j0 * Mu;
+                    const T* dyBase = DuCy.data() + j0 * Mu;
+                    const T* byBase = BuCy.data() + j0 * Mu;
+                    for (int a = 0; a < Mu; ++a) {
+                        const bool aEdge = (a == 0 || a == Mu - 1);
+                        T xu = T(0), yu = T(0), xv = T(0), yv = T(0);
+                        for (int r = 0; r < kv; ++r) {
+                            const int off = r * Mu + a;
+                            const T vb = vB[ov + r], vd = vD[ov + r];
+                            xu += dxBase[off] * vb;
+                            yu += dyBase[off] * vb;
+                            xv += bxBase[off] * vd;
+                            yv += byBase[off] * vd;
+                        }
+                        accumObj(xu, yu, xv, yv, aEdge || bEdge, aEdge && bEdge);
+                    }
+                }
+            }
+            return;
+        }
+        evalDenseDerivs(Cx, Cy);
         for (int b = 0; b < Mv; ++b) {
             const bool bEdge = (b == 0 || b == Mv - 1);
             for (int a = 0; a < Mu; ++a) {
                 const bool aEdge = (a == 0 || a == Mu - 1);
-                T xu = Xu(a, b), yu = Yu(a, b);
-                T xv = Xv(a, b), yv = Yv(a, b);
-                T d = xu * yv - yu * xv;
-                if (d < minDetOut) minDetOut = d;
-                if (d > maxDetOut) maxDetOut = d;
-
-                T g11 = xu * xu + yu * yu;
-                T g22 = xv * xv + yv * yv;
-                T sq = std::sqrt(d * d + fourEpsSq);
-                T sqSafe = std::max(sq, T(1e-18));
-                T chi = T(0.5) * (d + sq);
-                T chiSafe = std::max(chi, T(1e-18));
-                T f = (g11 + g22) / chiSafe;
-                T df_dd = -f / sqSafe;
-                if (useArea) {
-                    T rA = chiSafe / areaRef;
-                    T invRA = areaRef / chiSafe;
-                    f += areaWeight * (rA + invRA - T(2));
-                    df_dd += areaWeight * (rA - invRA) / sqSafe;
-                }
-                objOut += f * w;
-
-                T twoOverChi = (T(2) * w) / chiSafe;
-                T w_dfd = w * df_dd;
-                T gxu = twoOverChi * xu + w_dfd * yv;
-                T gyu = twoOverChi * yu - w_dfd * xv;
-                T gxv = twoOverChi * xv - w_dfd * yu;
-                T gyv = twoOverChi * yv + w_dfd * xu;
-
-                if (useOrtho && (aEdge || bEdge)) {
-                    const T wLoc = (aEdge && bEdge) ? wCornerOrtho : wEdgeOrtho;
-                    const T g12 = xu * xv + yu * yv;
-                    const T denom = g11 * g22 + T(1e-18);
-                    const T invD = T(1) / denom;
-                    const T cosSq = g12 * g12 * invD;
-                    objOut += wLoc * cosSq;
-                    const T dQ_dg12 = T(2) * wLoc * g12 * invD;
-                    const T dQ_dg11 = -wLoc * cosSq * g22 * invD;
-                    const T dQ_dg22 = -wLoc * cosSq * g11 * invD;
-                    gxu += dQ_dg12 * xv + T(2) * dQ_dg11 * xu;
-                    gyu += dQ_dg12 * yv + T(2) * dQ_dg11 * yu;
-                    gxv += dQ_dg12 * xu + T(2) * dQ_dg22 * xv;
-                    gyv += dQ_dg12 * yu + T(2) * dQ_dg22 * yv;
-                }
-
-                Gxu(a, b) = gxu;
-                Gyu(a, b) = gyu;
-                Gxv(a, b) = gxv;
-                Gyv(a, b) = gyv;
+                accumObj(Xu(a, b), Yu(a, b), Xv(a, b), Yv(a, b), aEdge || bEdge, aEdge && bEdge);
             }
         }
+    }
 
-        const gsMatrix<T> dCx = DuT * Gxu * Bv + BuT * Gxv * Dv;
-        const gsMatrix<T> dCy = DuT * Gyu * Bv + BuT * Gyv * Dv;
-        gradCoefs.resize(nu * nv, 2);
-        for (int j = 0; j < nv; ++j) {
-            for (int i = 0; i < nu; ++i) {
-                int idx = i + j * nu;
-                gradCoefs(idx, 0) = dCx(i, j);
-                gradCoefs(idx, 1) = dCy(i, j);
-            }
-        }
+    // Same regularized Winslow objective, returning exact analytic gradient wrt ALL control points
+    // (including boundary/interface sides and corners) for coupled multi-patch interface optimization.
+    void evalRegularizedWinslowAndGradAll(const gsMatrix<T>& Cx, const gsMatrix<T>& Cy,
+                                          T eps, T& objOut, T& minDetOut, T& maxDetOut,
+                                          gsMatrix<T>& gradCoefs,
+                                          T areaRef = T(0), T areaWeight = T(0),
+                                          T orthoWeight = T(0)) const
+    {
+        evalRegularizedWinslowAndGradImpl(Cx, Cy, eps, objOut, minDetOut, maxDetOut,
+                                          gradCoefs, areaRef, areaWeight, orthoWeight, false);
     }
 };
 
@@ -1195,28 +1539,40 @@ template <class T>
 inline void evalPatchJacobianAndWinslow(const gsGeometry<T>& patch, int nSamples,
                                         T& minDet, T& maxDet, T& minAbsDet, T& energy);
 
-// Dense Jacobian check: M >= 49 (49 = 2*24 + 1 hits every 24x24, 16x16, 12x12, 8x8 cell midpoint exactly).
+// Dense Jacobian check using zero-sqrt evalMinDetOnly and cached 1D bases.
+// Always evaluates max(minSamples, min(129, 2*maxN+1)), 49x49 (exact 24x24 midpoints),
+// and knot-aware 21x21 when interior knots exist.
 template <class T>
 inline T evalPatchMinDetDense(const gsGeometry<T>& patch, int minSamples = 49)
 {
-    int M = minSamples;
     const auto* tb = dynamic_cast<const gsTensorBSpline<2, T>*>(&patch);
+    auto evalMinSingle = [&](int M) -> T {
+        if (tb) {
+            static thread_local TensorGridEval1D<T> tgDense;
+            static thread_local gsMatrix<T> CxDense, CyDense;
+            if (tgDense.init(*tb, M)) {
+                tgDense.coefsToMatrices(tb->coefs(), CxDense, CyDense);
+                return tgDense.evalMinDetOnly(CxDense, CyDense);
+            }
+        }
+        T mn = 0, mx = 0, ma = 0, en = 0;
+        evalPatchJacobianAndWinslow(patch, M, mn, mx, ma, en);
+        return mn;
+    };
+
+    int M = minSamples;
     if (tb) {
         int maxN = std::max(tb->basis().component(0).size(), tb->basis().component(1).size());
         int reqM = 2 * maxN + 1;
         if (reqM > M) M = std::min(129, reqM);
-        // Ensure odd M >= 49; if M == 49 it hits k/48 (exact 24x24 midpoints)
         if ((M % 2) == 0) ++M;
     }
-    T mn = 0, mx = 0, ma = 0, en = 0;
-    evalPatchJacobianAndWinslow(patch, M, mn, mx, ma, en);
-    if (M != 49) {
-        T mn49 = 0, mx49 = 0, ma49 = 0, en49 = 0;
-        evalPatchJacobianAndWinslow(patch, 49, mn49, mx49, ma49, en49);
-        mn = std::min(mn, mn49);
-    }
-    if (tb && (tb->basis().component(0).knots().unique().size() > 2 ||
-               tb->basis().component(1).knots().unique().size() > 2)) {
+    if (M == 25) M = 49; // 25x25 (k/24) is an exact subset of 49x49 (2k/48)
+    T mn = evalMinSingle(M);
+    if (M != 49)
+        mn = std::min(mn, evalMinSingle(49));
+    if (tb && (hasInteriorKnots(tb->basis().component(0)) ||
+               hasInteriorKnots(tb->basis().component(1)))) {
         mn = std::min(mn, TensorGridEval1D<T>::evalMinDetKnotAware(*tb, 21));
     }
     return mn;
@@ -1234,9 +1590,21 @@ inline bool quickHarmonicPatchRepair(gsTensorBSpline<2, T>& tp, T minDetTol = T(
     if (!tg.initKnotAware(tp, 33)) return false;
 
     gsMatrix<T> origCoefs = tp.coefs(), Cx, Cy;
+    TensorGridEval1D<T> tg21;
+    bool tg21Ready = false;
+    auto evalMinDet21 = [&]() -> T {
+        if (!tg21Ready) tg21Ready = tg21.init(tp, 21);
+        if (tg21Ready) {
+            tg21.coefsToMatrices(tp.coefs(), Cx, Cy);
+            return tg21.evalMinDetOnly(Cx, Cy);
+        }
+        T mn = 0, mx = 0, ma = 0, en = 0;
+        evalPatchJacobianAndWinslow(tp, 21, mn, mx, ma, en);
+        return mn;
+    };
     tg.coefsToMatrices(origCoefs, Cx, Cy);
-    T md0 = 0, mx0 = 0, ma0 = 0, en0 = 0;
-    tg.evalWinslow(Cx, Cy, md0, mx0, ma0, en0);
+    T md0 = 0, mx0 = 0;
+    tg.evalMinMaxDetOnly(Cx, Cy, md0, mx0);
     if (md0 > minDetTol || mx0 < -minDetTol) return true;
 
     gsMatrix<T> harmCoefs;
@@ -1247,16 +1615,14 @@ inline bool quickHarmonicPatchRepair(gsTensorBSpline<2, T>& tp, T minDetTol = T(
     for (T alpha : {T(0.5), T(0.8), T(1.0)}) {
         gsMatrix<T> cand = (T(1) - alpha) * origCoefs + alpha * harmCoefs;
         tg.coefsToMatrices(cand, Cx, Cy);
-        T md = 0, mx = 0, ma = 0, en = 0;
-        tg.evalWinslow(Cx, Cy, md, mx, ma, en);
+        T md = 0, mx = 0;
+        tg.evalMinMaxDetOnly(Cx, Cy, md, mx);
         if (md > bestMin) {
             bestMin = md;
             bestCoefs = std::move(cand);
             if (md > minDetTol) {
                 tp.setCoefs(bestCoefs);
-                T vMin = 0, vMax = 0, vAbs = 0, vEn = 0;
-                evalPatchJacobianAndWinslow(tp, 21, vMin, vMax, vAbs, vEn);
-                if (vMin > minDetTol && TensorGridEval1D<T>::evalMinDetKnotAware(tp, 21) > minDetTol)
+                if (evalMinDet21() > minDetTol && TensorGridEval1D<T>::evalMinDetKnotAware(tp, 21) > minDetTol)
                     return true;
             }
         }
@@ -1264,16 +1630,32 @@ inline bool quickHarmonicPatchRepair(gsTensorBSpline<2, T>& tp, T minDetTol = T(
 
     // 20-step analytic Barzilai-Borwein regularized-Winslow untangling from bestCoefs
     const T tikW = (std::max(nu, nv) > 20) ? T(1e-5) : T(0);
-    auto evalObjGrad = [&](const gsMatrix<T>& x, T epsVal, T& objOut, T& mdOut, T& mxOut, gsMatrix<T>& gOut) -> void {
+    auto evalObjOnly = [&](const gsMatrix<T>& x, T epsVal, T& objOut, T& mdOut, T& mxOut) -> void {
         tg.coefsToMatrices(x, Cx, Cy);
-        tg.evalRegularizedWinslowAndGrad(Cx, Cy, epsVal, objOut, mdOut, mxOut, gOut);
+        tg.evalRegularizedWinslowObjOnly(Cx, Cy, epsVal, objOut, mdOut, mxOut);
         if (tikW > T(0)) {
-            gsMatrix<T> diff = x - harmCoefs;
             T sumSq = T(0);
             for (int j = 1; j < nv - 1; ++j) {
                 for (int i = 1; i < nu - 1; ++i) {
                     int idx = i + j * nu;
-                    T dx = diff(idx, 0), dy = diff(idx, 1);
+                    T dx = x(idx, 0) - harmCoefs(idx, 0);
+                    T dy = x(idx, 1) - harmCoefs(idx, 1);
+                    sumSq += dx * dx + dy * dy;
+                }
+            }
+            objOut += tikW * sumSq;
+        }
+    };
+    auto evalObjGrad = [&](const gsMatrix<T>& x, T epsVal, T& objOut, T& mdOut, T& mxOut, gsMatrix<T>& gOut) -> void {
+        tg.coefsToMatrices(x, Cx, Cy);
+        tg.evalRegularizedWinslowAndGrad(Cx, Cy, epsVal, objOut, mdOut, mxOut, gOut);
+        if (tikW > T(0)) {
+            T sumSq = T(0);
+            for (int j = 1; j < nv - 1; ++j) {
+                for (int i = 1; i < nu - 1; ++i) {
+                    int idx = i + j * nu;
+                    T dx = x(idx, 0) - harmCoefs(idx, 0);
+                    T dy = x(idx, 1) - harmCoefs(idx, 1);
                     sumSq += dx * dx + dy * dy;
                     gOut(idx, 0) += T(2) * tikW * dx;
                     gOut(idx, 1) += T(2) * tikW * dy;
@@ -1308,41 +1690,38 @@ inline bool quickHarmonicPatchRepair(gsTensorBSpline<2, T>& tp, T minDetTol = T(
         }
         T slope = -(gCur.array() * gCur.array()).sum();
         bool acc = false;
+        gsMatrix<T> xNext;
+        T objNext = 0, mdN = 0, mxN = 0;
         for (int ls = 0; ls < 6; ++ls) {
-            gsMatrix<T> xNext = xCur - step * gCur, gNext;
-            T objNext = 0, mdN = 0, mxN = 0;
-            evalObjGrad(xNext, eps, objNext, mdN, mxN, gNext);
+            xNext = xCur - step * gCur;
+            evalObjOnly(xNext, eps, objNext, mdN, mxN);
             if (objNext <= objCur + T(1e-4) * step * slope) {
-                xPrev = std::move(xCur);
-                gPrev = std::move(gCur);
-                xCur = std::move(xNext);
-                gCur = std::move(gNext);
-                objCur = objNext; curMin = mdN; curMax = mxN;
-                hasPrev = true;
                 acc = true;
                 break;
             }
             step *= T(0.5);
         }
         if (!acc) break;
-        if (curMin > minDetTol) {
-            tp.setCoefs(xCur);
-            T vMin = 0, vMax = 0, vAbs = 0, vEn = 0;
-            evalPatchJacobianAndWinslow(tp, 21, vMin, vMax, vAbs, vEn);
-            if (vMin > minDetTol) return true;
+        if (mdN > minDetTol) {
+            tp.setCoefs(xNext);
+            if (evalMinDet21() > minDetTol) return true;
         }
+        xPrev = std::move(xCur);
+        gPrev = std::move(gCur);
+        xCur = std::move(xNext);
+        objCur = objNext; curMin = mdN; curMax = mxN;
+        hasPrev = true;
         T newEps = std::max(T(1.1) * std::max(T(0), -curMin), T(0.35) * eps);
         if (newEps < T(0.75) * eps) {
             eps = newEps;
-            evalObjGrad(xCur, eps, objCur, curMin, curMax, gCur);
             hasPrev = false;
         }
+        if (it + 1 < 20)
+            evalObjGrad(xCur, eps, objCur, curMin, curMax, gCur);
     }
     if (curMin > md0) tp.setCoefs(xCur);
     else if (bestMin > md0) tp.setCoefs(bestCoefs);
-    T fMin = 0, fMax = 0, fAbs = 0, fEn = 0;
-    evalPatchJacobianAndWinslow(tp, 21, fMin, fMax, fAbs, fEn);
-    return (fMin > minDetTol);
+    return (evalMinDet21() > minDetTol);
 }
 
 // Count control-net quads whose signed area opposes the patch's overall orientation (or vanishes).
@@ -1353,27 +1732,24 @@ inline int countInvertedControlNetCells(const gsTensorBSpline<2, T>& tp)
     const int nv = tp.basis().component(1).size();
     if (nu < 2 || nv < 2) return 0;
     const gsMatrix<T>& cf = tp.coefs();
-    auto pt = [&](int i, int j) -> gsPoint2D<T> {
-        int idx = i + j * nu;
-        return gsPoint2D<T>(cf(idx, 0), cf(idx, 1));
-    };
     T totalA2 = T(0);
+    int nPos = 0, nNeg = 0, nZero = 0;
     for (int j = 0; j < nv - 1; ++j) {
+        const int r0 = j * nu;
+        const int r1 = r0 + nu;
         for (int i = 0; i < nu - 1; ++i) {
-            gsPoint2D<T> a = pt(i, j), b = pt(i + 1, j), c = pt(i + 1, j + 1), d = pt(i, j + 1);
-            totalA2 += cross2(a, b, c) + cross2(a, c, d);
-        }
-    }
-    const T sgn = (totalA2 >= T(0)) ? T(1) : T(-1);
-    int inv = 0;
-    for (int j = 0; j < nv - 1; ++j) {
-        for (int i = 0; i < nu - 1; ++i) {
-            gsPoint2D<T> a = pt(i, j), b = pt(i + 1, j), c = pt(i + 1, j + 1), d = pt(i, j + 1);
+            gsPoint2D<T> a(cf(r0 + i, 0), cf(r0 + i, 1));
+            gsPoint2D<T> b(cf(r0 + i + 1, 0), cf(r0 + i + 1, 1));
+            gsPoint2D<T> c(cf(r1 + i + 1, 0), cf(r1 + i + 1, 1));
+            gsPoint2D<T> d(cf(r1 + i, 0), cf(r1 + i, 1));
             T a2 = cross2(a, b, c) + cross2(a, c, d);
-            if (sgn * a2 <= T(0)) ++inv;
+            totalA2 += a2;
+            if (a2 > T(0)) ++nPos;
+            else if (a2 < T(0)) ++nNeg;
+            else ++nZero;
         }
     }
-    return inv;
+    return ((totalA2 >= T(0)) ? nNeg : nPos) + nZero;
 }
 
 // Single-patch Barzilai-Borwein + Armijo regularized Winslow interior polish (boundary CPs fixed).
@@ -1769,11 +2145,11 @@ inline void evalPatchJacobianAndWinslow(const gsGeometry<T>& patch, int nSamples
                                         T& minDet, T& maxDet, T& minAbsDet, T& energy)
 {
     if (const auto* tb = dynamic_cast<const gsTensorBSpline<2, T>*>(&patch)) {
-        TensorGridEval1D<T> tg;
-        if (tg.init(*tb, nSamples)) {
-            gsMatrix<T> Cx, Cy;
-            tg.coefsToMatrices(tb->coefs(), Cx, Cy);
-            tg.evalWinslow(Cx, Cy, minDet, maxDet, minAbsDet, energy);
+        static thread_local TensorGridEval1D<T> tgWin;
+        static thread_local gsMatrix<T> CxWin, CyWin;
+        if (tgWin.init(*tb, nSamples)) {
+            tgWin.coefsToMatrices(tb->coefs(), CxWin, CyWin);
+            tgWin.evalWinslow(CxWin, CyWin, minDet, maxDet, minAbsDet, energy);
             return;
         }
     }
@@ -1841,6 +2217,18 @@ template <class T>
 inline bool isPatchDetSingleSign(const gsGeometry<T>& patch, int nSamples = 21, T tol = T(1e-8),
                                  T* minAbsOut = nullptr)
 {
+    if (!minAbsOut) {
+        if (const auto* tb = dynamic_cast<const gsTensorBSpline<2, T>*>(&patch)) {
+            static thread_local TensorGridEval1D<T> tgSign;
+            static thread_local gsMatrix<T> CxSign, CySign;
+            if (tgSign.init(*tb, nSamples)) {
+                tgSign.coefsToMatrices(tb->coefs(), CxSign, CySign);
+                T minDet = 0, maxDet = 0;
+                tgSign.evalMinMaxDetOnly(CxSign, CySign, minDet, maxDet);
+                return (minDet > tol) || (maxDet < -tol);
+            }
+        }
+    }
     T minDet = 0, maxDet = 0, minAbs = 0, energy = 0;
     evalPatchJacobianAndWinslow(patch, nSamples, minDet, maxDet, minAbs, energy);
     if (minAbsOut) *minAbsOut = minAbs;
@@ -2001,18 +2389,18 @@ inline std::shared_ptr<gsBSpline<T>> joinCurveSegsExact(
     std::vector<std::unique_ptr<gsBSpline<T>>> pieces(K);
     std::vector<T> lengths(K, T(0));
     T totalLen = T(0);
+    gsMatrix<T> u25(1, 25), pts25;
+    for (int s = 0; s <= 24; ++s)
+        u25(0, s) = static_cast<T>(s) / T(24);
     for (int i = 0; i < K; ++i) {
         pieces[i].reset(new gsBSpline<T>(*segs[i].bsp));
         safeNormalizeKnots01(*pieces[i]);
         if (pieces[i]->degree() < d)
             pieces[i]->degreeElevate(d - pieces[i]->degree());
+        pieces[i]->eval_into(u25, pts25);
         T L = T(0);
-        gsPoint2D<T> prevPt = evalCurvePoint(*pieces[i], T(0));
-        for (int s = 1; s <= 24; ++s) {
-            gsPoint2D<T> curPt = evalCurvePoint(*pieces[i], static_cast<T>(s) / T(24));
-            L += std::hypot(curPt.x - prevPt.x, curPt.y - prevPt.y);
-            prevPt = curPt;
-        }
+        for (int s = 1; s <= 24; ++s)
+            L += std::hypot(pts25(0, s) - pts25(0, s - 1), pts25(1, s) - pts25(1, s - 1));
         lengths[i] = L;
         totalLen += L;
     }
@@ -2057,27 +2445,6 @@ inline std::shared_ptr<gsBSpline<T>> joinCurveSegsExact(
     for (int m = 0; m < d + 1; ++m)
         allKnots.push_back(T(1));
 
-    // Match knot vector length precisely if near-duplicate interior knots were skipped
-    const int expectedKnots = totalCoefs + d + 1;
-    if (static_cast<int>(allKnots.size()) != expectedKnots) {
-        // Fallback: resample pieces identically via raw clamped concatenation without skipping
-        allKnots.clear();
-        for (int m = 0; m < d + 1; ++m) allKnots.push_back(T(0));
-        for (int i = 0; i < K; ++i) {
-            const auto& kv = pieces[i]->knots();
-            const T s0 = bp[i], s1 = bp[i + 1];
-            const index_t kvSz = static_cast<index_t>(kv.size());
-            for (index_t j = d + 1; j < kvSz - (d + 1); ++j) {
-                T u = std::max(s0 + T(1e-12), std::min(s1 - T(1e-12), s0 + (s1 - s0) * kv[j]));
-                allKnots.push_back(u);
-            }
-            if (i + 1 < K) {
-                for (int m = 0; m < d; ++m) allKnots.push_back(s1);
-            }
-        }
-        for (int m = 0; m < d + 1; ++m) allKnots.push_back(T(1));
-    }
-
     gsMatrix<T> coefs(totalCoefs, 2);
     coefs.row(0) = pieces[0]->coefs().row(0);
     int rowIdx = 1;
@@ -2110,6 +2477,49 @@ inline CurveSeg<T> smoothMergedCADCurveSeg(
 {
     if (!seg.bsp) return seg;
 
+    // Fast skip check BEFORE copying/normalizing seg.bsp
+    {
+        const auto& rawKv = seg.bsp->knots();
+        const int dRaw = static_cast<int>(seg.bsp->degree());
+        const index_t rawSz = static_cast<index_t>(rawKv.size());
+        if (dRaw < 1 || rawSz < 2 * (dRaw + 1)) return seg;
+        const T domA = *rawKv.domainBegin();
+        const T domB = *rawKv.domainEnd();
+        const T domSpan = domB - domA;
+        if (domSpan > T(1e-15)) {
+            int maxM = 0, runM = 0;
+            T minS = T(1), prevV = T(0), lastV = -T(1);
+            bool dyad = true;
+            for (index_t j = dRaw + 1; j < rawSz - (dRaw + 1); ++j) {
+                T u = (rawKv[j] - domA) / domSpan;
+                if (u <= T(1e-10) || u >= T(1) - T(1e-10)) continue;
+                if (lastV >= T(0) && std::abs(u - lastV) < T(1e-9)) {
+                    ++runM;
+                } else {
+                    if (lastV >= T(0)) {
+                        maxM = std::max(maxM, runM);
+                        minS = std::min(minS, lastV - prevV);
+                        prevV = lastV;
+                        T sc = lastV * T(32);
+                        if (std::abs(sc - std::round(sc)) > T(1e-4)) dyad = false;
+                    }
+                    lastV = u;
+                    runM = 1;
+                }
+            }
+            if (lastV >= T(0)) {
+                maxM = std::max(maxM, runM);
+                minS = std::min(minS, lastV - prevV);
+                prevV = lastV;
+                T sc = lastV * T(32);
+                if (std::abs(sc - std::round(sc)) > T(1e-4)) dyad = false;
+            }
+            minS = std::min(minS, T(1) - prevV);
+            if (maxM < dRaw && minS >= T(0.015) && (maxM == 0 || dyad))
+                return seg;
+        }
+    }
+
     gsBSpline<T> work(*seg.bsp);
     safeNormalizeKnots01(work);
     const int d0 = static_cast<int>(work.degree());
@@ -2127,25 +2537,6 @@ inline CurveSeg<T> smoothMergedCADCurveSeg(
         else
             intRuns.push_back({u, 1});
     }
-
-    int maxIntMult = 0;
-    T minSpan = T(1);
-    T prevU = T(0);
-    for (const auto& kr : intRuns) {
-        maxIntMult = std::max(maxIntMult, kr.mult);
-        minSpan = std::min(minSpan, kr.u - prevU);
-        prevU = kr.u;
-    }
-    minSpan = std::min(minSpan, T(1) - prevU);
-
-    // Fast skip only when already smooth, well-spaced, and on the dyadic {k/32} grid
-    bool allDyadic = true;
-    for (const auto& kr : intRuns) {
-        T sc = kr.u * T(32);
-        if (std::abs(sc - std::round(sc)) > T(1e-4)) { allDyadic = false; break; }
-    }
-    if (maxIntMult < d0 && minSpan >= T(0.015) && (intRuns.empty() || allDyadic))
-        return seg;
 
     // Protect real CAD corners: never smooth across a C^0 join with turning angle > smoothAngleDeg
     const T pi = T(3.14159265358979323846);
@@ -2190,8 +2581,11 @@ inline CurveSeg<T> smoothMergedCADCurveSeg(
 
     std::vector<gsPoint2D<T>> pts(M);
     std::vector<T> sCum(M, T(0));
+    gsMatrix<T> uQuery(1, M), ptsMat;
+    for (int k = 0; k < M; ++k) uQuery(0, k) = uniqU[k];
+    work.eval_into(uQuery, ptsMat);
     for (int k = 0; k < M; ++k) {
-        pts[k] = evalCurvePoint(work, uniqU[k]);
+        pts[k] = gsPoint2D<T>(ptsMat(0, k), ptsMat(1, k));
         if (k > 0)
             sCum[k] = sCum[k - 1] + std::hypot(pts[k].x - pts[k - 1].x, pts[k].y - pts[k - 1].y);
     }
@@ -2211,13 +2605,11 @@ inline CurveSeg<T> smoothMergedCADCurveSeg(
     const T minSpeed = T(0.05) * totalLen;
 
     const T relaxedTol = std::max(maxHausdorffTol, T(2e-5));
-    const std::vector<std::pair<int, T>> fitTries = {
-        {4, maxHausdorffTol}, {8, maxHausdorffTol}, {16, maxHausdorffTol},
-        {32, maxHausdorffTol}, {32, relaxedTol}
-    };
-    for (const auto& ft : fitTries) {
-        const int nSpans = ft.first;
-        const T curTol = ft.second;
+    gsMatrix<T> tDer(1, 41), dMat;
+    for (int k = 0; k <= 40; ++k)
+        tDer(0, k) = static_cast<T>(k) / T(40);
+    for (int nSpans : {4, 8, 16, 32}) {
+        const T curTol = (nSpans == 32) ? relaxedTol : maxHausdorffTol;
         gsKnotVector<T> kvFit(T(0), T(1), nSpans - 1, dFit + 1, 1, dFit);
         gsBSplineBasis<T> basis(kvFit);
         const int nB = static_cast<int>(basis.size());
@@ -2258,23 +2650,27 @@ inline CurveSeg<T> smoothMergedCADCurveSeg(
         }
         coefs(nB - 1, 0) = P1.x; coefs(nB - 1, 1) = P1.y;
 
-        gsBSpline<T> cand(kvFit, coefs);
-
-        // Verify pointwise deviation and positive speed everywhere
+        // Verify pointwise deviation directly from already-evaluated basis values bAct/bVals!
         T maxErr = T(0);
-        bool speedOk = true;
         for (int k = 0; k < M; ++k) {
-            gsPoint2D<T> q = evalCurvePoint(cand, tRow(0, k));
-            T err = std::hypot(q.x - pts[k].x, q.y - pts[k].y);
+            T qx = T(0), qy = T(0);
+            for (int r = 0; r < bAct.rows(); ++r) {
+                int idx = static_cast<int>(bAct(r, k));
+                T val = bVals(r, k);
+                qx += val * coefs(idx, 0);
+                qy += val * coefs(idx, 1);
+            }
+            T err = std::hypot(qx - pts[k].x, qy - pts[k].y);
             if (!std::isfinite(err) || err > maxErr) maxErr = err;
             if (maxErr > curTol) break;
         }
         if (maxErr > curTol) continue;
 
+        gsBSpline<T> cand(kvFit, coefs);
+        cand.deriv_into(tDer, dMat);
+        bool speedOk = true;
         for (int k = 0; k <= 40; ++k) {
-            T t = static_cast<T>(k) / T(40);
-            gsPoint2D<T> dv = evalCurveDeriv(cand, t);
-            T spd = std::hypot(dv.x, dv.y);
+            T spd = std::hypot(dMat(0, k), dMat(1, k));
             if (!std::isfinite(spd) || spd <= minSpeed) { speedOk = false; break; }
         }
         if (speedOk)
@@ -2673,6 +3069,71 @@ inline bool pickOptimalTri1to3CenterCurved(
     return found;
 }
 
+template <class T>
+inline int countDupInterfacePairs(const gsMultiPatch<T>& m)
+{
+    std::map<std::pair<size_t, size_t>, int> pairCnt;
+    for (auto it = m.iBegin(); it != m.iEnd(); ++it) {
+        size_t p1 = static_cast<size_t>(it->first().patch);
+        size_t p2 = static_cast<size_t>(it->second().patch);
+        if (p1 == p2) continue;
+        ++pairCnt[{std::min(p1, p2), std::max(p1, p2)}];
+    }
+    int dups = 0;
+    for (const auto& kv : pairCnt)
+        if (kv.second >= 2) ++dups;
+    return dups;
+}
+
+template <class T>
+inline void evalMultiPatchAngleBounds(const gsMultiPatch<T>& m, T& outMinA, T& outMaxA)
+{
+    outMinA = T(360);
+    outMaxA = T(0);
+    for (size_t p = 0; p < m.nPatches(); ++p) {
+        T angs[4], mnA = 0, mxA = 180;
+        bool degen = false;
+        evalPatchCornerAnglesDeg(m.patch(p), angs, mnA, mxA, degen);
+        outMinA = std::min(outMinA, mnA);
+        outMaxA = std::max(outMaxA, mxA);
+    }
+}
+
+template <class T>
+inline int repairMultiPatchMicroFolds(gsMultiPatch<T>& m,
+                                      bool checkSingleSign21 = false,
+                                      std::vector<size_t>* badDetOut = nullptr,
+                                      bool* hasSignFlipOut = nullptr)
+{
+    if (badDetOut) badDetOut->clear();
+    if (hasSignFlipOut) *hasSignFlipOut = false;
+    int remNeg = 0;
+    for (size_t p = 0; p < m.nPatches(); ++p) {
+        T d0 = evalPatchMinDetDense(m.patch(p), 49);
+        if (d0 <= T(1e-8)) {
+            if (auto* tb = dynamic_cast<gsTensorBSpline<2, T>*>(&m.patch(p))) {
+                gsTensorBSpline<2, T> bk(*tb);
+                quickHarmonicPatchRepair(*tb, T(1e-7));
+                T d1 = evalPatchMinDetDense(*tb, 49);
+                if (d1 < d0) { *tb = bk; d1 = d0; }
+                d0 = d1;
+            }
+        }
+        if (badDetOut) {
+            const bool singleSign = isPatchDetSingleSign(m.patch(p), 21, T(1e-7));
+            if (d0 <= T(1e-8) || (checkSingleSign21 && !singleSign)) ++remNeg;
+            if (!singleSign || d0 <= T(1e-8)) {
+                badDetOut->push_back(p);
+                if (!singleSign && hasSignFlipOut) *hasSignFlipOut = true;
+            }
+        } else if (checkSingleSign21) {
+            if (d0 <= T(1e-8) || !isPatchDetSingleSign(m.patch(p), 21, T(1e-7))) ++remNeg;
+        } else {
+            if (d0 <= T(1e-8)) ++remNeg;
+        }
+    }
+    return remNeg;
+}
 
 } // namespace internal_splitter
 } // namespace gismo

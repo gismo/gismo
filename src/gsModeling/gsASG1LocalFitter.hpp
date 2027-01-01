@@ -9,7 +9,6 @@
 #include <gsAssembler/gsGaussRule.h>
 #include <gsMatrix/gsSparseSolver.h>
 #include <iostream>
-#include <iomanip>
 #include <vector>
 #include <map>
 #include <algorithm>
@@ -208,20 +207,15 @@ gsASG1LocalFitter<T>::orderVertexPatches(const std::vector<patchCorner>& cornerL
 
     for (int step = 1; step < val; ++step) {
         int next = -1;
-        int nextSideUsed = -1;
         if (lastSideUsed == 0) {
             next = nodes[curr].neighbor1;
-            nextSideUsed = 1;
         } else if (lastSideUsed == 1) {
             next = nodes[curr].neighbor0;
-            nextSideUsed = 0;
         } else {
             if (nodes[curr].neighbor0 != -1 && !visited[nodes[curr].neighbor0]) {
                 next = nodes[curr].neighbor0;
-                nextSideUsed = 0;
             } else if (nodes[curr].neighbor1 != -1 && !visited[nodes[curr].neighbor1]) {
                 next = nodes[curr].neighbor1;
-                nextSideUsed = 1;
             }
         }
 
@@ -248,8 +242,6 @@ gsASG1LocalFitter<T>::orderVertexPatches(const std::vector<patchCorner>& cornerL
     for (int i = 0; i < val; ++i) {
         int idx = chain[i];
         ordered[i].pc = nodes[idx].pc;
-        std::vector<patchSide> sides;
-        nodes[idx].pc.getContainingSides(2, sides);
 
         if (i == 0 && is_boundary_vertex) {
             if (nodes[idx].neighbor0 == -1) {
@@ -456,7 +448,6 @@ void gsASG1LocalFitter<T>::step0_computeGluingFunctions()
         origB1_2[m] = m_gluing[m].b1_2;
     }
 
-    const bool asg1Dbg = (std::getenv("GISMO_ASG1_DEBUG") != nullptr);
     const T pi = T(3.14159265358979323846);
     struct IncEdgeCompat {
         int m;
@@ -701,9 +692,6 @@ void gsASG1LocalFitter<T>::step0_computeGluingFunctions()
                 if (resAfter > resBefore + T(1e-12)) {
                     for (int j = 0; j < val; ++j)
                         m_gluing[edges[j].m] = edgeBackup[j];
-                } else if (asg1Dbg && gsPass == 0) {
-                    std::cerr << "[ASG1] vId=" << vId << " val=" << val
-                              << " ||R_V||: " << resBefore << " -> " << resAfter << "\n";
                 }
             } else if (resAfter > T(1e-4)) {
                 // Restore all incident edges untouched, then apply a gently bent tangent star at V
@@ -777,13 +765,6 @@ void gsASG1LocalFitter<T>::step0_computeGluingFunctions()
                     }
                 }
                 isEvenOrthoInt[vId] = false;
-                if (asg1Dbg) {
-                    std::cerr << "[ASG1] vId=" << vId << " fallback bent-star unlock (deg="
-                              << chosenDeg << ", safe ||R_V||=" << resAfter << ")\n";
-                }
-            } else if (asg1Dbg) {
-                std::cerr << "[ASG1] vId=" << vId << " val=" << val
-                          << " final ||R_V||: " << resBefore << " -> " << resAfter << "\n";
             }
         }
     }
@@ -1403,7 +1384,7 @@ void gsASG1LocalFitter<T>::step2_solveInterfaceProblems()
 
         gsEigen::FullPivLU<gsMatrix<T>> lu(KKT);
         if (!lu.isInvertible()) {
-            std::cerr << "gsASG1LocalFitter: Warning: Interface " << m << " KKT not invertible!\n";
+            gsWarn << "gsASG1LocalFitter: Interface " << m << " KKT not invertible!\n";
             continue;
         }
         gsVector<T> sol_x = lu.solve(rhs_kkt_x);
@@ -1738,10 +1719,6 @@ void gsASG1LocalFitter<T>::fitLocal()
         typename gsGeometry<T>::uPtr patchGeom(new gsTensorBSpline<2, T>(tBasis, m_patchCP[pId]));
         m_result.addPatch(give(patchGeom));
     }
-    for (size_t b = 0; b < m_target.boundaries().size(); ++b)
-        m_result.addBoundary(m_target.boundaries()[b]);
-    for (auto it = m_target.iBegin(); it != m_target.iEnd(); ++it)
-        m_result.addInterface(*it);
 
     m_result.computeTopology();
 }
@@ -2139,16 +2116,10 @@ void gsASG1LocalFitter<T>::fitGlobal()
             cp(a, 0) = sol_x(p_idx * nCP + a);
             cp(a, 1) = sol_y(p_idx * nCP + a);
         }
-        m_patchCP[p_idx] = cp;
         gsTensorBSplineBasis<2, T> tBasis(m_kv, m_kv);
         typename gsGeometry<T>::uPtr patchGeom(new gsTensorBSpline<2, T>(tBasis, cp));
         m_result.addPatch(give(patchGeom));
     }
-
-    for (size_t b = 0; b < m_target.boundaries().size(); ++b)
-        m_result.addBoundary(m_target.boundaries()[b]);
-    for (auto it = m_target.iBegin(); it != m_target.iEnd(); ++it)
-        m_result.addInterface(*it);
 
     m_result.computeTopology();
 }
@@ -2227,57 +2198,54 @@ template <class T>
 bool gsASG1LocalFitter<T>::unifyPatchOrientations(gsMultiPatch<T>& mp)
 {
     int flippedCount = 0;
-    for (size_t p = 0; p < mp.nPatches(); ++p) {
-        auto& geom = mp.patch(p);
-        // Compute mean Jacobian determinant
-        T sumDet = 0;
-        int count = 0;
+    gsMatrix<T> uGrid9(2, 9), jac9;
+    {
+        int col = 0;
         for (int i = 0; i <= 2; ++i) {
             for (int j = 0; j <= 2; ++j) {
-                gsVector<T> u(2);
-                u << i * T(0.5), j * T(0.5);
-                gsMatrix<T> jac;
-                geom.jacobian_into(u, jac);
-                T detJ = jac(0, 0) * jac(1, 1) - jac(0, 1) * jac(1, 0);
-                sumDet += detJ;
-                count++;
+                uGrid9(0, col) = i * T(0.5);
+                uGrid9(1, col) = j * T(0.5);
+                ++col;
             }
         }
-        T meanDet = sumDet / count;
-        if (meanDet < T(0)) {
-            // Flip u-direction of patch
+    }
+    for (size_t p = 0; p < mp.nPatches(); ++p) {
+        auto& geom = mp.patch(p);
+        geom.jacobian_into(uGrid9, jac9);
+        T sumDet = T(0);
+        for (int k = 0; k < 9; ++k) {
+            const int c0 = 2 * k;
+            sumDet += jac9(0, c0) * jac9(1, c0 + 1) - jac9(0, c0 + 1) * jac9(1, c0);
+        }
+        if (sumDet < T(0)) {
+            // Flip u-direction of patch in-place
             auto* bsp = dynamic_cast<gsTensorBSpline<2, T>*>(&geom);
             if (bsp) {
-                int nu = bsp->basis().size(0);
-                int nv = bsp->basis().size(1);
-                gsMatrix<T> coefs = bsp->coefs();
-                gsMatrix<T> new_coefs = coefs;
-                for (int i = 0; i < nu; ++i) {
-                    for (int j = 0; j < nv; ++j) {
-                        new_coefs.row(j * nu + (nu - 1 - i)) = coefs.row(j * nu + i);
-                    }
+                const int nu = bsp->basis().size(0);
+                const int nv = bsp->basis().size(1);
+                gsMatrix<T>& coefs = bsp->coefs();
+                for (int j = 0; j < nv; ++j) {
+                    const int rowBase = j * nu;
+                    for (int i = 0; i < nu / 2; ++i)
+                        coefs.row(rowBase + i).swap(coefs.row(rowBase + (nu - 1 - i)));
                 }
-                bsp->setCoefs(new_coefs);
                 flippedCount++;
             } else {
                 auto* nurbs = dynamic_cast<gsTensorNurbs<2, T>*>(&geom);
                 if (nurbs) {
-                    int nu = nurbs->basis().size(0);
-                    int nv = nurbs->basis().size(1);
-                    gsMatrix<T> coefs = nurbs->coefs();
-                    gsMatrix<T> weights = nurbs->weights();
-                    gsMatrix<T> new_coefs = coefs;
-                    gsMatrix<T> new_weights = weights;
-                    for (int i = 0; i < nu; ++i) {
-                        for (int j = 0; j < nv; ++j) {
-                            int old_idx = j * nu + i;
-                            int new_idx = j * nu + (nu - 1 - i);
-                            new_coefs.row(new_idx) = coefs.row(old_idx);
-                            new_weights(new_idx, 0) = weights(old_idx, 0);
+                    const int nu = nurbs->basis().size(0);
+                    const int nv = nurbs->basis().size(1);
+                    gsMatrix<T>& coefs = nurbs->coefs();
+                    gsMatrix<T>& weights = nurbs->weights();
+                    for (int j = 0; j < nv; ++j) {
+                        const int rowBase = j * nu;
+                        for (int i = 0; i < nu / 2; ++i) {
+                            const int a = rowBase + i;
+                            const int b = rowBase + (nu - 1 - i);
+                            coefs.row(a).swap(coefs.row(b));
+                            std::swap(weights(a, 0), weights(b, 0));
                         }
                     }
-                    nurbs->setCoefs(new_coefs);
-                    nurbs->weights() = new_weights;
                     flippedCount++;
                 }
             }

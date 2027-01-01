@@ -16,7 +16,6 @@
 #include <map>
 #include <set>
 #include <limits>
-#include <iostream>
 
 namespace gismo {
 namespace internal_splitter {
@@ -70,26 +69,37 @@ inline bool isPointStrictlyInsideDomain(const gsPoint2D<T>& p,
     if (loopPolys.empty()) return false;
     if (!pointInPolyStrict(p, loopPolys[0], tol)) return false;
     for (size_t h = 1; h < loopPolys.size(); ++h) {
-        // Point must not be inside or on hole boundary
+        // Point must not be inside or on hole boundary (single-pass AABB-pruned check)
         const auto& hp = loopPolys[h];
-        int n = static_cast<int>(hp.size());
-        T tol2 = tol * tol;
-        for (int i = 0; i < n; ++i) {
-            const auto& a = hp[i];
-            const auto& b = hp[(i + 1) % n];
-            T dx = b.x - a.x, dy = b.y - a.y;
-            T L2 = dx * dx + dy * dy;
-            if (L2 > T(1e-20)) {
-                T t = std::max(T(0), std::min(T(1), ((p.x - a.x) * dx + (p.y - a.y) * dy) / L2));
-                T qx = a.x + t * dx - p.x;
-                T qy = a.y + t * dy - p.y;
-                if (qx * qx + qy * qy <= tol2) return false;
-            }
+        const int n = static_cast<int>(hp.size());
+        if (n < 3) continue;
+        T xMin = hp[0].x, xMax = hp[0].x, yMin = hp[0].y, yMax = hp[0].y;
+        for (int i = 1; i < n; ++i) {
+            if (hp[i].x < xMin) xMin = hp[i].x;
+            if (hp[i].x > xMax) xMax = hp[i].x;
+            if (hp[i].y < yMin) yMin = hp[i].y;
+            if (hp[i].y > yMax) yMax = hp[i].y;
         }
+        if (p.x < xMin - tol || p.x > xMax + tol || p.y < yMin - tol || p.y > yMax + tol)
+            continue;
+        const T tol2 = tol * tol;
         bool inHole = false;
         for (int i = 0, j = n - 1; i < n; j = i++) {
-            if (((hp[i].y > p.y) != (hp[j].y > p.y)) &&
-                (p.x < (hp[j].x - hp[i].x) * (p.y - hp[i].y) / (hp[j].y - hp[i].y + T(1e-30)) + hp[i].x))
+            const auto& a = hp[i];
+            const auto& b = hp[j];
+            if (!(p.x < std::min(a.x, b.x) - tol || p.x > std::max(a.x, b.x) + tol ||
+                  p.y < std::min(a.y, b.y) - tol || p.y > std::max(a.y, b.y) + tol)) {
+                const T dx = b.x - a.x, dy = b.y - a.y;
+                const T L2 = dx * dx + dy * dy;
+                if (L2 > T(1e-20)) {
+                    const T t = std::max(T(0), std::min(T(1), ((p.x - a.x) * dx + (p.y - a.y) * dy) / L2));
+                    const T qx = a.x + t * dx - p.x;
+                    const T qy = a.y + t * dy - p.y;
+                    if (qx * qx + qy * qy <= tol2) return false;
+                }
+            }
+            if (((a.y > p.y) != (b.y > p.y)) &&
+                (p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y + T(1e-30)) + a.x))
                 inHole = !inHole;
         }
         if (inHole) return false;
@@ -1865,138 +1875,6 @@ inline bool evalMeshQuadUnion(
     T arRatio = (lenMax > T(1e-14)) ? (lenMin / lenMax) : T(1);
     scoreOut = effMinOut + T(2.25) * arRatio - T(0.15) * maxDev90 - (strictConv ? T(0) : T(12));
     return true;
-}
-
-// Co-optimize interior diagonals where a convex flip unlocks a substantially better adjacent quad union.
-template <class T>
-inline void flipForBetterQuadUnions(TriMeshData<T>& mesh, T minPairAng, T maxPairAng)
-{
-    const int nT = static_cast<int>(mesh.tris.size());
-    const int nE = static_cast<int>(mesh.edges.size());
-    if (nT < 2 || nE == 0) return;
-
-    for (int pass = 0; pass < 2; ++pass) {
-        struct EdgeAdj { int t0 = -1, k0 = -1, t1 = -1, k1 = -1; };
-        std::vector<EdgeAdj> eAdj(nE);
-        std::vector<int> vertDeg(mesh.pts.size(), 0);
-        for (int ti = 0; ti < nT; ++ti) {
-            const auto& tr = mesh.tris[ti];
-            for (int k = 0; k < 3; ++k) {
-                ++vertDeg[tr.v[k]];
-                int eid = tr.e[k];
-                if (eAdj[eid].t0 < 0) { eAdj[eid].t0 = ti; eAdj[eid].k0 = k; }
-                else if (eAdj[eid].t1 < 0) { eAdj[eid].t1 = ti; eAdj[eid].k1 = k; }
-            }
-        }
-
-        auto edgePairEff = [&](int eIdx, int tA, int kA, int tB, int kB) -> T {
-            const auto& A = mesh.tris[tA];
-            const auto& B = mesh.tris[tB];
-            int a = A.v[kA], b = A.v[(kA + 1) % 3], c = A.v[(kA + 2) % 3];
-            int d = B.v[(kB + 2) % 3];
-            if (B.v[kB] != b || B.v[(kB + 1) % 3] != a) return T(0);
-            int qv[4] = {c, a, d, b};
-            int qe[4] = {A.e[(kA + 2) % 3], B.e[(kB + 1) % 3], B.e[(kB + 2) % 3], A.e[(kA + 1) % 3]};
-            T eff = 0, sc = 0;
-            return evalMeshQuadUnion(mesh, qv, qe, minPairAng, maxPairAng, eff, sc) ? eff : T(0);
-        };
-
-        std::vector<T> triBestEff(nT, T(0));
-        for (int eIdx = 0; eIdx < nE; ++eIdx) {
-            if (mesh.edges[eIdx].isBoundary) continue;
-            int tA = eAdj[eIdx].t0, tB = eAdj[eIdx].t1;
-            if (tA < 0 || tB < 0) continue;
-            T eff = edgePairEff(eIdx, tA, eAdj[eIdx].k0, tB, eAdj[eIdx].k1);
-            triBestEff[tA] = std::max(triBestEff[tA], eff);
-            triBestEff[tB] = std::max(triBestEff[tB], eff);
-        }
-
-        bool anyFlip = false;
-        for (int eIdx = 0; eIdx < nE; ++eIdx) {
-            if (mesh.edges[eIdx].isBoundary) continue;
-            int tA = eAdj[eIdx].t0, kA = eAdj[eIdx].k0;
-            int tB = eAdj[eIdx].t1, kB = eAdj[eIdx].k1;
-            if (tA < 0 || tB < 0) continue;
-            T curBest = std::max(triBestEff[tA], triBestEff[tB]);
-            if (curBest >= T(32)) continue;
-
-            const auto A = mesh.tris[tA], B = mesh.tris[tB];
-            int a = A.v[kA], b = A.v[(kA + 1) % 3], c = A.v[(kA + 2) % 3];
-            int d = B.v[(kB + 2) % 3];
-            if (B.v[kB] != b || B.v[(kB + 1) % 3] != a) continue;
-            if (vertDeg[a] <= minRequiredBoundaryTriValence(mesh, a) ||
-                vertDeg[b] <= minRequiredBoundaryTriValence(mesh, b))
-                continue;
-
-            gsPoint2D<T> qa[4] = {mesh.pts[c], mesh.pts[a], mesh.pts[d], mesh.pts[b]};
-            if (!isStrictlyConvexQuad(qa)) continue;
-            if (!isSegmentInsideDomain(mesh.pts[c], mesh.pts[d], mesh.loopPolys)) continue;
-
-            T mn0, mx0, mn1, mx1;
-            triMinMaxAnglesDeg(mesh.pts[c], mesh.pts[a], mesh.pts[d], mn0, mx0);
-            triMinMaxAnglesDeg(mesh.pts[c], mesh.pts[d], mesh.pts[b], mn1, mx1);
-            if (std::min(mn0, mn1) < T(10) || std::max(mx0, mx1) > T(158)) continue;
-
-            int e_bc = A.e[(kA + 1) % 3], e_ca = A.e[(kA + 2) % 3];
-            int e_ad = B.e[(kB + 1) % 3], e_db = B.e[(kB + 2) % 3];
-
-            bool bndSafe = true;
-            for (int chk : {e_ca, e_ad, e_db, e_bc}) {
-                const auto& er = mesh.edges[chk];
-                if (!er.isBoundary || !er.seg.bsp) continue;
-                T reqSign = (chk == e_ca || chk == e_ad) ? T(-1) : T(1);
-                for (T u : {T(0.25), T(0.5), T(0.75)}) {
-                    if (reqSign * cross2(mesh.pts[c], mesh.pts[d], evalCurvePoint(*er.seg.bsp, u)) <= T(1e-8)) {
-                        bndSafe = false; break;
-                    }
-                }
-                if (!bndSafe) break;
-            }
-            if (!bndSafe) continue;
-
-            // Temporarily apply flip and inspect union options around the 5 cavity edges
-            auto oldEdge = mesh.edges[eIdx];
-            auto oldTA = mesh.tris[tA], oldTB = mesh.tris[tB];
-            mesh.edges[eIdx] = {c, d, CurveSeg<T>(), CurveSeg<T>(), CurveSeg<T>(), gsPoint2D<T>(), false, false, -1};
-            mesh.tris[tA] = {{c, a, d}, {e_ca, e_ad, eIdx}};
-            mesh.tris[tB] = {{c, d, b}, {eIdx, e_db, e_bc}};
-
-            T newBest = T(0);
-            auto testEdgeSlot = [&](int eid, int triIdx, int slotIdx) {
-                if (mesh.edges[eid].isBoundary) return;
-                int ot = (eAdj[eid].t0 == triIdx) ? eAdj[eid].t1 : eAdj[eid].t0;
-                int ok = (eAdj[eid].t0 == triIdx) ? eAdj[eid].k1 : eAdj[eid].k0;
-                if (ot < 0) {
-                    if (eid == eIdx) newBest = std::max(newBest, edgePairEff(eIdx, tA, 2, tB, 0));
-                    return;
-                }
-                newBest = std::max(newBest, edgePairEff(eid, triIdx, slotIdx, ot, ok));
-            };
-            testEdgeSlot(eIdx, tA, 2);
-            testEdgeSlot(e_ca, tA, 0);
-            testEdgeSlot(e_ad, tA, 1);
-            testEdgeSlot(e_db, tB, 1);
-            testEdgeSlot(e_bc, tB, 2);
-
-            bool accept = (curBest <= T(1e-6) && newBest >= T(16)) || (newBest > curBest + T(6));
-            if (accept) {
-                eAdj[eIdx] = {tA, 2, tB, 0};
-                if (eAdj[e_ca].t0 == tA) eAdj[e_ca].k0 = 0; else eAdj[e_ca].k1 = 0;
-                if (eAdj[e_ad].t0 == tB) { eAdj[e_ad].t0 = tA; eAdj[e_ad].k0 = 1; } else { eAdj[e_ad].t1 = tA; eAdj[e_ad].k1 = 1; }
-                if (eAdj[e_db].t0 == tB) eAdj[e_db].k0 = 1; else eAdj[e_db].k1 = 1;
-                if (eAdj[e_bc].t0 == tA) { eAdj[e_bc].t0 = tB; eAdj[e_bc].k0 = 2; } else { eAdj[e_bc].t1 = tB; eAdj[e_bc].k1 = 2; }
-                --vertDeg[a]; --vertDeg[b]; ++vertDeg[c]; ++vertDeg[d];
-                triBestEff[tA] = std::max(triBestEff[tA], newBest);
-                triBestEff[tB] = std::max(triBestEff[tB], newBest);
-                anyFlip = true;
-            } else {
-                mesh.edges[eIdx] = oldEdge;
-                mesh.tris[tA] = oldTA;
-                mesh.tris[tB] = oldTB;
-            }
-        }
-        if (!anyFlip) break;
-    }
 }
 
 // Construct a clamped cubic Bezier interior CurveSeg elevated to `degree`.
