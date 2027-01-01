@@ -94,6 +94,9 @@ gsOptionList gsPatchSplitter<T>::defaultOptions()
     opt.addReal("LayoutScoreJacW", "Layout score Jacobian-ratio weight", 1.0);
     opt.addSwitch("DiagonalCollapse", "Run interior valence-3 pair diagonal collapse in simplifyLayoutByPolychordCollapse()", true);
     opt.addSwitch("SeparatrixRemoval", "Run smooth wall-to-wall separatrix removal in simplifyLayoutByPolychordCollapse()", true);
+    opt.addSwitch("EdgeRotate", "Run local 2->2 quad edge rotation in simplifyLayoutByPolychordCollapse()", true);
+    opt.addSwitch("VertexTrimCollapse", "Run boundary-aware vertex-trim diagonal collapse in simplifyLayoutByPolychordCollapse()", true);
+    opt.addSwitch("ORingCavityReblock", "Run generalized local O-ring cavity re-blocking in simplifyLayoutByPolychordCollapse()", true);
     opt.addInt("CollapseCheckPerOp", "Max diagonal/separatrix candidates evaluated per round", 8);
     opt.addInt("CandidatePoolSize", "Number of top pool alternatives evaluated with collapse (0 disables)", 4);
     opt.addReal("CandidatePoolCollapseSeconds", "Per-alternative collapse wall-time budget (s)", 40.0);
@@ -3019,6 +3022,27 @@ bool gsPatchSplitter<T>::computeSplitting()
                 std::string vErr;
                 if (ok && !validateMultiPatch(m_domain, altMp, T(1e-4), &vErr, effMinAng, effMaxAng))
                     ok = false;
+                if (ok && m_degree >= 3) {
+                    gsASG1LocalFitter<T> chkFit(altMp, 3, 1, 2);
+                    chkFit.setMode(gsASG1LocalFitter<T>::FittingMode::Global);
+                    chkFit.fit();
+                    if (!chkFit.checkASG1(T(1e-4))) {
+                        ok = false;
+                    } else {
+                        gsMultiPatch<T> fitRes = chkFit.result();
+                        T fMinDet = std::numeric_limits<T>::max();
+                        for (size_t p = 0; p < fitRes.nPatches(); ++p)
+                            fMinDet = std::min(fMinDet, internal_splitter::evalPatchMinDetDense(fitRes.patch(p), 25));
+                        if (fMinDet <= T(1e-8)) {
+                            internal_splitter::untangleASG1FreeInteriorCoefs(fitRes, T(1e-6));
+                            fMinDet = std::numeric_limits<T>::max();
+                            for (size_t p = 0; p < fitRes.nPatches(); ++p)
+                                fMinDet = std::min(fMinDet, internal_splitter::evalPatchMinDetDense(fitRes.patch(p), 25));
+                        }
+                        if (fMinDet <= T(1e-8))
+                            ok = false;
+                    }
+                }
 
                 if (ok) {
                     bestS = altS;
@@ -3351,7 +3375,8 @@ bool gsPatchSplitter<T>::optimizeCoupledInterfacesAndInteriors(
     gsMultiPatch<T>& mp,
     T minDetThreshold,
     int maxIters,
-    bool slideBoundarySplits) const
+    bool slideBoundarySplits,
+    bool fullBoundaryPolish) const
 {
     using namespace internal_splitter;
     const int nP = static_cast<int>(mp.nPatches());
@@ -3730,8 +3755,8 @@ bool gsPatchSplitter<T>::optimizeCoupledInterfacesAndInteriors(
     scatterToPatches(bestX);
 
     // Phase 1B: Exact CAD Boundary Split-Parameter Sliding (1D u_b along smooth CAD curves)
-    // Slides smooth 2-patch boundary split points along the exact joined CAD B-spline via splitAt,
-    // prioritized worst-corner-skew-first across the entire mesh (unblocked beyond 16 vertices!).
+    // Slides smooth 2-patch (and 3/4-patch) boundary split points along the exact joined CAD B-spline via splitAt,
+    // optimizing composite Winslow + layout + smooth-wall orthogonality objective, then re-polishes interiors.
     if (slideBoundarySplits && m_hasDomain && m_domain.numLoops() > 0 && bestValid) {
         const T minAngTol = std::min(static_cast<T>(m_options.getReal("MinCornerAngleDeg")), T(0.85) * getDomainMinCornerAngleDeg());
         const T maxAngTol = std::max(static_cast<T>(m_options.getReal("MaxCornerAngleDeg")), T(164.2));
@@ -3740,6 +3765,31 @@ bool gsPatchSplitter<T>::optimizeCoupledInterfacesAndInteriors(
             auto* bsp = dynamic_cast<gsBSpline<T>*>(b.get());
             return bsp ? CurveSeg<T>(*bsp) : CurveSeg<T>();
         };
+        auto evalSlidePatchObj = [&](const gsTensorBSpline<2, T>& tb, const gsPoint2D<T>& vPt, bool isSmoothAtV) -> T {
+            T mn = 0, mx = 0, ma = 0, en = 0;
+            evalPatchJacobianAndWinslow(tb, 15, mn, mx, ma, en);
+            T pen = evalSinglePatchLayoutPenalty(tb);
+            T orthPen = T(0);
+            if (isSmoothAtV) {
+                T angs[4], mnA = 90, mxA = 90; bool dg = false;
+                evalPatchCornerAnglesDeg(tb, angs, mnA, mxA, dg);
+                const T uvC[4][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+                gsMatrix<T> rng = tb.parameterRange();
+                gsMatrix<T> par(2, 1), val;
+                for (int k = 0; k < 4; ++k) {
+                    par(0, 0) = rng(0, 0) + uvC[k][0] * (rng(0, 1) - rng(0, 0));
+                    par(1, 0) = rng(1, 0) + uvC[k][1] * (rng(1, 1) - rng(1, 0));
+                    tb.eval_into(par, val);
+                    if (std::hypot(val(0, 0) - vPt.x, val(1, 0) - vPt.y) < T(1e-3)) {
+                        T th = angs[k];
+                        if (th < T(55)) { T d = (T(55) - th) / T(25); orthPen += T(3.0) * d * d; }
+                        if (th > T(125)) { T d = (th - T(125)) / T(25); orthPen += T(3.0) * d * d; }
+                    }
+                }
+            }
+            return T(0.25) * en + pen + orthPen;
+        };
+        bool anySlidGlobal = false;
         for (int sweep = 0; sweep < 2; ++sweep) {
             mp.computeTopology(T(1e-4), false, false);
             bool anySlid = false;
@@ -3819,14 +3869,19 @@ bool gsPatchSplitter<T>::optimizeCoupledInterfacesAndInteriors(
                     if (!joinedPtr) continue;
                     CurveSeg<T> joinedArc(*joinedPtr);
                     T u0 = joinedArc.closestParam(V);
-                    if (u0 < T(0.15) || u0 > T(0.85)) continue;
+                    if (u0 < T(0.002) || u0 > T(0.998)) continue;
                     ++triedVerts;
 
-                    // Measure current combined Winslow energy on p1 + p2
-                    T mn1 = 0, mx1 = 0, ma1 = 0, en1 = 0, mn2 = 0, mx2 = 0, ma2 = 0, en2 = 0;
-                    evalPatchJacobianAndWinslow(*tb1, 21, mn1, mx1, ma1, en1);
-                    evalPatchJacobianAndWinslow(*tb2, 21, mn2, mx2, ma2, en2);
-                    T baseEn = en1 + en2;
+                    // Measure current composite objective and local angle bounds on p1 + p2
+                    T baseObj = evalSlidePatchObj(*tb1, V, true) + evalSlidePatchObj(*tb2, V, true);
+                    T angB1[4], curMin1 = 90, curMax1 = 90, angB2[4], curMin2 = 90, curMax2 = 90;
+                    bool dgB1 = false, dgB2 = false;
+                    evalPatchCornerAnglesDeg(*tb1, angB1, curMin1, curMax1, dgB1);
+                    evalPatchCornerAnglesDeg(*tb2, angB2, curMin2, curMax2, dgB2);
+                    const T curPairMin = std::min(curMin1, curMin2);
+                    const T curPairMax = std::max(curMax1, curMax2);
+                    const T pairMinFloor = (curPairMin >= minAngTol) ? minAngTol : curPairMin;
+                    const T pairMaxCeil  = (curPairMax <= maxAngTol) ? maxAngTol : curPairMax;
 
                     // Extract the remaining 3 untouched sides of p1 and p2
                     auto getOrientPatch = [&](const gsTensorBSpline<2, T>& tb, int ifcSide, int bndSide,
@@ -3843,15 +3898,23 @@ bool gsPatchSplitter<T>::optimizeCoupledInterfacesAndInteriors(
                     gsPoint2D<T> W = (segIfc.p0().dist(V) < segIfc.p1().dist(V)) ? segIfc.p1() : segIfc.p0();
                     CurveSeg<T> ifcWtoV = (segIfc.p0().dist(W) < segIfc.p1().dist(W)) ? segIfc : segIfc.reversed();
 
-                    T bestSlideEn = baseEn;
+                    std::vector<T> uTries;
+                    for (T du : {T(-0.16), T(-0.08), T(-0.04), T(0.04), T(0.08), T(0.16)})
+                        uTries.push_back(std::max(T(0.06), std::min(T(0.94), u0 + du)));
+                    if (u0 < T(0.15)) {
+                        uTries.push_back(T(0.18)); uTries.push_back(T(0.28)); uTries.push_back(T(0.38));
+                    } else if (u0 > T(0.85)) {
+                        uTries.push_back(T(0.82)); uTries.push_back(T(0.72)); uTries.push_back(T(0.62));
+                    }
+
+                    T bestSlideObj = baseObj;
                     std::unique_ptr<gsTensorBSpline<2, T>> bestP1, bestP2;
-                    for (T du : {T(-0.16), T(-0.08), T(0.08), T(0.16)}) {
-                        T uTry = std::max(T(0.12), std::min(T(0.88), u0 + du));
-                        if (std::abs(uTry - u0) < T(0.02)) continue;
+                    for (T uTry : uTries) {
+                        if (std::abs(uTry - u0) < T(0.015)) continue;
                         auto spArc = joinedArc.splitAtParam(uTry);
                         T minSegLen = std::min(spArc.first.p0().dist(spArc.first.p1()),
                                                spArc.second.p0().dist(spArc.second.p1()));
-                        if (minSegLen < T(0.015) * bboxDiag) continue;
+                        if (minSegLen < T(0.010) * bboxDiag) continue;
                         spArc.first  = smoothMergedCADCurveSeg(spArc.first,  m_degree, T(5e-6));
                         spArc.second = smoothMergedCADCurveSeg(spArc.second, m_degree, T(5e-6));
                         gsPoint2D<T> Vnew = spArc.first.p1();
@@ -3871,7 +3934,6 @@ bool gsPatchSplitter<T>::optimizeCoupledInterfacesAndInteriors(
                         // Rebuild p1 and p2 as conforming Coons patches from their 4 exact sides
                         auto buildRebuiltPatch = [&](const CurveSeg<T>& bSide, const CurveSeg<T>& oppIfc,
                                                      const CurveSeg<T>& oppBnd, const CurveSeg<T>& ifcSeg) -> std::unique_ptr<gsTensorBSpline<2, T>> {
-                            // Chain 4 segments around the patch loop starting from bSide
                             CurveSeg<T> c0 = bSide;
                             gsPoint2D<T> cur = c0.p1();
                             auto pickNext = [&](const CurveSeg<T>& a, const CurveSeg<T>& b, const CurveSeg<T>& c,
@@ -3892,7 +3954,6 @@ bool gsPatchSplitter<T>::optimizeCoupledInterfacesAndInteriors(
                                 !pickNext(ifcSeg, oppBnd, oppIfc, uA, uB, uC, c3) ||
                                 cur.dist(c0.p0()) > T(1e-3))
                                 return nullptr;
-                            // Ensure CCW orientation
                             gsPoint2D<T> cc[4] = {c0.p0(), c1.p0(), c2.p0(), c3.p0()};
                             T ar2 = cross2(cc[0], cc[1], cc[2]) + cross2(cc[0], cc[2], cc[3]);
                             gsTensorBSpline<2, T>* raw = (ar2 >= T(0))
@@ -3924,19 +3985,17 @@ bool gsPatchSplitter<T>::optimizeCoupledInterfacesAndInteriors(
 
                         T angs[4], mnA1 = 0, mxA1 = 180, mnA2 = 0, mxA2 = 180; bool deg1 = false, deg2 = false;
                         evalPatchCornerAnglesDeg(*np1, angs, mnA1, mxA1, deg1);
-                        if (deg1 || mnA1 < minAngTol || mxA1 > maxAngTol) continue;
+                        if (deg1 || mnA1 < pairMinFloor || mxA1 > pairMaxCeil) continue;
 
                         auto np2 = buildRebuiltPatch(spArc.second, p2OppIfc, p2OppBnd, newIfc);
                         if (!np2) continue;
 
                         evalPatchCornerAnglesDeg(*np2, angs, mnA2, mxA2, deg2);
-                        if (deg2 || mnA2 < minAngTol || mxA2 > maxAngTol) continue;
+                        if (deg2 || mnA2 < pairMinFloor || mxA2 > pairMaxCeil) continue;
 
-                        T tmn1, tmx1, tma1, ten1, tmn2, tmx2, tma2, ten2;
-                        evalPatchJacobianAndWinslow(*np1, 21, tmn1, tmx1, tma1, ten1);
-                        evalPatchJacobianAndWinslow(*np2, 21, tmn2, tmx2, tma2, ten2);
-                        if (ten1 + ten2 < bestSlideEn * T(0.97)) {
-                            bestSlideEn = ten1 + ten2;
+                        T newObj = evalSlidePatchObj(*np1, Vnew, true) + evalSlidePatchObj(*np2, Vnew, true);
+                        if (newObj < bestSlideObj * T(0.985)) {
+                            bestSlideObj = newObj;
                             bestP1 = std::move(np1);
                             bestP2 = std::move(np2);
                         }
@@ -3945,13 +4004,171 @@ bool gsPatchSplitter<T>::optimizeCoupledInterfacesAndInteriors(
                         *tb1 = *bestP1;
                         *tb2 = *bestP2;
                         anySlid = true;
+                        anySlidGlobal = true;
                         break;
                     }
                 }
             }
             if (!anySlid) break;
         }
+
+        // Extend sliding to smooth Bv3 / Bv4 boundary vertices (up to 12 highest-skew vertices, nP <= 80)
+        if (fullBoundaryPolish && nP <= 80) {
+            PcTopo<T> sTopo;
+            if (pcBuildTopo(mp, sTopo)) {
+                const int nVs = static_cast<int>(sTopo.verts.size());
+                std::vector<std::pair<T, int>> bvCands;
+                for (int v = 0; v < nVs; ++v) {
+                    if (!sTopo.vIsBnd[v]) continue;
+                    int val = static_cast<int>(sTopo.vPatches[v].size());
+                    if (val != 3 && val != 4) continue;
+                    if (sTopo.vAngSum[v] < T(164.0) || sTopo.vAngSum[v] > T(196.0)) continue;
+                    T maxSk = T(0);
+                    for (int q : sTopo.vPatches[v]) {
+                        T qa[4], qmn = 90, qmx = 90; bool qdg = false;
+                        evalPatchCornerAnglesDeg(mp.patch(q), qa, qmn, qmx, qdg);
+                        maxSk = std::max(maxSk, std::max(T(90) - qmn, qmx - T(90)));
+                    }
+                    if (maxSk >= T(10.0)) bvCands.emplace_back(maxSk, v);
+                }
+                std::sort(bvCands.begin(), bvCands.end(),
+                          [](const std::pair<T, int>& a, const std::pair<T, int>& b) { return a.first > b.first; });
+                const int maxBv = std::min<int>(12, static_cast<int>(bvCands.size()));
+                for (int bi = 0; bi < maxBv; ++bi) {
+                    int v = bvCands[bi].second;
+                    const gsPoint2D<T> V = sTopo.verts[v];
+                    // Find the 2 boundary sides incident to v
+                    std::vector<std::tuple<int, int, CurveSeg<T>>> bInc;
+                    for (int q : sTopo.vPatches[v]) {
+                        for (int k = 0; k < 4; ++k) {
+                            if (!sTopo.isBndSide[q][k]) continue;
+                            if (sTopo.pVs[q][k] == v || sTopo.pVs[q][(k + 1) % 4] == v)
+                                bInc.emplace_back(q, k, sTopo.sides[q][k]);
+                        }
+                    }
+                    if (bInc.size() != 2) continue;
+                    int qB1 = std::get<0>(bInc[0]), kB1 = std::get<1>(bInc[0]);
+                    int qB2 = std::get<0>(bInc[1]), kB2 = std::get<1>(bInc[1]);
+                    if (qB1 == qB2) continue;
+                    CurveSeg<T> sB1 = std::get<2>(bInc[0]), sB2 = std::get<2>(bInc[1]);
+                    CurveSeg<T> b1ToV = (sB1.p1().dist(V) < sB1.p0().dist(V)) ? sB1 : sB1.reversed();
+                    CurveSeg<T> b2FromV = (sB2.p0().dist(V) < sB2.p1().dist(V)) ? sB2 : sB2.reversed();
+                    gsPoint2D<T> tIn = evalCurveDeriv(*b1ToV.bsp, T(1));
+                    gsPoint2D<T> tOut = evalCurveDeriv(*b2FromV.bsp, T(0));
+                    T nIn = std::hypot(tIn.x, tIn.y), nOut = std::hypot(tOut.x, tOut.y);
+                    if (nIn <= T(1e-12) || nOut <= T(1e-12)) continue;
+                    if ((tIn.x * tOut.x + tIn.y * tOut.y) / (nIn * nOut) < T(0.96)) continue;
+
+                    auto joinedPtr = joinCurveSegsExact(std::vector<CurveSeg<T>>{b1ToV, b2FromV}, m_degree);
+                    if (!joinedPtr) continue;
+                    CurveSeg<T> joinedArc(*joinedPtr);
+                    T u0 = joinedArc.closestParam(V);
+                    if (u0 < T(0.002) || u0 > T(0.998)) continue;
+
+                    T baseObj = T(0), grpMin = T(180), grpMax = T(0);
+                    for (int q : sTopo.vPatches[v]) {
+                        auto* tbq = dynamic_cast<const gsTensorBSpline<2, T>*>(&mp.patch(q));
+                        if (!tbq) { baseObj = -T(1); break; }
+                        baseObj += evalSlidePatchObj(*tbq, V, true);
+                        T qa[4], qmn = 90, qmx = 90; bool qdg = false;
+                        evalPatchCornerAnglesDeg(*tbq, qa, qmn, qmx, qdg);
+                        grpMin = std::min(grpMin, qmn);
+                        grpMax = std::max(grpMax, qmx);
+                    }
+                    if (baseObj <= T(0)) continue;
+                    const T grpMinFloor = (grpMin >= minAngTol) ? minAngTol : grpMin;
+                    const T grpMaxCeil  = (grpMax <= maxAngTol) ? maxAngTol : grpMax;
+
+                    std::vector<T> uTries;
+                    for (T du : {T(-0.14), T(-0.07), T(0.07), T(0.14)})
+                        uTries.push_back(std::max(T(0.06), std::min(T(0.94), u0 + du)));
+                    if (u0 < T(0.15)) { uTries.push_back(T(0.20)); uTries.push_back(T(0.30)); }
+                    else if (u0 > T(0.85)) { uTries.push_back(T(0.80)); uTries.push_back(T(0.70)); }
+
+                    T bestObj = baseObj;
+                    std::vector<std::pair<int, std::unique_ptr<gsTensorBSpline<2, T>>>> bestPatches;
+                    for (T uTry : uTries) {
+                        if (std::abs(uTry - u0) < T(0.015)) continue;
+                        auto spArc = joinedArc.splitAtParam(uTry);
+                        T minSegLen = std::min(spArc.first.p0().dist(spArc.first.p1()),
+                                               spArc.second.p0().dist(spArc.second.p1()));
+                        if (minSegLen < T(0.010) * bboxDiag) continue;
+                        spArc.first  = smoothMergedCADCurveSeg(spArc.first,  m_degree, T(5e-6));
+                        spArc.second = smoothMergedCADCurveSeg(spArc.second, m_degree, T(5e-6));
+                        gsPoint2D<T> Vnew = spArc.first.p1();
+
+                        std::map<std::pair<int, int>, std::tuple<CurveSeg<T>, int, int>> rampCache;
+                        std::vector<std::pair<int, std::unique_ptr<gsTensorBSpline<2, T>>>> trialPatches;
+                        bool okAll = true;
+                        T trialObj = T(0);
+                        for (int q : sTopo.vPatches[v]) {
+                            std::array<CurveSeg<T>, 4> qRaw = sTopo.sides[q];
+                            for (int k = 0; k < 4 && okAll; ++k) {
+                                if (q == qB1 && k == kB1) { qRaw[k] = spArc.first; continue; }
+                                if (q == qB2 && k == kB2) { qRaw[k] = spArc.second; continue; }
+                                int u = sTopo.pVs[q][k], w = sTopo.pVs[q][(k + 1) % 4];
+                                if (u != v && w != v) continue;
+                                if (sTopo.isBndSide[q][k]) { okAll = false; break; }
+                                std::pair<int, int> eKey(std::min(u, w), std::max(u, w));
+                                auto itR = rampCache.find(eKey);
+                                if (itR != rampCache.end()) {
+                                    qRaw[k] = (std::get<1>(itR->second) == u) ? std::get<0>(itR->second) : std::get<0>(itR->second).reversed();
+                                } else {
+                                    CurveSeg<T> rp;
+                                    if (!pcRampEdgeEndpoint(sTopo.sides[q][k], V, Vnew, rp)) { okAll = false; break; }
+                                    rampCache[eKey] = std::make_tuple(rp, u, w);
+                                    qRaw[k] = rp;
+                                }
+                            }
+                            if (!okAll) break;
+                            std::array<CurveSeg<T>, 4> c4;
+                            if (!pcChain4ToCCW(qRaw, c4)) { okAll = false; break; }
+                            std::unique_ptr<gsTensorBSpline<2, T>> npq(
+                                makeCoonsFromCCWCycle(c4[0], c4[1], c4[2], c4[3], m_degree));
+                            if (!npq) { okAll = false; break; }
+                            T mdQ = evalPatchMinDetDense(*npq, 49);
+                            if (mdQ <= minDetThreshold) {
+                                quickHarmonicPatchRepair(*npq, std::max(minDetThreshold, T(1e-7)));
+                                mdQ = evalPatchMinDetDense(*npq, 49);
+                            }
+                            if (mdQ <= minDetThreshold && mdQ > -T(0.05)) {
+                                gsMultiPatch<T> tmpOne;
+                                tmpOne.addPatch(npq->clone());
+                                if (optimizeWinslowBarrier(tmpOne, std::max(minDetThreshold, T(1e-7)))) {
+                                    if (auto* fx = dynamic_cast<gsTensorBSpline<2, T>*>(&tmpOne.patch(0))) {
+                                        *npq = *fx;
+                                        mdQ = evalPatchMinDetDense(*npq, 49);
+                                    }
+                                }
+                            }
+                            if (mdQ <= minDetThreshold) { okAll = false; break; }
+                            T qa[4], qmn = 90, qmx = 90; bool qdg = false;
+                            evalPatchCornerAnglesDeg(*npq, qa, qmn, qmx, qdg);
+                            if (qdg || qmn < grpMinFloor || qmx > grpMaxCeil) { okAll = false; break; }
+                            trialObj += evalSlidePatchObj(*npq, Vnew, true);
+                            trialPatches.emplace_back(q, std::move(npq));
+                        }
+                        if (okAll && trialObj < bestObj * T(0.985)) {
+                            bestObj = trialObj;
+                            bestPatches = std::move(trialPatches);
+                        }
+                    }
+                    if (!bestPatches.empty()) {
+                        for (auto& qp : bestPatches) {
+                            if (auto* tbq = dynamic_cast<gsTensorBSpline<2, T>*>(&mp.patch(qp.first)))
+                                *tbq = *qp.second;
+                        }
+                        anySlidGlobal = true;
+                        // Refresh topology before next multi-valence vertex
+                        if (bi + 1 < maxBv && !pcBuildTopo(mp, sTopo)) break;
+                    }
+                }
+            }
+        }
         harmonizeMultiPatchKnots(mp);
+        if (fullBoundaryPolish && anySlidGlobal) {
+            optimizeCoupledInterfacesAndInteriors(mp, minDetThreshold, 6, false, false);
+        }
     }
 
     gsASG1LocalFitter<T>::unifyPatchOrientations(mp);
@@ -4675,8 +4892,11 @@ bool gsPatchSplitter<T>::simplifyLayoutByPolychordCollapse(gsMultiPatch<T>& mp)
     using namespace internal_splitter;
     if (!m_hasDomain || mp.nPatches() <= 2) return false;
 
-    const bool doDiag = m_options.getSwitch("DiagonalCollapse");
-    const bool doSep  = m_options.getSwitch("SeparatrixRemoval");
+    const bool doDiag  = m_options.getSwitch("DiagonalCollapse");
+    const bool doSep   = m_options.getSwitch("SeparatrixRemoval");
+    const bool doRot   = m_options.getSwitch("EdgeRotate");
+    const bool doVTrim = m_options.getSwitch("VertexTrimCollapse");
+    const bool doORing = m_options.getSwitch("ORingCavityReblock");
     const bool hasHoles = (m_domain.numHoles() > 0);
     const int checkPerOp = std::max(0, static_cast<int>(m_options.getInt("CollapseCheckPerOp")));
     const T wP     = static_cast<T>(m_options.getReal("LayoutScorePatchW"));
@@ -4709,6 +4929,8 @@ bool gsPatchSplitter<T>::simplifyLayoutByPolychordCollapse(gsMultiPatch<T>& mp)
     const double maxSec = static_cast<double>(m_options.getReal("PolychordCollapseMaxSeconds"));
     T curScore = evalLayoutScore(mp, wP, wAng, wThin, wGrade, wJac);
     int nAccepted = 0, nTrials = 0;
+    int rotRoundsUsed = 0;
+    const int maxRotRounds = 4;
     auto sortCandTuple = [](std::vector<std::tuple<T, int, int, gsMultiPatch<T>>>& vec) {
         std::sort(vec.begin(), vec.end(),
                   [](const std::tuple<T, int, int, gsMultiPatch<T>>& a,
@@ -4731,11 +4953,21 @@ bool gsPatchSplitter<T>::simplifyLayoutByPolychordCollapse(gsMultiPatch<T>& mp)
         const int oldDupPairs = countDupInterfacePairs(mp);
         T oldMinA = T(0), oldMaxA = T(180);
         evalAngleBounds(mp, oldMinA, oldMaxA);
-        const T minAFloor = std::min(oldMinA, T(25.0)) - T(1.0);
+        const T minAFloor = (oldMinA >= T(25.0)) ? T(25.0) : (oldMinA - T(1.0));
         const T maxACeil  = std::max(oldMaxA, T(150.0)) + T(1.5);
 
         PcTopo<T> topo;
         if (!pcBuildTopo(mp, topo)) break;
+        const int oldORings = countORingsFromTopo(topo);
+
+        std::vector<std::tuple<T, int, int, gsMultiPatch<T>>> oringCands;
+        if (doORing && oldORings > 0 && checkPerOp > 0) {
+            const int maxORing = std::max(checkPerOp, 10);
+            buildORingCavityReblockCandidatesFromTopo(
+                m_domain, mp, topo, m_degree, smoothJointTol, oringCands, maxORing, hasHoles);
+            sortCandTuple(oringCands);
+            if (static_cast<int>(oringCands.size()) > maxORing) oringCands.resize(maxORing);
+        }
 
         std::vector<std::tuple<T, int, int, gsMultiPatch<T>>> sheetCands;
         buildPolychordCollapseCandidatesFromTopo(mp, topo, m_degree, smoothJointTol, sheetCands, 24, hasHoles);
@@ -4756,104 +4988,136 @@ bool gsPatchSplitter<T>::simplifyLayoutByPolychordCollapse(gsMultiPatch<T>& mp)
             if (static_cast<int>(sepCands.size()) > checkPerOp) sepCands.resize(checkPerOp);
         }
 
+        std::vector<std::tuple<T, int, int, gsMultiPatch<T>>> vtrimCands;
+        if (doVTrim && checkPerOp > 0) {
+            const int maxVTrim = std::min(checkPerOp, 4);
+            buildVertexTrimCollapseCandidatesFromTopo(mp, topo, m_degree, smoothJointTol, vtrimCands, maxVTrim, hasHoles);
+            sortCandTuple(vtrimCands);
+            if (static_cast<int>(vtrimCands.size()) > maxVTrim) vtrimCands.resize(maxVTrim);
+        }
+
         std::vector<std::tuple<T, int, int, gsMultiPatch<T>>> cands;
-        cands.reserve(sheetCands.size() + diagCands.size() + sepCands.size());
+        cands.reserve(oringCands.size() + sheetCands.size() + diagCands.size() + sepCands.size() + vtrimCands.size());
+        for (auto& item : oringCands) cands.push_back(give(item));
         for (auto& item : sheetCands) cands.push_back(give(item));
         for (auto& item : diagCands)  cands.push_back(give(item));
         for (auto& item : sepCands)   cands.push_back(give(item));
-        if (cands.empty()) break;
+        for (auto& item : vtrimCands) cands.push_back(give(item));
 
-        const size_t nCheck = cands.size();
         bool hasBest = false;
         T bestScore = curScore - T(0.25);
         gsMultiPatch<T> bestMp;
 
-        for (size_t ci = 0; ci < nCheck && nTrials < maxTrials; ++ci) {
-            elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - tStart).count();
-            if (elapsed >= maxSec) break;
-            ++nTrials;
+        auto evalCandList = [&](std::vector<std::tuple<T, int, int, gsMultiPatch<T>>>& list) {
+            const size_t nCheck = list.size();
+            for (size_t ci = 0; ci < nCheck && nTrials < maxTrials; ++ci) {
+                elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - tStart).count();
+                if (elapsed >= maxSec) break;
+                ++nTrials;
 
-            gsMultiPatch<T> c = give(std::get<3>(cands[ci]));
+                const int candVar = std::get<2>(list[ci]);
+                const size_t maxAllowedBnd = (candVar == 43) ? (oldBnd + 2) : oldBnd;
+                gsMultiPatch<T> c = give(std::get<3>(list[ci]));
 
-            // Cheap topological rejections before expensive harmonization/relaxation/Winslow/coupled solves
-            if (2 * c.nInterfaces() + c.nBoundary() != 4 * c.nPatches() || c.nBoundary() > oldBnd)
-                continue;
-            if (hasHoles && c.nPatches() < 4 && c.nPatches() < oldP)
-                continue;
-            if (countDupInterfacePairs(c) > oldDupPairs)
-                continue;
-
-            harmonizeMultiPatchKnots(c);
-            int negPre = repairMicroFolds(c);
-            if (c.nPatches() >= 2)
-                relaxInteriorVertices(c, 8);
-            if (negPre > 0)
-                repairMicroFolds(c);
-            optimizeWinslowBarrier(c);
-            if (c.nPatches() >= 2 && c.nPatches() <= 140)
-                optimizeCoupledInterfacesAndInteriors(c, T(1e-7), 18, true);
-            relaxInteriorVertices(c, 4);
-            relaxBadCornerAngles(c, effMinAng, effMaxAng, 6);
-
-            std::vector<size_t> badDet;
-            bool hasSignFlip = false;
-            repairMicroFolds(c, &badDet, &hasSignFlip);
-            if (badDet.size() > 3 && hasSignFlip)
-                continue;
-
-            // Targeted knot-insertion + harmonic/Winslow rescue when 1..3 patches remain folded
-            if (!badDet.empty() && badDet.size() <= 3) {
-                for (size_t p : badDet) {
-                    if (auto* tb = dynamic_cast<gsTensorBSpline<2, T>*>(&c.patch(p))) {
-                        for (int d = 0; d < 2; ++d)
-                            if (tb->knots(d).unique().size() < 3)
-                                tb->insertKnot(T(0.5), d, 1);
-                        quickHarmonicPatchRepair(*tb, T(1e-7));
-                        polishSinglePatchWinslow(*tb, T(1e-6));
-                    }
-                }
-                harmonizeMultiPatchKnots(c);
-                if (c.nPatches() >= 2 && c.nPatches() <= 140)
-                    optimizeCoupledInterfacesAndInteriors(c, T(1e-7), 12, true);
-                repairMicroFolds(c, &badDet, &hasSignFlip);
-            }
-
-            bool flipped = gsASG1LocalFitter<T>::unifyPatchOrientations(c);
-            c.computeTopology(T(1e-4), false, false);
-
-            if (2 * c.nInterfaces() + c.nBoundary() != 4 * c.nPatches() || c.nBoundary() > oldBnd)
-                continue;
-            if (hasHoles && c.nPatches() < 4 && c.nPatches() < oldP)
-                continue;
-            if (countDupInterfacePairs(c) > oldDupPairs)
-                continue;
-            if (flipped || !badDet.empty()) {
-                bool posOk = true;
-                for (size_t p = 0; p < c.nPatches(); ++p) {
-                    if (!isPatchDetSingleSign(c.patch(p), 21, T(1e-7)) ||
-                        evalPatchMinDetDense(c.patch(p), 49) <= T(1e-8)) {
-                        posOk = false;
-                        break;
-                    }
-                }
-                if (!posOk)
+                // Cheap topological rejections before expensive harmonization/relaxation/Winslow/coupled solves
+                if (2 * c.nInterfaces() + c.nBoundary() != 4 * c.nPatches() || c.nBoundary() > maxAllowedBnd)
                     continue;
+                if (hasHoles && c.nPatches() < 4 && c.nPatches() < oldP)
+                    continue;
+                if (countDupInterfacePairs(c) > oldDupPairs)
+                    continue;
+
+                harmonizeMultiPatchKnots(c);
+                int negPre = repairMicroFolds(c);
+                if (c.nPatches() >= 2)
+                    relaxInteriorVertices(c, 8);
+                if (negPre > 0)
+                    repairMicroFolds(c);
+                optimizeWinslowBarrier(c);
+                if (c.nPatches() >= 2 && c.nPatches() <= 140)
+                    optimizeCoupledInterfacesAndInteriors(c, T(1e-7), 18, true);
+                relaxInteriorVertices(c, 4);
+                relaxBadCornerAngles(c, effMinAng, effMaxAng, 6);
+
+                std::vector<size_t> badDet;
+                bool hasSignFlip = false;
+                repairMicroFolds(c, &badDet, &hasSignFlip);
+                if (badDet.size() > 3 && hasSignFlip)
+                    continue;
+
+                // Targeted knot-insertion + harmonic/Winslow rescue when 1..3 patches remain folded
+                if (!badDet.empty() && badDet.size() <= 3) {
+                    for (size_t p : badDet) {
+                        if (auto* tb = dynamic_cast<gsTensorBSpline<2, T>*>(&c.patch(p))) {
+                            for (int d = 0; d < 2; ++d)
+                                if (tb->knots(d).unique().size() < 3)
+                                    tb->insertKnot(T(0.5), d, 1);
+                            quickHarmonicPatchRepair(*tb, T(1e-7));
+                            polishSinglePatchWinslow(*tb, T(1e-6));
+                        }
+                    }
+                    harmonizeMultiPatchKnots(c);
+                    if (c.nPatches() >= 2 && c.nPatches() <= 140)
+                        optimizeCoupledInterfacesAndInteriors(c, T(1e-7), 12, true);
+                    repairMicroFolds(c, &badDet, &hasSignFlip);
+                }
+
+                bool flipped = gsASG1LocalFitter<T>::unifyPatchOrientations(c);
+                c.computeTopology(T(1e-4), false, false);
+
+                if (2 * c.nInterfaces() + c.nBoundary() != 4 * c.nPatches() || c.nBoundary() > maxAllowedBnd)
+                    continue;
+                if (hasHoles && c.nPatches() < 4 && c.nPatches() < oldP)
+                    continue;
+                if (countDupInterfacePairs(c) > oldDupPairs)
+                    continue;
+                if (flipped || !badDet.empty()) {
+                    bool posOk = true;
+                    for (size_t p = 0; p < c.nPatches(); ++p) {
+                        if (!isPatchDetSingleSign(c.patch(p), 21, T(1e-7)) ||
+                            evalPatchMinDetDense(c.patch(p), 49) <= T(1e-8)) {
+                            posOk = false;
+                            break;
+                        }
+                    }
+                    if (!posOk)
+                        continue;
+                }
+
+                T cMinA = T(0), cMaxA = T(180);
+                evalAngleBounds(c, cMinA, cMaxA);
+                if (cMinA < minAFloor || cMaxA > maxACeil)
+                    continue;
+                T cScore = evalLayoutScore(c, wP, wAng, wThin, wGrade, wJac);
+                const bool isORingCand = (candVar >= 40 && candVar <= 44);
+                if (isORingCand && countORingsMP(c) >= oldORings)
+                    continue;
+                const T reqDrop = isORingCand ? T(0.10) : T(0.25);
+                if (cScore >= curScore - reqDrop || (hasBest && cScore >= bestScore))
+                    continue;
+                std::string vErr;
+                if (!validateMultiPatch(m_domain, c, T(1e-4), &vErr, effMinAng, effMaxAng))
+                    continue;
+
+                hasBest = true;
+                bestScore = cScore;
+                bestMp = give(c);
             }
+        };
 
-            T cMinA = T(0), cMaxA = T(180);
-            evalAngleBounds(c, cMinA, cMaxA);
-            if (cMinA < minAFloor || cMaxA > maxACeil)
-                continue;
-            T cScore = evalLayoutScore(c, wP, wAng, wThin, wGrade, wJac);
-            if (cScore >= curScore - T(0.25) || (hasBest && cScore >= bestScore))
-                continue;
-            std::string vErr;
-            if (!validateMultiPatch(m_domain, c, T(1e-4), &vErr, effMinAng, effMaxAng))
-                continue;
+        if (!cands.empty())
+            evalCandList(cands);
 
-            hasBest = true;
-            bestScore = cScore;
-            bestMp = give(c);
+        if (!hasBest && doRot && checkPerOp > 0 && rotRoundsUsed < maxRotRounds) {
+            std::vector<std::tuple<T, int, int, gsMultiPatch<T>>> rotCands;
+            const int maxRot = std::min(checkPerOp, 6);
+            buildEdgeRotateCandidatesFromTopo(mp, topo, m_degree, smoothJointTol, rotCands, maxRot);
+            sortCandTuple(rotCands);
+            if (static_cast<int>(rotCands.size()) > maxRot) rotCands.resize(maxRot);
+            if (!rotCands.empty()) {
+                ++rotRoundsUsed;
+                evalCandList(rotCands);
+            }
         }
         if (!hasBest) break;
         mp = give(bestMp);
@@ -4935,7 +5199,7 @@ bool gsPatchSplitter<T>::postProcessSplit(gsMultiPatch<T>& mp)
     // Phase 1: Jointly optimize curved interior interfaces, 2D interior vertices, and CAD boundary splits
     if (mp.nPatches() >= 2) {
         gsMultiPatch<T> cCand(mp);
-        if (optimizeCoupledInterfacesAndInteriors(cCand, T(1e-7), 24, true)) {
+        if (optimizeCoupledInterfacesAndInteriors(cCand, T(1e-7), 24, true, true)) {
             T cMinDet = multiPatchMinDetDense(cCand);
             T maxBdrDist = 0;
             bool bdrOk = (!m_hasDomain) || verifyBoundaryMatch(m_domain, cCand, T(1e-4), &maxBdrDist);

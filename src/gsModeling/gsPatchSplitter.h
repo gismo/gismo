@@ -173,7 +173,8 @@ private:
     bool optimizeCoupledInterfacesAndInteriors(gsMultiPatch<T>& mp,
                                                T minDetThreshold = 1e-7,
                                                int maxIters = 28,
-                                               bool slideBoundarySplits = true) const;
+                                               bool slideBoundarySplits = true,
+                                               bool fullBoundaryPolish = false) const;
     void ensureExactBoundaryConformity(gsMultiPatch<T>& mp);
     T evaluateDistortionEnergy(const gsMultiPatch<T>& mp, T* minDetOut = nullptr,
                                T* minAngleOut = nullptr, T* maxAngleOut = nullptr) const;
